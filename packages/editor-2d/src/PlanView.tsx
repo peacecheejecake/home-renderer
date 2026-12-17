@@ -1,0 +1,131 @@
+import { findEntity, type ElementRef, type Scene, type Selection } from '@home-renderer/scene-core'
+import { createContext, use, useMemo, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import type { PlanViewport } from './camera.ts'
+import { hitTest } from './hit.ts'
+import { labelSources, placeLabels } from './labels.ts'
+import { Labels, OpenRooms, PlanDrawing, PlanSpace as Space, SelectionDrawing, UnderlayLayer } from './PlanDrawing.tsx'
+import { elementName, planBounds } from './plan.ts'
+import { usePlan } from './usePlan.ts'
+import { Viewport, type InputEvent, type InputHandler, type ViewportHandle } from './Viewport.tsx'
+
+export interface PlanPointerEvent extends InputEvent {
+  /** 이 자리에서 선택될 요소. 좁은 벽이나 문은 손가락 크기를 감안해 찾는다. */
+  hit(): ElementRef | null
+}
+
+/**
+ * 평면도 위에서 포인터와 키보드를 먼저 받는 편집 도구. 그림은 PlanView의 children으로 그린다.
+ * 매번 새 객체로 넘겨도 되지만, 같은 도구인 동안에는 id가 같아야 한다.
+ * 확대·축소, 두 손가락 조작, 가운데 버튼으로 옮기기는 도구가 있어도 항상 된다.
+ */
+export interface PlanTool {
+  /** 조작 중에 바뀌면 그 조작을 onPointerCancel로 끝낸다. */
+  id: string
+  cursor?: string | undefined
+  /**
+   * 왼쪽 버튼이나 첫 손가락을 눌렀을 때. true를 돌려주면 놓을 때까지의 움직임을 이 도구가 받고,
+   * 화면은 움직이지 않으며 선택도 바뀌지 않는다. 그 외에는 끌면 화면이 움직이고 제자리에서 떼면 onTap이 온다.
+   */
+  onPointerDown?(event: PlanPointerEvent): boolean | void
+  /** onPointerDown에서 잡은 끌기의 움직임, 그리고 누르지 않은 커서의 움직임 */
+  onPointerMove?(event: PlanPointerEvent): void
+  /** 잡은 끌기를 끝냈을 때 */
+  onPointerUp?(event: PlanPointerEvent): void
+  /** 잡은 끌기가 취소됐을 때. 두 번째 손가락이 닿으면 화면 조작으로 바뀌면서 취소된다. */
+  onPointerCancel?(): void
+  /** 커서가 화면을 벗어났을 때 */
+  onPointerLeave?(): void
+  /** 끌지 않고 눌렀다 뗐을 때, 또는 키보드로 십자 표시를 눌렀을 때. true를 돌려주면 선택이 바뀌지 않는다. */
+  onTap?(event: PlanPointerEvent): boolean | void
+  /** true를 돌려주면 화면의 기본 키 동작을 막는다. */
+  onKeyDown?(event: KeyboardEvent): boolean | void
+}
+
+export interface PlanViewProps {
+  scene: Scene
+  levelId: string
+  selection: Selection
+  /** 요소를 누르면 그 요소, 빈 곳을 누르면 null */
+  onSelect(selection: Selection): void
+  /** 평면도 배경 이미지의 주소. 아직 없으면 null이나 undefined를 돌려준다. */
+  underlayUrl?: ((imageId: string) => string | null | undefined) | undefined
+  /** 평면도 배경의 투명도. 0은 보이지 않음, 1은 불투명 */
+  underlayOpacity?: number | undefined
+  tool?: PlanTool | null | undefined
+  /** 맨 위에 얹을 SVG. 화면 좌표(px)로 그리며 usePlanViewport와 PlanSpace를 쓸 수 있다. */
+  children?: ReactNode
+  ref?: Ref<ViewportHandle> | undefined
+}
+
+const ViewContext = createContext<PlanViewport | null>(null)
+
+/** PlanView의 children에서 현재 화면과 평면 사이의 변환을 읽는다. 확대하거나 옮기면 다시 그려진다. */
+export function usePlanViewport(): PlanViewport {
+  const view = use(ViewContext)
+  if (!view) throw new Error('usePlanViewport는 PlanView의 children 안에서만 쓸 수 있습니다')
+  return view
+}
+
+/** PlanView의 children에서 평면 좌표(mm)로 그릴 때 감싼다. 선 굵기는 vectorEffect로 유지한다. */
+export const PlanSpace = ({ children }: { children: ReactNode }) => (
+  <Space view={usePlanViewport()}>{children}</Space>
+)
+
+/** 커서와 손가락이 닿은 것으로 보는 반지름(px) */
+const REACH = { mouse: 6, pen: 6, touch: 10, keyboard: 6 }
+
+export function PlanView({
+  scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref,
+}: PlanViewProps) {
+  const plan = usePlan(scene, levelId)
+  const sources = useMemo(() => labelSources(plan, { size: 13, area: true, bodies: true }), [plan])
+
+  const underlay = findEntity(scene, 'levels', levelId)?.underlay
+  const url = underlay && underlayOpacity > 0 ? underlayUrl?.(underlay.imageId) : null
+  const shown = underlay && url ? underlay : null
+  const bounds = useMemo(() => planBounds(plan, shown), [plan, shown])
+
+  const extend = (event: InputEvent): PlanPointerEvent => ({
+    ...event,
+    hit: () => hitTest(plan, event.point, REACH[event.pointerType] / event.view.scale),
+  })
+  const handler: InputHandler = {
+    id: tool?.id ?? '',
+    cursor: tool?.cursor,
+    onDown: (event) => tool?.onPointerDown?.(extend(event)) === true,
+    onMove: (event) => tool?.onPointerMove?.(extend(event)),
+    onUp: (event) => tool?.onPointerUp?.(extend(event)),
+    onCancel: () => tool?.onPointerCancel?.(),
+    onLeave: () => tool?.onPointerLeave?.(),
+    onTap: (event) => {
+      const extended = extend(event)
+      if (tool?.onTap?.(extended) !== true) onSelect(extended.hit())
+    },
+    onKeyDown: (event, dragging) => {
+      if (tool?.onKeyDown?.(event) === true) return true
+      if (event.key !== 'Escape' || !selection || dragging) return false
+      onSelect(null)
+      return true
+    },
+  }
+  const name = selection && elementName(scene, selection)
+
+  return (
+    <Viewport ref={ref} label="평면도" resetKey={levelId} bounds={bounds} holdBounds handler={handler}
+      status={name ? `선택: ${name}` : ''}
+      hint="방향키 이동, +/- 확대·축소, 0 전체 보기, Enter 선택, Esc 선택 해제">
+      {(view) => (
+        <>
+          <Space view={view}>
+            {shown && <UnderlayLayer underlay={shown} url={url!} opacity={Math.min(1, underlayOpacity)} />}
+            <PlanDrawing plan={plan} translucent={shown !== null} />
+            <SelectionDrawing plan={plan} selection={selection} />
+          </Space>
+          <OpenRooms plan={plan} selection={selection} view={view} />
+          <Labels labels={placeLabels(sources, view)} selection={selection} />
+          <ViewContext value={view}>{children}</ViewContext>
+        </>
+      )}
+    </Viewport>
+  )
+}
