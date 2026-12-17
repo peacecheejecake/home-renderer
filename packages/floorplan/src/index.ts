@@ -1,0 +1,6 @@
+export { FloorplanImageEditor, type FloorplanImageEditorProps } from './FloorplanImageEditor.tsx'
+export { convertImageFile, openImageFile, type DecodeOptions, type OpenedFile } from './open.ts'
+export type { ImageResult } from './canvas.ts'
+export type { ImageFormat } from './format.ts'
+export { FloorplanImageError, type FloorplanImageErrorCode } from './errors.ts'
+export { MAX_FILE_BYTES, MAX_INPUT_PIXELS, MAX_SIDE } from './limits.ts'

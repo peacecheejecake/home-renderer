@@ -1,0 +1,36 @@
+{
+  "name": "@home-renderer/floorplan",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run --dir test",
+    "test:browser": "playwright test && DEMO_BUILD=1 playwright test",
+    "typecheck": "tsc -p . && tsc -p browser",
+    "demo": "vite demo"
+  },
+  "dependencies": {
+    "@home-renderer/scene-core": "workspace:*",
+    "libheif-js": "1.23.7",
+    "pdfjs-dist": "6.5.438"
+  },
+  "peerDependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "6.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "8.4.4",
+    "vitest": "^5.1.2"
+  }
+}
