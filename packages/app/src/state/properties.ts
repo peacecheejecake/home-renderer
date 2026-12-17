@@ -7,7 +7,7 @@ import {
 /** 적용할 변경, 또는 적용하지 않은 이유 */
 export type Result = { changes: Change[] } | { problem: string }
 
-const reasons: Partial<Record<IssueCode | 'OPENING_BLOCKED', string>> = {
+const reasons: Partial<Record<IssueCode, string>> = {
   OPENING_BLOCKED: '다른 벽이 문이나 창을 가로막게 됩니다.',
   OPENING_OUTSIDE_WALL: '문이나 창이 벽 밖으로 나가게 됩니다.',
   OPENING_TOO_TALL: '문이나 창이 벽보다 높아집니다.',

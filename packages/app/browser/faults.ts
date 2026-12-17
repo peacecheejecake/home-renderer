@@ -8,14 +8,17 @@ const root = fileURLToPath(new URL('..', import.meta.url))
 const out = resolve(root, 'node_modules/.cache/faults')
 const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' }
 
-/** 브라우저 기능을 망가뜨려서는 오류를 낼 수 없는 컴포넌트에, 켜고 끄는 오류를 넣어 따로 빌드한다. 배포하는 빌드에는 들어가지 않는다. */
+const files = { '/app/src/App.tsx': 'App', '/app/src/ui/toasts.tsx': 'Toasts', '/app/src/ui/Properties.tsx': 'Properties', '/app/src/state/homes.ts': 'listHomes' } as const
+type Fault = (typeof files)[keyof typeof files]
+
+/** 브라우저 기능을 망가뜨려서는 그 부분에서만 오류를 낼 수 없는 컴포넌트에, 켜고 끄는 오류를 넣어 따로 빌드한다. 배포하는 빌드에는 들어가지 않는다. */
 const faults: Plugin = {
   name: 'faults',
   enforce: 'pre',
   transform(code, id) {
-    const name = id.endsWith('/src/App.tsx') ? 'App' : id.endsWith('/src/ui/toasts.tsx') ? 'Toasts' : null
+    const name = Object.entries(files).find(([file]) => id.endsWith(file))?.[1]
     if (!name) return null
-    const next = code.replace(new RegExp(`function ${name}\\(.*\\) \\{\\n`), (line) => `${line}  if (globalThis.fault === '${name}') throw new Error('일부러 낸 오류: ${name}')\n`)
+    const next = code.replace(new RegExp(`function ${name}\\(.*\\).* \\{\\n`), (line) => `${line}${name === 'listHomes' ? '  await globalThis.listGate\n' : ''}  if (globalThis.fault === '${name}') throw new Error('일부러 낸 오류: ${name}')\n`)
     if (next === code) throw new Error(`${name}에 오류를 넣을 자리를 찾지 못했습니다`)
     return next
   },
@@ -34,4 +37,11 @@ export async function serveFaults(page: Page) {
     }
   })
 }
-export const setFault = (page: Page, name: 'App' | 'Toasts' | null) => page.evaluate((n) => { (globalThis as { fault?: unknown }).fault = n }, name)
+export const setFault = (page: Page, name: Fault | null) => page.evaluate((n) => { (globalThis as { fault?: unknown }).fault = n }, name)
+
+/** 집 목록 읽기를 붙잡아 둔다. 다음에 여는 화면부터 듣는다. */
+export const holdList = (page: Page) => page.addInitScript(() => {
+  const state = globalThis as unknown as { listGate: Promise<void>; openList(): void }
+  state.listGate = new Promise((resolve) => { state.openList = resolve })
+})
+export const releaseList = (page: Page) => page.evaluate(() => (globalThis as unknown as { openList(): void }).openList())

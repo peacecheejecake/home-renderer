@@ -67,6 +67,8 @@ export function App({ platform, desk }: { platform: Platform; desk: Desk }) {
   }, [])
 
   const create = (home: Home, images = new ImageUrls(platform.assets), tool: OpenHome['tool'] = 'select') => {
+    // 이미 집이 열렸으면 먼저 누른 것만 따른다.
+    if (desk.get()) return images.close()
     desk.turn += 1
     const session = HomeSession.create(platform.documents, home)
     show({ session, images, tool })

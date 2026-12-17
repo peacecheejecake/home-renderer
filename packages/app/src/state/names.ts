@@ -21,8 +21,8 @@ export function elementName(scene: Scene, { kind, id }: { kind: Kind; id: string
   return 'name' in entity && entity.name ? entity.name : fallback
 }
 
-/** scene-core에 검사가 늘면 여기서 형식 검사가 실패해 설명을 빠뜨리지 않는다. OPENING_BLOCKED는 곧 추가될 검사다. */
-const explanations: Record<IssueCode | 'OPENING_BLOCKED', string> = {
+/** scene-core에 검사가 늘면 여기서 형식 검사가 실패해 설명을 빠뜨리지 않는다. */
+const explanations: Record<IssueCode, string> = {
   MISSING_REFERENCE: '딸려 있던 벽이나 방이 없어졌습니다. 지워 주세요.',
   ZERO_LENGTH: '길이가 0입니다. 지워 주세요.',
   OPEN_END: '끝이 다른 벽에 닿지 않았습니다. 방을 만들려면 끝을 이어 주세요.',

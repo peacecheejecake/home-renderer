@@ -1,10 +1,11 @@
 import { expect, test, type Page } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
+import { buildWithFaults, serveFaults, setFault } from './faults.ts'
 import { button, choose, click, failWrites, image, plan, saved, setFull, shot, side, startExample, storedScene, three } from './support.ts'
 
 /**
  * 화면을 그릴 때 쓰는 브라우저 기능을 망가뜨려 그 부분에서 오류가 나게 한다.
- * 앱에 시험용 코드를 넣지 않고도 실제 그리는 길에서 난다.
+ * 앱에 시험용 코드를 넣지 않고도 실제 그리는 길에서 난다. 다른 부분도 쓰는 기능이면 함께 멈추므로, 그런 것은 faults.ts로 낸다.
  */
 const prepare = (page: Page) => page.addInitScript(() => {
   const state = window as unknown as { broken: string }
@@ -19,7 +20,6 @@ const prepare = (page: Page) => page.addInitScript(() => {
   guard('editor', MediaQueryList.prototype, 'matches')
   guard('dialog', HTMLDialogElement.prototype, 'showModal')
   guard('toast', HTMLElement.prototype, 'showPopover')
-  guard('number', Number.prototype, 'toLocaleString')
   guard('canvas', HTMLCanvasElement.prototype, 'getContext')
 })
 const breakPart = (page: Page, name: string) => page.evaluate((n) => { (window as unknown as { broken: string }).broken = n }, name)
@@ -78,10 +78,10 @@ test('편집 화면이 멈춰 있어도 저장은 이어진다', async ({ page }
 })
 
 test('속성 칸이 멈추면 그 칸만 안내로 바뀌고, 다른 것을 고르거나 다시 시도하면 돌아온다', async ({ page }) => {
-  await prepare(page)
+  await buildWithFaults()
+  await serveFaults(page)
   await startExample(page)
-  await breakPart(page, 'number')
-  // 벽의 길이를 적다가 오류가 난다.
+  await setFault(page, 'Properties')
   const wall = Object.values((await storedScene(page)).walls).find((w) => w.id === 'wall-top')!
   await click(page, wall.start.x * 0.85 + wall.end.x * 0.15, wall.start.y)
   await expect(failed(page, '속성')).toBeVisible()
@@ -91,7 +91,7 @@ test('속성 칸이 멈추면 그 칸만 안내로 바뀌고, 다른 것을 고�
   await expect(ceiling(page)).toBeVisible()
   await click(page, wall.start.x * 0.85 + wall.end.x * 0.15, wall.start.y)
   await expect(failed(page, '속성')).toBeVisible()
-  await breakPart(page, '')
+  await setFault(page, null)
   await side(page).getByRole('button', { name: '다시 시도' }).click()
   await expect(side(page).getByLabel('두께(mm)')).toBeVisible()
 })

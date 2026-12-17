@@ -1,7 +1,7 @@
 import type { Platform } from '@home-renderer/platform'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { applyChanges } from '@home-renderer/scene-core'
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type MouseEvent } from 'react'
 import { decodeImage } from '../browser.ts'
 import { restoreBackup } from '../state/backup.ts'
 import type { OpenHome } from '../state/desk.ts'
@@ -26,6 +26,9 @@ function formatTime(time: number): string {
 
 /** 목록에 없는 동안 끝난 일(백업 불러오기)도 새로 뜬 목록에 나타나게 한다. */
 const changes = new Store(0)
+
+/** 두 번 누르기로 보는 간격(ms) */
+const DOUBLE_PRESS = 700
 
 type Dialog = { type: 'rename' | 'delete'; home: HomeSummary } | { type: 'upload'; file: File } | { type: 'licenses' } | null
 
@@ -63,10 +66,20 @@ export function Start({ platform, onCreate, onOpen }: {
     }
   }, [])
 
+  /** 두 번 누르기를 한 번으로 친다. 파일 선택은 취소를 알리지 않는 브라우저가 있어 끝날 때까지 잠글 수 없다. */
+  const pressed = useRef(-Infinity)
+  const once = (run: () => void) => (event: MouseEvent) => {
+    if (event.timeStamp - pressed.current < DOUBLE_PRESS) return
+    pressed.current = event.timeStamp
+    run()
+  }
+  /** 파일 선택이 끝났으면 곧바로 다시 누른 것도 새로 누른 것이다. */
+  const settled = <T,>(picking: Promise<T>) => picking.finally(() => { pressed.current = -Infinity })
+
   const titles = homes?.flatMap((h) => h.home?.title ?? []) ?? []
   const choosePlan = async () => {
     try {
-      const file = await pickPlan(files)
+      const file = await settled(pickPlan(files))
       if (file) setDialog({ type: 'upload', file })
     } catch (error) {
       notifyError(error)
@@ -92,7 +105,7 @@ export function Start({ platform, onCreate, onOpen }: {
   const restore = async () => {
     try {
       // 이 확장자를 모르는 휴대폰에서는 종류를 정하면 파일이 흐리게 나와 고를 수 없다.
-      const [file] = await files.pick({ accept: [] })
+      const [file] = await settled(files.pick({ accept: [] }))
       if (!file) return
       setRestoring(true)
       const id = await restoreBackup(platform, file, titles, decodeImage)
@@ -139,28 +152,33 @@ export function Start({ platform, onCreate, onOpen }: {
         </section>
       )}
 
-      <section aria-labelledby="new">
-        <h2 id="new">{latest || problem ? '새로 만들기' : '어떻게 시작할까요?'}</h2>
-        <div className="choices">
-          <button type="button" className="choice main" onClick={() => void choosePlan()}>
-            <b>평면도로 시작</b>
-            <span>평면도 사진이나 PDF를 깔고 따라 그립니다. 가장 쉬운 방법입니다.</span>
-          </button>
-          <button type="button" className="choice" onClick={() => onCreate({ title: uniqueTitle('우리 집', titles), scene: blankScene() })}>
-            <b>빈 집에서 시작</b>
-            <span>평면도 없이 길이를 재 가며 직접 그립니다.</span>
-          </button>
-          <button type="button" className="choice" onClick={() => onCreate({ title: uniqueTitle('예시 집', titles), scene: homeScene })}>
-            <b>예시 집 둘러보기</b>
-            <span>완성된 집을 열어 보고 마음대로 고쳐 봅니다.</span>
-          </button>
-        </div>
-      </section>
+      {/* 목록을 읽기 전에는 저장된 집이 있는지 모른다. 처음 쓰는 화면을 보였다가 바꾸면 이어서 하려던 사람이 새 집을 만들게 된다. */}
+      {!homes && !problem && <p className="start-waiting" role="status">저장된 집을 확인하는 중입니다…</p>}
+
+      {homes && (
+        <section aria-labelledby="new">
+          <h2 id="new">{latest ? '새로 만들기' : '어떻게 시작할까요?'}</h2>
+          <div className="choices">
+            <button type="button" className="choice main" onClick={once(() => void choosePlan())}>
+              <b>평면도로 시작</b>
+              <span>평면도 사진이나 PDF를 깔고 따라 그립니다. 가장 쉬운 방법입니다.</span>
+            </button>
+            <button type="button" className="choice" onClick={once(() => onCreate({ title: uniqueTitle('우리 집', titles), scene: blankScene() }))}>
+              <b>빈 집에서 시작</b>
+              <span>평면도 없이 길이를 재 가며 직접 그립니다.</span>
+            </button>
+            <button type="button" className="choice" onClick={once(() => onCreate({ title: uniqueTitle('예시 집', titles), scene: homeScene }))}>
+              <b>예시 집 둘러보기</b>
+              <span>완성된 집을 열어 보고 마음대로 고쳐 봅니다.</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       <footer>
         <p>만든 집과 사진은 이 기기의 브라우저에만 저장되고 밖으로 보내지 않습니다. 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>
         <div>
-          <button type="button" disabled={restoring} onClick={() => void restore()}>{restoring ? '불러오는 중…' : '백업 파일 불러오기'}</button>
+          <button type="button" disabled={restoring || !homes} onClick={once(() => void restore())}>{restoring ? '불러오는 중…' : '백업 파일 불러오기'}</button>
           <button type="button" className="quiet" onClick={() => setDialog({ type: 'licenses' })}>오픈소스 라이선스</button>
         </div>
       </footer>
