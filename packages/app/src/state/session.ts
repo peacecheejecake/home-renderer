@@ -1,7 +1,9 @@
 import {
-  applyChanges, createId, findEntity, invertChanges, type Change, type Scene, type Selection,
+  applyChanges, createId, findEntity, invertChanges, type Change, type ElementRef, type Scene, type Selection,
 } from '@home-renderer/scene-core'
+import type { LedgerEntry } from '@home-renderer/mcp'
 import type { DocumentStore } from '@home-renderer/platform'
+import { trimRecord, usableSteps, type AgentChange, type AgentRecord, type AgentStep } from './agent-record.ts'
 import { errorMessage, isConflict } from './errors.ts'
 import { cleanTitle, copyTitle, documentName, parseHome, toDocument, type Home } from './homes.ts'
 
@@ -22,13 +24,20 @@ export interface SessionSnapshot {
   undo: string | null
   redo: string | null
   save: SaveState
+  /** 에이전트가 바꾼 내용. 오래된 것부터 */
+  agentLog: readonly AgentChange[]
+  /** 지금 한 번 되돌리면 취소되는 에이전트의 묶음. 그 뒤에 사용자가 고쳤으면 null */
+  agentLast: AgentStep | null
 }
 
 interface Step {
   label: string
   changes: readonly Change[]
   inverse: readonly Change[]
+  /** 에이전트의 묶음이면 그 묶음 */
+  agent?: AgentStep
 }
+const stepOf = (agent: AgentStep): Step => ({ label: `${agent.label} (${agent.agent})`, changes: agent.changes, inverse: agent.inverse, agent })
 
 /** 오래 편집해도 메모리가 계속 늘지 않게 한다. */
 const MAX_STEPS = 500
@@ -50,6 +59,12 @@ export class HomeSession {
   /** 저장할 내용이 바뀔 때마다 커진다. savedVersion과 다르면 저장할 것이 있다. */
   private version = 0
   private savedVersion: number
+  /** 저장소에 실제로 들어간 마지막 version. savedVersion과 달리 편집을 버려도 커지지 않는다. */
+  private storedVersion = -1
+  private requests: readonly LedgerEntry[]
+  /** 에이전트의 변경(되돌린 것 포함)마다 그것이 들어간 version. 저장됐는지 알려 줄 때 쓴다. */
+  private readonly agentVersions = new Map<string, number>()
+  private readonly inUse = new Set<ElementRef>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private running: Promise<void> | null = null
   private works = 0
@@ -63,8 +78,13 @@ export class HomeSession {
     this.documents = documents
     this.revision = revision
     this.savedVersion = revision === null ? -1 : 0
+    const { title, scene, agent } = home
+    if (revision !== null) this.storedVersion = 0
+    this.requests = agent?.requests ?? []
+    this.done = usableSteps(scene, agent?.steps ?? []).map(stepOf)
     this.snapshot = {
-      id, ...home, selection: null, undo: null, redo: null, save: { type: revision === null ? 'saving' : 'saved' },
+      id, title, scene, selection: null, save: { type: revision === null ? 'saving' : 'saved' },
+      agentLog: agent?.log ?? [], ...this.history(),
     }
   }
 
@@ -107,12 +127,17 @@ export class HomeSession {
     return held
   }
 
+  private history() {
+    const last = this.done.at(-1)
+    return { undo: last?.label ?? null, redo: this.undone.at(-1)?.label ?? null, agentLast: last?.agent ?? null }
+  }
+
   private set(patch: Partial<SessionSnapshot>) {
     const next = { ...this.snapshot, ...patch }
     const { selection, scene } = next
     // 지우거나 되돌려 없어진 요소를 계속 가리키면, 다시 실행했을 때 고르지 않은 요소가 선택된다.
     if (selection && !findEntity(scene, selection.kind, selection.id)) next.selection = null
-    this.snapshot = { ...next, undo: this.done.at(-1)?.label ?? null, redo: this.undone.at(-1)?.label ?? null }
+    this.snapshot = { ...next, ...this.history() }
     for (const listener of [...this.listeners]) listener()
   }
 
@@ -131,12 +156,13 @@ export class HomeSession {
     this.change({ scene: applyChanges(scene, changes) })
   }
 
-  undo = () => {
+  undo = () => this.undoBy()
+  private undoBy(agent?: string) {
     const step = this.done.at(-1)
     if (!step || this.isClosed) return
     this.done = this.done.slice(0, -1)
     this.undone = [...this.undone, step]
-    this.change({ scene: applyChanges(this.snapshot.scene, step.inverse) })
+    this.change({ scene: applyChanges(this.snapshot.scene, step.inverse), agentLog: this.markUndone(step, true, agent) })
   }
 
   redo = () => {
@@ -144,7 +170,74 @@ export class HomeSession {
     if (!step || this.isClosed) return
     this.undone = this.undone.slice(0, -1)
     this.done = [...this.done, step]
-    this.change({ scene: applyChanges(this.snapshot.scene, step.changes) })
+    this.change({ scene: applyChanges(this.snapshot.scene, step.changes), agentLog: this.markUndone(step, false) })
+  }
+
+  private markUndone({ agent }: Step, undone: boolean, by?: string): readonly AgentChange[] {
+    const { agentLog } = this.snapshot
+    if (!agent) return agentLog
+    return agentLog.map((change) => {
+      if (change.id !== agent.id) return change
+      const { undone: _, undoneBy: __, ...rest } = change
+      return undone ? { ...rest, undone, ...(by !== undefined && { undoneBy: by }) } : rest
+    })
+  }
+
+  // ── 에이전트 ──
+  // 아래 메서드는 바꾼 것과 그 요청의 기록을 한 번에 남긴다. 둘은 같은 문서로 함께 저장된다.
+
+  /** 묶음 하나를 적용한다. 사용자의 편집처럼 실행 취소 한 단계다. changes는 지금 장면에 대한 것이어야 한다. */
+  editByAgent(entry: LedgerEntry, change: AgentChange, changes: readonly Change[]) {
+    const { scene } = this.snapshot
+    const step: AgentStep = { id: change.id, agent: change.agent, label: change.label, changes, inverse: invertChanges(scene, changes) }
+    this.done = [...this.done, stepOf(step)].slice(-MAX_STEPS)
+    this.undone = []
+    this.recordAgent(entry, change, { scene: applyChanges(scene, changes) })
+  }
+
+  /** 마지막 묶음(agentLast)을 되돌린다. 사용자가 다시 실행할 수 있다. */
+  undoByAgent(entry: LedgerEntry) {
+    const { id } = this.snapshot.agentLast!
+    this.requests = [...this.requests, entry]
+    this.agentVersions.set(id, this.version + 1)
+    this.undoBy(entry.request.agent)
+  }
+
+  /** 실행 취소와 관계없는 일(집 만들기, 이름 바꾸기)을 기록한다. */
+  recordAgent(entry: LedgerEntry, change: AgentChange | null, patch: Partial<Pick<SessionSnapshot, 'scene' | 'title'>> = {}) {
+    this.requests = [...this.requests, entry]
+    if (change) this.agentVersions.set(change.id, this.version + 1)
+    this.change({ ...patch, ...(change && { agentLog: [...this.snapshot.agentLog, change] }) })
+  }
+
+  /** 마지막 묶음을 되돌렸을 때의 장면과 그때의 마지막 묶음 */
+  peekUndo(): { scene: Scene; agentLast: AgentStep | null } {
+    return { scene: applyChanges(this.snapshot.scene, this.done.at(-1)!.inverse), agentLast: this.done.at(-2)?.agent ?? null }
+  }
+
+  get agentRequests() { return this.requests }
+  get currentVersion() { return this.version }
+  /** version까지의 내용이 저장소에 들어갔는지 */
+  isStored(version: number) { return this.storedVersion >= version }
+  /** 에이전트의 변경 가운데 아직 저장소에 들어가지 않은 것 */
+  get unstoredAgentChanges(): readonly AgentChange[] {
+    return this.snapshot.agentLog.filter(({ id }) => !this.isStored(this.agentVersions.get(id) ?? -1))
+  }
+
+  /** 사용자가 이 요소로 무언가 하는 중임을 알린다. 돌려받은 함수로 끝낸다. 에이전트가 그동안 지우지 못한다. */
+  use(ref: ElementRef): () => void {
+    const mine = { ...ref }
+    this.inUse.add(mine)
+    return () => { this.inUse.delete(mine) }
+  }
+  get using(): readonly ElementRef[] { return [...this.inUse] }
+
+  /** 저장할 내용 */
+  toHome(): Home {
+    const { title, scene, agentLog } = this.snapshot
+    const own = this.done.findLastIndex((step) => !step.agent) + 1
+    const steps = this.done.slice(own).map((step) => step.agent!)
+    return { title, scene, agent: trimRecord({ requests: [...this.requests], log: [...agentLog], steps }) }
   }
 
   /** 집의 이름은 장면의 편집이 아니므로 실행 취소에 넣지 않는다. */
@@ -177,9 +270,10 @@ export class HomeSession {
       const { id } = this.snapshot
       if (this.snapshot.save.type !== 'saving') this.set({ save: { type: 'saving' } })
       try {
-        const { revision } = await this.documents.save(documentName(id), toDocument(this.snapshot), this.revision)
+        const { revision } = await this.documents.save(documentName(id), toDocument(this.toHome()), this.revision)
         this.revision = revision
         this.savedVersion = version
+        this.storedVersion = version
         if (!this.unsaved) this.set({ save: { type: 'saved' } })
       } catch (error) {
         if (isConflict(error)) await this.reportConflict()
@@ -205,6 +299,8 @@ export class HomeSession {
   /** 지금 화면의 내용을 새 집으로 남긴다. 다른 탭의 집은 그대로 둔다. */
   async keepAsCopy(): Promise<boolean> {
     this.revision = null
+    // 앞서 처리한 요청은 원래 집에 대한 것이다.
+    this.requests = []
     this.set({ id: createId(), title: copyTitle(this.snapshot.title), save: { type: 'saving' } })
     return this.flush()
   }

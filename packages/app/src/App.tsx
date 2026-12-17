@@ -1,23 +1,20 @@
 import type { Platform } from '@home-renderer/platform'
 import { useEffect, useEffectEvent, useState } from 'react'
 import { requestPersistence } from './browser.ts'
-import { commitInput, openHome, type Desk, type OpenHome } from './state/desk.ts'
+import { commitInput, discardHome, openHome, type Desk, type OpenHome } from './state/desk.ts'
 import { errorMessage } from './state/errors.ts'
 import type { Home } from './state/homes.ts'
 import { ImageUrls } from './state/images.ts'
+import { routeId, routeOf } from './state/route.ts'
 import { HomeSession } from './state/session.ts'
 import { useStore } from './state/store.ts'
+import { AgentDialog } from './ui/Agent.tsx'
 import { Editor } from './ui/Editor.tsx'
 import { DialogGuard } from './ui/DialogGuard.tsx'
 import { Guard } from './ui/Guard.tsx'
 import { Modal } from './ui/Modal.tsx'
 import { Start } from './ui/Start.tsx'
 import { Notices, notify, notifyError } from './ui/toasts.tsx'
-
-// 주소에 집의 id를 남겨 새로 고침과 뒤로 가기가 그대로 통하게 한다.
-const PREFIX = '#/home/'
-const routeId = () => (location.hash.startsWith(PREFIX) ? location.hash.slice(PREFIX.length) : null)
-const routeOf = (id: string | null) => (id === null ? '#/' : PREFIX + id)
 
 export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platform }) {
   const { platform, temporary } = useStore(desk.workspace)
@@ -52,8 +49,8 @@ export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platfo
     if (id === null) return show(null)
     setState('loading')
     try {
-      const next = await openHome(platform, id)
-      if (mine !== desk.turn) return void next?.images.close()
+      const next = await openHome(platform, id, desk.tab)
+      if (mine !== desk.turn) return void (next && discardHome(next))
       if (next) show(next)
       else setState({ problem: '이 브라우저에 없는 집입니다. 지웠거나 다른 기기에서 만든 집일 수 있습니다.' })
     } catch (error) {
@@ -82,8 +79,8 @@ export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platfo
   const reload = async () => {
     const { id } = desk.get()!.session.getSnapshot()
     const mine = ++desk.turn
-    const next = await openHome(platform, id)
-    if (mine !== desk.turn) return void next?.images.close()
+    const next = await openHome(platform, id, desk.tab)
+    if (mine !== desk.turn) return void (next && discardHome(next))
     if (next) show(next)
     else leave()
   }
@@ -147,6 +144,7 @@ export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platfo
           </Modal>
         )}
       </DialogGuard>
+      <AgentDialog />
       <Notices />
     </>
   )

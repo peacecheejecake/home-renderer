@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { build, type Plugin } from 'vite'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const out = resolve(root, 'node_modules/.cache/faults')
+const outOf = (name: string) => resolve(root, 'node_modules/.cache', name)
 const types: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm' }
 
 const files = { '/app/src/App.tsx': 'App', '/app/src/ui/toasts.tsx': 'Toasts', '/app/src/ui/Properties.tsx': 'Properties', '/app/src/state/homes.ts': 'listHomes' } as const
@@ -23,10 +23,14 @@ const faults: Plugin = {
     return next
   },
 }
-export const buildWithFaults = () => build({ root, configFile: resolve(root, 'vite.config.ts'), logLevel: 'error', plugins: [faults], build: { outDir: out, emptyOutDir: true } })
+export const buildVariant = (name: string, plugin: Plugin) =>
+  build({ root, configFile: resolve(root, 'vite.config.ts'), logLevel: 'error', plugins: [plugin], build: { outDir: outOf(name), emptyOutDir: true } })
+export const buildWithFaults = () => buildVariant('faults', faults)
 
 /** 같은 주소에서 오류를 넣은 빌드를 대신 준다. */
-export async function serveFaults(page: Page) {
+export const serveFaults = (page: Page) => serveVariant(page, 'faults')
+export async function serveVariant(page: Pick<Page, 'route'>, name: string) {
+  const out = outOf(name)
   await page.route(/^http:\/\/localhost:/, async (route) => {
     const path = new URL(route.request().url()).pathname
     const file = resolve(out, path === '/' ? 'index.html' : `.${path}`)

@@ -53,3 +53,12 @@ export function issueText(scene: Scene, { code, severity, targets }: Issue): Iss
     target: target ?? null,
   }
 }
+
+/**
+ * 에이전트나 다른 사람이 정한 글을 한 줄의 글자로 만든다. 줄바꿈으로 안내처럼 꾸미거나, 글자의 방향을 뒤집어
+ * 옆의 글까지 다르게 보이게 하지 못한다.
+ */
+export function plainText(text: string, max = 80): string {
+  const plain = text.replace(/[\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]/g, '').replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').trim()
+  return plain.length > max ? `${plain.slice(0, max)}…` : plain
+}

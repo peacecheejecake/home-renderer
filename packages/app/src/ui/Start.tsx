@@ -2,6 +2,7 @@ import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { applyChanges } from '@home-renderer/scene-core'
 import { useEffect, useEffectEvent, useRef, useState, type MouseEvent } from 'react'
 import { decodeImage } from '../browser.ts'
+import { agentSettings } from '../state/agent-settings.ts'
 import { restoreBackup } from '../state/backup.ts'
 import type { ImageReport } from '../state/cleanup.ts'
 import type { Desk, OpenHome } from '../state/desk.ts'
@@ -9,20 +10,14 @@ import { errorMessage, isBlocked, isConflict } from '../state/errors.ts'
 import { placeUnderlay } from '../state/guide.ts'
 import { MAX_TITLE, blankScene, documentName, listHomes, renameHome, uniqueTitle, type Home, type HomeSummary } from '../state/homes.ts'
 import { ImageUrls } from '../state/images.ts'
-import { Store, useStore } from '../state/store.ts'
+import { useStore } from '../state/store.ts'
+import { AgentLine, useAgentLink } from './Agent.tsx'
 import { DialogGuard } from './DialogGuard.tsx'
 import { LicensesDialog } from './Licenses.tsx'
 import { Modal } from './Modal.tsx'
+import { formatTime } from './time.ts'
 import { UploadDialog, pickPlan } from './UploadDialog.tsx'
 import { notify, notifyError } from './toasts.tsx'
-
-function formatTime(time: number): string {
-  const minutes = Math.floor((Date.now() - time) / 60_000)
-  if (minutes < 1) return '방금'
-  if (minutes < 60) return `${minutes}분 전`
-  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}시간 전`
-  return new Date(time).toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' })
-}
 
 const formatSize = (bytes: number) =>
   bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB`
@@ -35,9 +30,6 @@ const leftovers: Record<ImageReport['state'], string> = {
   unsupported: '이 주소나 브라우저에서는 다른 창이 쓰는 이미지인지 확인할 수 없어, 지운 사진의 파일이 남아 있을 수 있습니다. 완전히 지우려면 브라우저 설정에서 이 사이트의 데이터를 지우세요.',
   failed: '쓰지 않는 이미지를 정리하지 못했습니다. 다음에 다시 정리합니다.',
 }
-
-/** 목록에 없는 동안 끝난 일(백업 불러오기)도 새로 뜬 목록에 나타나게 한다. */
-const changes = new Store(0)
 
 /** 두 번 누르기로 보는 간격(ms) */
 const DOUBLE_PRESS = 700
@@ -58,6 +50,8 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
   const { platform, cleanup, temporary } = useStore(desk.workspace)
   const { documents, assets, files } = platform
   const stored = useStore(cleanup)
+  const agent = useAgentLink()
+  const { enabled: agentOn } = useStore(agentSettings)
 
   const reload = () => listHomes(documents).then((list) => {
     setHomes(list)
@@ -76,7 +70,8 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
       desk.clean()
     }
     window.addEventListener('focus', onFocus)
-    const unsubscribe = changes.subscribe(() => void refresh())
+    // 목록이 떠 있지 않던 동안 시작한 일(백업 불러오기)이나 에이전트가 만들고 고친 집도 나타나게 한다.
+    const unsubscribe = desk.listed.subscribe(() => void refresh())
     return () => {
       here.current = false
       window.removeEventListener('focus', onFocus)
@@ -129,7 +124,7 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
       if (!file) return
       setRestoring(true)
       const id = await restoreBackup(platform, file, titles, decodeImage)
-      changes.set(changes.get() + 1)
+      desk.listed.set(desk.listed.get() + 1)
       notify(here.current ? '백업 파일을 새 집으로 불러왔습니다.' : '백업 파일을 새 집으로 불러왔습니다. 내 집 목록에서 열 수 있습니다.')
       if (here.current) onOpen(id)
     } catch (error) {
@@ -166,6 +161,8 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
           </div>
         </section>
       )}
+
+      <AgentLine />
 
       {latest && (
         <section aria-labelledby="mine">
@@ -209,7 +206,7 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
       )}
 
       <footer>
-        <p>{temporary ? '만든 집과 사진은 이 창의 메모리에만 있고 밖으로 보내지 않습니다.' : '만든 집과 사진은 이 기기의 브라우저에만 저장되고 밖으로 보내지 않습니다.'} 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>
+        <p>만든 집과 사진은 {temporary ? '이 창의 메모리에만 있고' : '이 기기의 브라우저에만 저장되고'} {agentOn ? '앱이 따로 보내지 않습니다. 에이전트 연결을 켜 두었으므로 사진을 뺀 집 정보는 에이전트의 AI 서비스로 전송될 수 있습니다.' : '밖으로 보내지 않습니다.'} 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>
         {stored && !temporary && (
           <p>
             {stored.count === 0 ? '이 기기에 저장된 이미지가 없습니다.' : `이 기기에 저장된 이미지: ${stored.count}장, ${formatSize(stored.bytes)}.`}
@@ -218,6 +215,7 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
         )}
         <div>
           <button type="button" disabled={restoring || !homes} onClick={once(() => void restore())}>{restoring ? '불러오는 중…' : '백업 파일 불러오기'}</button>
+          <button type="button" onClick={() => agent.dialog.set(true)}>에이전트 연결</button>
           <button type="button" className="quiet" onClick={() => setDialog({ type: 'licenses' })}>오픈소스 라이선스</button>
         </div>
       </footer>

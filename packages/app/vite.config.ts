@@ -7,13 +7,16 @@ const root = import.meta.dirname
 const packages = resolve(root, '..')
 const port = Number(process.env.PORT ?? 5304)
 
+/** 이 컴퓨터의 에이전트 연결 프로그램(pnpm mcp). 주소까지 같은 이 연결 하나만 허용한다. 사용자가 켜야 연결한다. */
+const agentLink = 'ws://127.0.0.1:5310/app'
+
 /**
  * 외부 주소로 요청하지 않는다는 약속을 브라우저가 지키게 한다.
  * 개발 서버는 HTML 안에 스크립트를 넣으므로 빌드 결과에만 적용한다.
  */
 const policy = [
   "default-src 'self'", "img-src 'self' blob: data:", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:",
-  "script-src 'self' 'wasm-unsafe-eval'", "connect-src 'self' blob: data:", "worker-src 'self' blob:", "object-src 'none'",
+  "script-src 'self' 'wasm-unsafe-eval'", `connect-src 'self' blob: data: ${agentLink}`, "worker-src 'self' blob:", "object-src 'none'",
   "base-uri 'none'", "form-action 'none'",
 ].join('; ')
 const contentPolicy: Plugin = {
@@ -27,6 +30,14 @@ const contentPolicy: Plugin = {
 export default defineConfig({
   root,
   plugins: [react(), licenses(root), contentPolicy],
+  build: {
+    rolldownOptions: {
+      treeshake: {
+        // 불러오는 것만으로 하는 일이 없는 파일들이다. 알려 주지 않으면 에이전트 연결만 쓰는 코드까지 첫 화면에 실린다.
+        moduleSideEffects: [{ test: /\/(scene-core|mcp)\/src\//, sideEffects: false }],
+      },
+    },
+  },
   cacheDir: `node_modules/.vite-${port}`,
   server: {
     // 기본값인 localhost로만 연다. 다른 기기에는 빌드 결과만 보여준다(dev:lan).

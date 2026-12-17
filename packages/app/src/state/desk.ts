@@ -1,17 +1,23 @@
 import type { Platform } from '@home-renderer/platform'
 import { downloadBackup } from '../browser.ts'
 import { Cleanup } from './cleanup.ts'
+import { homeImages } from './homes.ts'
 import { ImageUrls } from './images.ts'
 import { sceneImages } from './scene-images.ts'
 import { HomeSession } from './session.ts'
 import { Store } from './store.ts'
+import { Tab, leavePage, returnToPage, turnsDone, type HomeHold } from './tabs.ts'
 
 export interface OpenHome {
   session: HomeSession
   images: ImageUrls
   /** 처음에 쥐고 있을 도구. 평면도로 시작하면 바로 축척부터 맞춘다. */
   tool: 'select' | 'scale'
+  /** 이 탭이 열어 두었다는 표시. 새로 만든 집이면 Desk가 표시한다. */
+  hold?: HomeHold
 }
+
+type Held = Pick<HomeHold, 'release'>
 
 /** 집을 두는 곳 */
 export interface Workspace {
@@ -23,24 +29,34 @@ export interface Workspace {
 const workspace = (platform: Platform, temporary: boolean): Workspace => ({ platform, cleanup: new Cleanup(platform), temporary })
 
 /** 저장된 집을 이미지까지 쥐고 연다. 없으면 null, 읽을 수 없는 내용이면 예외를 던진다. */
-export async function openHome({ documents, assets }: Pick<Platform, 'documents' | 'assets'>, id: string): Promise<OpenHome | null> {
+export async function openHome({ documents, assets }: Pick<Platform, 'documents' | 'assets'>, id: string, tab = new Tab()): Promise<OpenHome | null> {
   const images = new ImageUrls(assets)
+  const hold = tab.hold(id)
   try {
+    // 순서가 중요하다. 먼저 표시하고, 에이전트가 고치던 것이 저장된 뒤에 읽는다(tabs.ts).
+    await hold.ready
+    await turnsDone()
     for (;;) {
       const session = await HomeSession.open(documents, id)
       if (!session) break
-      const ids = sceneImages(session.getSnapshot().scene).map(({ imageId }) => imageId)
-      if (ids.length === 0) return { session, images, tool: 'select' }
+      const ids = homeImages(session.toHome())
+      if (ids.length === 0) return { session, images, tool: 'select', hold }
       await images.keep(ids)
       // 읽고 나서 쥐기 전에 다른 탭이 사진을 빼고 정리했을 수 있다. 쥔 뒤에도 같은 집이면 이미지도 모두 있다.
-      if (await session.isCurrent()) return { session, images, tool: 'select' }
+      if (await session.isCurrent()) return { session, images, tool: 'select', hold }
     }
   } catch (error) {
-    void images.close()
+    discardHome({ images, hold })
     throw error
   }
-  void images.close()
+  discardHome({ images, hold })
   return null
+}
+
+/** 열었지만 쓰지 않는 집을 놓는다. */
+export function discardHome({ images, hold }: Pick<OpenHome, 'images' | 'hold'>) {
+  void images.close()
+  hold?.release()
 }
 
 /** 적던 입력란을 확정한다. 화면을 떠날 때 마지막으로 적은 값을 잃지 않게 한다. */
@@ -56,6 +72,10 @@ export class Desk extends Store<OpenHome | null> {
   /** 집을 새로 열 때마다 커진다. 편집 화면을 처음 상태로 만드는 데 쓴다. 사본으로 남기면 id는 바뀌어도 화면은 이어진다. */
   serial = 0
   readonly workspace: Store<Workspace>
+  readonly tab = new Tab()
+  /** 열지 않은 집이 바뀔 때마다 커진다. 떠 있는 목록이 다시 읽는다. */
+  readonly listed = new Store(0)
+  private held: Held | null = null
 
   constructor(platform: Platform) {
     super(null)
@@ -69,15 +89,32 @@ export class Desk extends Store<OpenHome | null> {
 
   show(next: OpenHome | null) {
     const previous = this.get()
-    if (previous && previous !== next) void this.close(previous)
+    if (previous && previous !== next) void this.close(previous, this.held!)
+    if (next && previous !== next) this.held = this.keepHeld(next)
     this.serial += 1
     this.set(next)
     if (next) this.clean()
   }
 
-  private async close({ session, images }: OpenHome) {
+  /** 사본으로 남기면 id가 바뀐다. 표시도 저장하기 전에 새 id로 옮긴다. */
+  private keepHeld({ session, hold }: OpenHome): Held {
+    let { id } = session.getSnapshot()
+    let current = hold ?? this.tab.hold(id)
+    const unsubscribe = session.subscribe(() => {
+      const now = session.getSnapshot().id
+      if (now === id) return
+      current.release()
+      id = now
+      current = this.tab.hold(now)
+    })
+    return { release() { unsubscribe(); current.release() } }
+  }
+
+  private async close({ session, images }: OpenHome, held: Held) {
     await session.dispose()
     await images.close()
+    // 마지막 저장까지 끝났다. 이제 에이전트가 저장된 내용을 고쳐도 부딪히지 않는다.
+    held.release()
     this.clean()
   }
 
@@ -108,10 +145,18 @@ export class Desk extends Store<OpenHome | null> {
       commitInput()
       void this.get()?.session.flush()
     })
-    // 다른 사이트에 다녀오면 브라우저가 멈춰 둔 화면을 되살리기도 하는데, 그동안 이미지를 쥔 잠금이 풀렸을 수 있다.
-    // 저장된 집부터 다시 열어, 이미 지워진 이미지를 실행 취소로 되살리지 않게 한다.
+    // 남은 편집의 저장을 먼저 시작하고 놓는다. 이 화면의 코드는 새 화면이 뜬 뒤에도 잠깐 남아 실행될 수 있다(tabs.ts).
+    window.addEventListener('pagehide', () => {
+      commitInput()
+      void this.get()?.session.flush()
+      leavePage()
+    })
+    // 다른 사이트에 다녀오면 브라우저가 멈춰 둔 화면을 되살리기도 하는데, 이 화면이 쥐던 집과 이미지의 잠금은 이미 풀렸다.
+    // 저장된 것부터 다시 시작해, 그동안 바뀐 집에 덮어쓰거나 이미 지워진 이미지를 실행 취소로 되살리지 않게 한다.
     window.addEventListener('pageshow', (event) => {
-      if (event.persisted && this.get() && !this.workspace.get().temporary) location.reload()
+      if (!event.persisted) return
+      if (this.workspace.get().temporary) returnToPage()
+      else location.reload()
     })
     window.addEventListener('beforeunload', (event) => {
       const session = this.get()?.session

@@ -1,6 +1,6 @@
 import { PlanEditor, type EditorTool, type PlanEditorHandle } from '@home-renderer/editor-2d'
 import type { FilePicker } from '@home-renderer/platform'
-import { findEntity, updateEntity, validateScene, type Selection } from '@home-renderer/scene-core'
+import { findEntity, updateEntity, validateScene, type ElementRef, type Selection } from '@home-renderer/scene-core'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { OpenHome } from '../state/desk.ts'
 import { errorMessage } from '../state/errors.ts'
@@ -13,6 +13,7 @@ import type { HomeSession, SaveState } from '../state/session.ts'
 import { changeSettings, settings } from '../state/settings.ts'
 import { Store, useStore } from '../state/store.ts'
 import { walkStart } from '../state/walk.ts'
+import { AgentMenu, useAgentLink } from './Agent.tsx'
 import { surfaceName, type Surface } from './ColorSection.tsx'
 import { NumberField } from './fields.tsx'
 import { DialogGuard } from './DialogGuard.tsx'
@@ -75,7 +76,9 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
   onLeave(): void
   onMoved(id: string): void
 }) {
-  const { title, scene, selection, undo, redo, save } = useSyncExternalStore(session.subscribe, session.getSnapshot)
+  const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot)
+  const { title, scene, selection, undo, redo, save, agentLast } = snapshot
+  const agent = useAgentLink()
   const { snap, underlayOpacity, guide, walked } = useStore(settings)
   const getImage = useImages(images)
   const wide = useMatch(WIDE)
@@ -109,6 +112,16 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
   const select = (next: Selection) => {
     session.select(next)
     if (!next) setSheet(false)
+  }
+  const show = (target: ElementRef) => {
+    const entity = findEntity(scene, target.kind, target.id)
+    const onLevel = entity && 'position' in entity && 'wallId' in entity.position ? findEntity(scene, 'walls', entity.position.wallId) : entity
+    if (target.kind === 'levels') setChosenLevel(target.id)
+    else if (onLevel && 'levelId' in onLevel) setChosenLevel(onLevel.levelId)
+    setTool({ type: 'select' })
+    select(target)
+    // 확대해 둔 화면 밖에 있으면 선택해도 보이지 않는다.
+    plan.current?.fitAll()
   }
   const chooseTool = (next: EditorTool) => {
     setTool(next)
@@ -145,6 +158,18 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
     fitted.current = fitKey
     if (fitKey) plan.current?.fitAll()
   }, [fitKey])
+
+  // 사진을 보거나 색을 찍는 동안 에이전트가 그 방을 없애면 창이 닫혀 하던 일을 잃는다.
+  const dialogRoom = dialog && 'roomId' in dialog ? dialog.roomId : null
+  useEffect(() => (dialogRoom === null ? undefined : session.use({ kind: 'rooms', id: dialogRoom })), [session, dialogRoom])
+
+  // 빈 집에 에이전트가 처음 그린 것은 지금 보는 범위 밖일 수 있다. 사용자가 그리던 중이면 화면을 움직이지 않는다.
+  const blank = Object.keys(scene.walls).length === 0
+  const wasBlank = useRef(blank)
+  useEffect(() => {
+    if (wasBlank.current && !blank && agentLast && tool.type === 'select') plan.current?.fitAll()
+    wasBlank.current = blank
+  }, [blank])
 
   // 나란히 보면 평면도의 폭이 절반이 된다. 3D에 다녀온 것만으로는 확대해 둔 곳을 잃지 않는다.
   const planView = useRef(view)
@@ -187,6 +212,7 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
     if (list.length === 0) return
     const lost = () => notify('집에서 나와 사진을 붙이지 못했습니다. 집을 열고 다시 올려 주세요.', { error: true })
     if (session.closed) return lost()
+    const release = session.use({ kind: 'rooms', id: roomId })
     try {
       const stored = await session.hold(() => storePhotos(list, images, {
         stopped: () => session.closed,
@@ -202,6 +228,7 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
     } catch (error) {
       notifyError(error)
     } finally {
+      release()
       setPhotoProgress(null)
     }
   }
@@ -280,7 +307,7 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
       }}>
       <header className="top">
         <button type="button" className="icon" aria-label="내 집 목록으로" title="내 집 목록으로" onClick={onLeave}><Icon name="back" /></button>
-        <TitleInput key={title} title={title} onRename={session.rename} />
+        <TitleInput title={title} onRename={session.rename} />
         <div className="segments views" role="group" aria-label="보기">
           <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>평면도</button>
           {wide && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
@@ -294,13 +321,8 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
                 <p className="menu-title">확인할 곳</p>
                 {issues.slice(0, MAX_ISSUES).map(({ title, detail, severity, target }, i) => (
                     <button key={i} type="button" data-severity={severity} disabled={!target} onClick={() => {
-                      const level = target && findEntity(scene, target.kind, target.id)
-                      if (level && 'levelId' in level) setChosenLevel(level.levelId)
-                      setTool({ type: 'select' })
-                      select(target)
+                      if (target) show(target)
                       close()
-                      // 확대해 둔 화면 밖에 있으면 선택해도 보이지 않는다.
-                      plan.current?.fitAll()
                     }}><b>{title}</b><span>{detail}</span></button>
                 ))}
                 {issues.length > MAX_ISSUES && <p className="hint">이 밖에 {issues.length - MAX_ISSUES}개가 더 있습니다.</p>}
@@ -308,6 +330,7 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
             )}
           </Menu>
         )}
+        <AgentMenu session={session} snapshot={snapshot} onShow={show} />
         <button type="button" className="icon undo" aria-label="실행 취소" title={undo ? `실행 취소: ${undo}` : '실행 취소'} disabled={!undo} onClick={session.undo}><Icon name="undo" /></button>
         <button type="button" className="icon" aria-label="다시 실행" title={redo ? `다시 실행: ${redo}` : '다시 실행'} disabled={!redo} onClick={session.redo}><Icon name="redo" /></button>
         <Menu label="메뉴" className="end" button={<Icon name="menu" />}>
@@ -315,6 +338,7 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
             <>
               <button type="button" onClick={() => { close(); void onExport() }}>백업 파일로 내보내기</button>
               <button type="button" onClick={() => { close(); changeSettings({ guide: !guide }); setSkipped([]) }}>{guide ? '다음 할 일 안내 끄기' : '다음 할 일 안내 켜기'}</button>
+              <button type="button" onClick={() => { close(); agent.dialog.set(true) }}>에이전트 연결</button>
               <button type="button" onClick={() => { close(); setDialog({ type: 'licenses' }) }}>오픈소스 라이선스</button>
             </>
           )}
@@ -420,17 +444,18 @@ export function Editor({ home: { session, images, tool: firstTool }, files, temp
 }
 
 function TitleInput({ title, onRename }: { title: string; onRename(title: string): void }) {
-  const [text, setText] = useState(title)
+  // 적는 동안 에이전트가 이름을 바꿔도 적던 글을 지킨다. 적지 않는 동안에는 언제나 지금 이름을 보여준다.
+  const [draft, setDraft] = useState<string | null>(null)
   const commit = () => {
-    if (text.trim()) onRename(text)
-    else setText(title)
+    if (draft?.trim()) onRename(draft)
+    setDraft(null)
   }
   return (
-    <input className="title" aria-label="집 이름" value={text} maxLength={MAX_TITLE} onChange={(e) => setText(e.target.value)} onBlur={commit}
+    <input className="title" aria-label="집 이름" value={draft ?? title} maxLength={MAX_TITLE} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return
         if (e.key === 'Enter') e.currentTarget.blur()
-        else if (e.key === 'Escape') setText(title)
+        else if (e.key === 'Escape') setDraft(null)
       }} />
   )
 }

@@ -16,6 +16,9 @@ importers:
       '@home-renderer/floorplan':
         specifier: workspace:*
         version: link:../floorplan
+      '@home-renderer/mcp':
+        specifier: workspace:*
+        version: link:../mcp
       '@home-renderer/platform':
         specifier: workspace:*
         version: link:../platform

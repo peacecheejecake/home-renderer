@@ -15,15 +15,25 @@ const palette: readonly (readonly [string, string])[] = [
 function CustomColor({ value, onPick }: { value: string; onPick(color: string): void }) {
   const input = useRef<HTMLInputElement>(null)
   const pick = useRef(onPick)
+  const picking = useRef(false)
   useEffect(() => { pick.current = onPick })
   useEffect(() => {
     const element = input.current!
     // React의 onChange는 끄는 동안에도 불린다. 브라우저의 change는 고르기를 마쳤을 때 한 번 온다.
-    const onChange = () => pick.current(element.value)
+    const onChange = () => {
+      picking.current = false
+      pick.current(element.value)
+    }
+    const onInput = () => { picking.current = true }
+    element.addEventListener('input', onInput)
     element.addEventListener('change', onChange)
-    return () => element.removeEventListener('change', onChange)
+    return () => {
+      element.removeEventListener('input', onInput)
+      element.removeEventListener('change', onChange)
+    }
   }, [])
-  useEffect(() => { input.current!.value = value }, [value])
+  // 고르는 창을 열어 둔 사이에 에이전트가 색을 바꿔도 고르던 색을 지킨다.
+  useEffect(() => { if (!picking.current) input.current!.value = value }, [value])
   return <label className="color-custom">직접 고르기<input ref={input} type="color" defaultValue={value} /></label>
 }
 

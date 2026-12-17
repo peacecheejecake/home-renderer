@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { plainText } from '../state/names.ts'
 import type { HomeSession, SaveState } from '../state/session.ts'
 import { DialogGuard } from './DialogGuard.tsx'
 import { Modal } from './Modal.tsx'
@@ -17,9 +18,10 @@ export function SaveNotice({ session, save, onExport, onReload, onMoved, onLeave
   const [busy, setBusy] = useState(false)
   if (save.type !== 'conflict' && later) setLater(false)
   if (save.type === 'failed') {
+    const agents = [...new Set(session.unstoredAgentChanges.map((c) => plainText(c.undoneBy ?? c.agent)))]
     return (
       <div className="notice" role="alert">
-        <p><b>저장하지 못했습니다.</b> {save.message} 편집한 내용은 이 창에 남아 있습니다.</p>
+        <p><b>저장하지 못했습니다.</b> {save.message} 편집한 내용은 이 창에 남아 있습니다.{agents.length > 0 && <> 에이전트 <bdi>{agents.join(', ')}</bdi>이(가) 바꾼 것도 아직 저장되지 않았습니다.</>}</p>
         <div>
           <button type="button" onClick={() => void session.flush()}>다시 저장</button>
           <button type="button" onClick={() => void onExport()}>백업 파일로 내보내기</button>

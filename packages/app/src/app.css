@@ -102,6 +102,7 @@ input[role=switch]:checked::after { left: 18px; }
 .top .menu-button { min-width: 40px; padding: 0 8px; }
 .issues .menu-button { color: #8a4b00; border-color: #e0b36a; background: #fff8ea; }
 .menu-list { position: absolute; z-index: 30; left: calc(100% + 6px); top: 0; min-width: 220px; max-height: 70dvh; overflow-y: auto; padding: 6px; display: grid; gap: 2px; background: #fff; border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 6px 24px rgb(0 0 0 / .18); }
+.menu-list:focus { outline: none; }
 .top .menu-list { left: auto; right: 0; top: calc(100% + 6px); }
 .menu-list button { text-align: left; border-color: transparent; padding: 8px 12px; }
 .menu-row { display: grid; gap: 4px; padding: 8px 12px; }
@@ -111,6 +112,56 @@ input[role=switch]:checked::after { left: 18px; }
 .issues .menu-list button { display: grid; }
 .issues .menu-list span { color: var(--soft); font-size: 13.5px; }
 .issues [data-severity=error] b::before { content: '문제: '; color: var(--danger); }
+
+/* ── 에이전트 ── */
+.agent .menu-button span { position: relative; display: inline-grid; }
+.agent .menu-button i { position: absolute; right: -4px; top: -3px; width: 9px; height: 9px; border: 1.5px solid #fff; border-radius: 50%; background: #8b95a0; }
+.agent .menu-button [data-state=connected] i { background: #1a7f4b; }
+.agent .menu-button [data-state=needs] i { background: #d97706; }
+.agent .menu-list { width: 360px; padding: 0; }
+.agent .part-message { min-height: 120px; }
+.agent-changes { display: grid; }
+.agent-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 10px 10px 14px; border-bottom: 1px solid var(--line); background: var(--fill); }
+.agent-head[data-needs] { background: #fff8ea; }
+.agent-changes .agent-head button, .agent-changes .agent-undo { border-color: var(--line); background: #fff; text-align: center; flex: none; }
+.agent-changes > .hint { padding: 12px 14px; }
+.agent-changes ol > li { padding: 12px 14px; display: grid; gap: 4px; justify-items: start; }
+.agent-changes ol > li + li { border-top: 1px solid var(--line); }
+.agent-changes li[data-undone] :is(h3, ul) { opacity: .6; }
+.agent-unsaved { color: #b42318; font-size: 13.5px; }
+.agent-who span, .agent-undone { color: var(--soft); font-size: 13.5px; }
+.agent-changes h3 { font-size: 15px; }
+.agent-changes ul { width: 100%; margin: 0 -8px; }
+.agent-changes ul button { display: block; width: calc(100% + 16px); padding: 6px 8px; min-height: 36px; }
+.agent-changes ul button b { font-weight: 500; }
+.agent-changes ul button:disabled { opacity: 1; color: var(--soft); }
+.agent-changes ul button > span { color: var(--soft); font-size: 13.5px; }
+.agent-changes .agent-value { display: block; color: var(--ink); font-size: 13.5px; }
+.agent-value s { color: var(--soft); }
+.agent-value b { font-weight: 600 !important; }
+:is(.agent-value, .agent-changes ul button) em { font-style: normal; font-size: 12.5px; padding: 1px 6px; border-radius: 5px; background: #fdf0d5; color: #8a4b00; }
+.agent-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; padding: 10px 10px 10px 16px; border-radius: 12px; background: var(--fill); }
+.agent-line[data-needs] { background: #fff8ea; }
+.agent-line p { flex: 1 1 240px; }
+.agent-dialog { width: min(540px, calc(100vw - 24px)); overflow-y: auto; }
+.agent-dialog h3, .agent-mode legend { font-size: 15px; font-weight: 600; padding: 0; }
+.agent-sends { padding: 12px 14px; border-radius: 10px; background: var(--fill); display: grid; gap: 6px; }
+.agent-dialog ul { list-style: disc; padding-left: 18px; }
+.agent-mode { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: 8px; }
+.agent-mode legend { margin-bottom: 8px; }
+.agent-mode label { display: flex; gap: 10px; align-items: start; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
+.agent-mode label:has(:checked) { border-color: var(--accent); background: var(--accent-fill); }
+.agent-mode input { width: 18px; height: 18px; margin: 2px 0 0; accent-color: var(--accent); flex: none; }
+.agent-mode b { display: block; }
+.agent-mode span { font-size: 13.5px; }
+.agent-mode span b { font-size: 15px; }
+.agent-state { padding: 14px; border: 1px solid var(--line); border-radius: 10px; display: grid; gap: 10px; justify-items: start; }
+.agent-state:is([data-state=unreachable], [data-state=pairing], [data-state=replaced], [data-state=unloaded]) { border-color: #e0b36a; background: #fff8ea; }
+.agent-state[data-state=connected] { border-color: #8fc7a8; background: #eefaf2; }
+.agent-state > div, .agent-state form { display: grid; gap: 8px; width: 100%; }
+.agent-state code { font: 600 14px ui-monospace, monospace; background: #22272c; color: #fff; padding: 3px 8px; border-radius: 6px; }
+.agent-code { display: flex; gap: 8px; }
+.agent-code input { flex: 1; min-width: 0; font-family: ui-monospace, monospace; }
 
 .side { grid-area: 3 / 3; overflow-y: auto; border-left: 1px solid var(--line); }
 .sheet-toggle { display: none; }
@@ -241,7 +292,9 @@ input[role=switch]:checked::after { left: 18px; }
   .top > .undo { grid-column: 3; }
   .top > :is(.views, .save, .issues) { grid-row: 2; }
   .top > .views { grid-column: 1 / 3; margin: 0; }
+  .top > .agent { grid-row: 2; grid-column: 3; }
   .top > .save { grid-column: 3 / 6; justify-self: end; padding-right: 6px; }
+  .top:has(> .agent) > .save { grid-column: 4 / 6; }
   .top > .issues { grid-column: 2; justify-self: end; }
   .notice { order: 1; }
   .stage { order: 3; flex: 1 1 0; }
@@ -277,7 +330,7 @@ input[role=switch]:checked::after { left: 18px; }
   .tool { min-height: 50px; }
   .snap { margin: 0; }
   .toolbar .menu-list { position: fixed; left: 8px; right: 8px; top: auto; bottom: calc(66px + env(safe-area-inset-bottom)); max-height: 60dvh; }
-  .issues .menu-list { position: fixed; left: 8px; right: 8px; top: 100px; width: auto; }
+  :is(.issues, .agent) .menu-list { position: fixed; left: 8px; right: 8px; top: 100px; width: auto; }
   .palette { grid-template-columns: repeat(6, 44px); }
   .photo-grid { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); }
   .three-map { width: 160px; height: 150px; right: 8px; top: 60px; }

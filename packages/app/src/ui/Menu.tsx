@@ -19,7 +19,8 @@ export function Menu({ label, className = '', button, pressed, children }: {
   }
   useEffect(() => {
     if (!open) return
-    list.current?.querySelector<HTMLElement>('button, input')?.focus({ preventScroll: true })
+    // 내용을 늦게 받으면 옮길 버튼이 아직 없다. 그래도 목록 안에 있어야 Esc로 닫힌다.
+    ;(list.current?.querySelector<HTMLElement>('button, input') ?? list.current)?.focus({ preventScroll: true })
     const onDown = (event: PointerEvent) => { if (!root.current?.contains(event.target as Node)) setOpen(false) }
     window.addEventListener('pointerdown', onDown, true)
     return () => window.removeEventListener('pointerdown', onDown, true)
@@ -43,7 +44,7 @@ export function Menu({ label, className = '', button, pressed, children }: {
       onBlur={(event) => { if (event.relatedTarget && !root.current?.contains(event.relatedTarget)) setOpen(false) }}>
       <button ref={trigger} type="button" className="menu-button" aria-label={label} title={label} aria-expanded={open} aria-pressed={pressed}
         onClick={() => setOpen(!open)}>{button}</button>
-      {open && <div ref={list} className="menu-list" role="group" aria-label={label}>{children(close)}</div>}
+      {open && <div ref={list} tabIndex={-1} className="menu-list" role="group" aria-label={label}>{children(close)}</div>}
     </div>
   )
 }

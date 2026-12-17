@@ -2,13 +2,17 @@ import {
   addEntity, applyChanges, createId, emptyScene, parseScene, type Scene,
 } from '@home-renderer/scene-core'
 import { PlatformError, type DocumentStore } from '@home-renderer/platform'
+import { parseRecord, stepImages, type AgentRecord } from './agent-record.ts'
 import { UserError, isUnreadable } from './errors.ts'
 import { sceneImages } from './scene-images.ts'
+import { inTurn } from './tabs.ts'
 
 /** 저장소에 넣는 집 하나. 이름은 장면이 아니라 집의 것이라 장면 밖에 둔다. */
 export interface Home {
   title: string
   scene: Scene
+  /** 에이전트가 한 일. 없으면 생략한다. */
+  agent?: AgentRecord | undefined
 }
 
 export interface HomeSummary {
@@ -29,11 +33,11 @@ const COPY = ' (사본)'
 /** 긴 이름도 사본인지 구분되게 앞부분을 줄인다. */
 export const copyTitle = (title: string) => title.slice(0, MAX_TITLE - COPY.length) + COPY
 
-export const toDocument = ({ title, scene }: Home) => ({ format: FORMAT, title, scene })
+export const toDocument = ({ title, scene, agent }: Home) => ({ format: FORMAT, title, scene, ...(agent && { agent }) })
 
 /** 저장소나 파일에서 읽은 값을 검사한다. 편집 화면에는 층이 반드시 있어야 한다. */
 export function parseHome(data: unknown): Home {
-  const { format, title, scene } = (data ?? {}) as Record<string, unknown>
+  const { format, title, scene, agent } = (data ?? {}) as Record<string, unknown>
   if (typeof format === 'number' && format > FORMAT) throw new UserError('더 새로운 버전의 앱에서 만든 집이라 열 수 없습니다.')
   if (format !== FORMAT || typeof title !== 'string') throw new UserError('저장된 내용이 손상되어 열 수 없습니다.')
   let parsed: Scene
@@ -43,13 +47,18 @@ export function parseHome(data: unknown): Home {
     throw new UserError('저장된 내용이 손상되어 열 수 없습니다.', { cause })
   }
   if (Object.keys(parsed.levels).length === 0) throw new UserError('층이 없는 집이라 열 수 없습니다.')
-  return { title: cleanTitle(title), scene: parsed }
+  const record = parseRecord(agent)
+  return { title: cleanTitle(title), scene: parsed, ...(record && { agent: record }) }
 }
+
+/** 집이 쓰는 이미지. 에이전트의 변경을 되돌리면 다시 쓰게 될 것도 들어 있다. */
+export const homeImages = ({ scene, agent }: Pick<Home, 'scene' | 'agent'>): string[] =>
+  [...sceneImages(scene).map(({ imageId }) => imageId), ...stepImages(agent?.steps ?? [])]
 
 /** 저장된 문서 하나가 쓰는 이미지. 열 수 없는 집이나 모르는 문서면 무엇을 쓰는지 알 수 없으므로 예외를 던진다. */
 export function imagesInDocument({ name, data }: { name: string; data: unknown }): string[] {
   if (!name.startsWith(PREFIX)) throw new Error(`${name}: 모르는 문서입니다`)
-  return sceneImages(parseHome(data).scene).map(({ imageId }) => imageId)
+  return homeImages(parseHome(data))
 }
 
 /** 국내 아파트에서 흔한 천장고 */
@@ -91,9 +100,10 @@ export async function listHomes(documents: DocumentStore): Promise<HomeSummary[]
   return homes.filter((home) => home !== null)
 }
 
-export async function renameHome(documents: DocumentStore, id: string, title: string): Promise<void> {
+/** 열지 않은 집의 이름을 바꾼다. 읽고 저장하는 사이에 에이전트가 같은 집을 고치면 그 변경을 덮어쓰므로 차례를 지킨다. */
+export const renameHome = (documents: DocumentStore, id: string, title: string): Promise<void> => inTurn(async () => {
   const stored = await documents.load(documentName(id))
   if (!stored) throw new UserError('이미 지워진 집입니다.')
   const home = parseHome(stored.data)
   await documents.save(documentName(id), toDocument({ ...home, title: cleanTitle(title) }), stored.revision)
-}
+})
