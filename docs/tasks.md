@@ -19,8 +19,8 @@ M2와 M3의 계획은 [docs/plans](plans/README.md)에 있다.
 | T6 | 평면도 이미지 자르기·회전·원근 보정, HEIC·PDF 변환, 위치정보 제거 | floorplan | FP-1 | T1 | 완료 |
 | T7 | 화면 조립: 편집 상태, 실행 취소, 속성 편집, 방·색상 지정, 자동 저장 | app | FP-1, FP-7, FP-8, FP-10, RM-3, PH-1, PH-2, VW-1~5 | T2, T4, T5, T6 | 완료 |
 | T8 | 편집 보완: 안목치수 입력, 벽 이어짐, 문·창을 가로지르는 벽 알림 | scene-core, editor-2d | FP-2, FP-7, RM-1 | T5 | 완료 |
-| T9 | 쓰지 않는 이미지 삭제 | platform, app | PH-1, 개인정보 | T7 | 구현 |
-| T10 | 휴대폰에서 선택 안내가 고른 요소를 가리지 않게 하기 | editor-2d | FP-7, VW-5 | T8 | 구현 |
+| T9 | 쓰지 않는 이미지 삭제 | platform, app | PH-1, 개인정보 | T7 | 완료 |
+| T10 | 휴대폰에서 선택 안내가 고른 요소를 가리지 않게 하기 | editor-2d | FP-7, VW-5 | T8 | 완료 |
 
 병렬 묶음: T1·T2 → T3·T4·T6 → T5 → T7·T8 → T9·T10
 
