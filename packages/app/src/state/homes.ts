@@ -3,6 +3,7 @@ import {
 } from '@home-renderer/scene-core'
 import { PlatformError, type DocumentStore } from '@home-renderer/platform'
 import { UserError, isUnreadable } from './errors.ts'
+import { sceneImages } from './scene-images.ts'
 
 /** 저장소에 넣는 집 하나. 이름은 장면이 아니라 집의 것이라 장면 밖에 둔다. */
 export interface Home {
@@ -43,6 +44,12 @@ export function parseHome(data: unknown): Home {
   }
   if (Object.keys(parsed.levels).length === 0) throw new UserError('층이 없는 집이라 열 수 없습니다.')
   return { title: cleanTitle(title), scene: parsed }
+}
+
+/** 저장된 문서 하나가 쓰는 이미지. 열 수 없는 집이나 모르는 문서면 무엇을 쓰는지 알 수 없으므로 예외를 던진다. */
+export function imagesInDocument({ name, data }: { name: string; data: unknown }): string[] {
+  if (!name.startsWith(PREFIX)) throw new Error(`${name}: 모르는 문서입니다`)
+  return sceneImages(parseHome(data).scene).map(({ imageId }) => imageId)
 }
 
 /** 국내 아파트에서 흔한 천장고 */

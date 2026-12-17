@@ -1,8 +1,9 @@
 import type { Platform } from '@home-renderer/platform'
-import { applyChanges, createId, updateEntity, validateScene, type Change, type Point, type Scene } from '@home-renderer/scene-core'
+import { createId, validateScene, type Point, type Scene } from '@home-renderer/scene-core'
 import { UserError } from './errors.ts'
 import { documentName, parseHome, toDocument, uniqueTitle, type Home } from './homes.ts'
 import { readImageHeader } from './image-header.ts'
+import { replaceImages, sceneImages } from './scene-images.ts'
 
 /**
  * 백업 파일: 표식 8바이트, 머리말 길이와 CRC-32(각각 4바이트, little endian), 머리말 JSON, 이미지들을 이어 붙인 것.
@@ -36,29 +37,6 @@ export function crc32(bytes: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0
 }
 
-/** 장면이 가리키는 이미지와, 장면에 적힌 픽셀 크기 */
-function imagesOf(scene: Scene): { imageId: string; width: number; height: number }[] {
-  const underlays = Object.values(scene.levels).flatMap((level) => level.underlay ?? [])
-  return [...underlays, ...Object.values(scene.photos)]
-}
-
-/** 이미지 id를 바꾼 장면. rename이 null을 돌려주면 그 이미지를 쓰는 자리를 지운다. */
-function replaceImages(scene: Scene, rename: (id: string) => string | null): Scene {
-  const changes: Change[] = []
-  for (const { id, underlay } of Object.values(scene.levels)) {
-    if (!underlay) continue
-    const imageId = rename(underlay.imageId)
-    changes.push(...updateEntity(scene, 'levels', id, { underlay: imageId === null ? undefined : { ...underlay, imageId } }))
-  }
-  for (const photo of Object.values(scene.photos)) {
-    const imageId = rename(photo.imageId)
-    changes.push(...imageId === null
-      ? [{ type: 'remove' as const, kind: 'photos' as const, id: photo.id }]
-      : updateEntity(scene, 'photos', photo.id, { imageId }))
-  }
-  return applyChanges(scene, changes)
-}
-
 export interface Backup {
   file: Blob
   /** 저장소에서 찾지 못해 빼고 만든 이미지의 수 */
@@ -69,7 +47,7 @@ export async function createBackup({ title, scene }: Home, getImage: (id: string
   const entries: ImageEntry[] = []
   const blobs: Blob[] = []
   const missing = new Set<string>()
-  for (const id of new Set(imagesOf(scene).map((i) => i.imageId))) {
+  for (const id of new Set(sceneImages(scene).map((i) => i.imageId))) {
     const blob = await getImage(id)
     if (!blob) {
       missing.add(id)
@@ -175,7 +153,7 @@ export async function readBackup(
   }
 
   const used = new Map<string, { width: number; height: number }[]>()
-  for (const { imageId, width, height } of imagesOf(scene)) used.set(imageId, [...used.get(imageId) ?? [], { width, height }])
+  for (const { imageId, width, height } of sceneImages(scene)) used.set(imageId, [...used.get(imageId) ?? [], { width, height }])
   if (header.images.length > BACKUP_LIMITS.images) throw damaged()
   const images = new Map<string, Blob>()
   let at = PREAMBLE + headerLength
@@ -204,10 +182,16 @@ export async function restoreBackup(
 ): Promise<string> {
   const { title, scene, images } = await readBackup(file, decode)
   const ids = new Map<string, string>()
-  // 파일에 적힌 id는 믿지 않고 저장소가 내용으로 만든 id로 바꾼다.
-  for (const [old, blob] of images) ids.set(old, await assets.put(blob))
-  const id = createId()
-  const home = { title: uniqueTitle(title, usedTitles), scene: replaceImages(scene, (old) => ids.get(old)!) }
-  await documents.save(documentName(id), toDocument(home), null)
-  return id
+  // 집을 저장하기 전에는 어느 집도 이 이미지를 쓰지 않는다. 그동안 다른 탭의 정리가 지우지 않게 쥔다.
+  const hold = assets.hold()
+  try {
+    // 파일에 적힌 id는 믿지 않고 저장소가 내용으로 만든 id로 바꾼다.
+    for (const [old, blob] of images) ids.set(old, await assets.put(blob, hold))
+    const id = createId()
+    const home = { title: uniqueTitle(title, usedTitles), scene: replaceImages(scene, (old) => ids.get(old)!) }
+    await documents.save(documentName(id), toDocument(home), null)
+    return id
+  } finally {
+    await hold.release()
+  }
 }

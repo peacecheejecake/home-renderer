@@ -1,5 +1,5 @@
 import { PlanEditor, type EditorTool, type PlanEditorHandle } from '@home-renderer/editor-2d'
-import type { Platform } from '@home-renderer/platform'
+import type { FilePicker } from '@home-renderer/platform'
 import { findEntity, updateEntity, validateScene, type Selection } from '@home-renderer/scene-core'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { OpenHome } from '../state/desk.ts'
@@ -65,9 +65,11 @@ const isTextInput = (target: EventTarget | null) =>
 
 const saveText: Record<SaveState['type'], string> = { saved: '저장됨', saving: '저장 중', failed: '저장 안 됨', conflict: '저장 멈춤' }
 
-export function Editor({ home: { session, images, tool: firstTool }, platform, onExport, onReload, onLeave, onMoved }: {
+export function Editor({ home: { session, images, tool: firstTool }, files, temporary, onExport, onReload, onLeave, onMoved }: {
   home: OpenHome
-  platform: Platform
+  files: FilePicker
+  /** 저장소 없이 메모리에만 있는 집이다. */
+  temporary: boolean
   onExport(): Promise<void>
   onReload(): Promise<void>
   onLeave(): void
@@ -156,7 +158,7 @@ export function Editor({ home: { session, images, tool: firstTool }, platform, o
   // ── 평면도 그림 ──
   const choosePlan = async () => {
     try {
-      const file = await pickPlan(platform.files)
+      const file = await pickPlan(files)
       if (file) setDialog({ type: 'upload', file })
     } catch (error) {
       notifyError(error)
@@ -178,7 +180,7 @@ export function Editor({ home: { session, images, tool: firstTool }, platform, o
   const choosePhotos = async (roomId: string) => {
     let list: File[]
     try {
-      list = await pickPhotos(platform.files)
+      list = await pickPhotos(files)
     } catch (error) {
       return notifyError(error)
     }
@@ -284,7 +286,7 @@ export function Editor({ home: { session, images, tool: firstTool }, platform, o
           {wide && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
           <button type="button" aria-pressed={view === '3d'} onClick={() => { setSheet(false); setView('3d') }}>3D</button>
         </div>
-        <p className="save" role="status" data-state={save.type}>{saveText[save.type]}</p>
+        <p className="save" role="status" data-state={temporary ? 'temporary' : save.type}>{temporary ? '저장 안 함' : saveText[save.type]}</p>
         {issues.length > 0 && (
           <Menu label={`확인할 곳 ${issues.length}개`} className="issues" button={<><Icon name="warning" size={18} />{issues.length}</>}>
             {(close) => (
@@ -319,6 +321,12 @@ export function Editor({ home: { session, images, tool: firstTool }, platform, o
         </Menu>
       </header>
 
+      {temporary && (
+        <div className="notice temporary" role="note">
+          <p><b>저장되지 않습니다.</b> 이 창을 닫거나 새로 고치면 집이 사라집니다.</p>
+          <div><button type="button" onClick={() => void onExport()}>백업 파일로 내보내기</button></div>
+        </div>
+      )}
       <SaveNotice session={session} save={save} onExport={onExport} onReload={onReload} onMoved={onMoved} onLeave={onLeave} />
 
       <div className="stage">

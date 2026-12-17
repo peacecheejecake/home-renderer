@@ -230,10 +230,10 @@ describe('저장 실패', () => {
     const { documents, assets } = open()
     const factory = indexedDB
     vi.stubGlobal('indexedDB', undefined)
-    expect(await code(documents.list())).toBe('STORAGE_UNAVAILABLE')
+    expect(await code(documents.list())).toBe('STORAGE_BLOCKED')
     vi.stubGlobal('indexedDB', { open: () => { throw new DOMException('', 'SecurityError') } })
-    expect(await code(assets.put(new Blob(['x'])))).toBe('STORAGE_UNAVAILABLE')
-    expect(await code(documents.save('a', 1, null))).toBe('STORAGE_UNAVAILABLE')
+    expect(await code(assets.put(new Blob(['x'])))).toBe('STORAGE_BLOCKED')
+    expect(await code(documents.save('a', 1, null))).toBe('STORAGE_BLOCKED')
     vi.stubGlobal('indexedDB', factory)
     await documents.save('a', 1, null)
   })

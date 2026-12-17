@@ -13,9 +13,15 @@ export const migrations: readonly Migration[] = [
     db.createObjectStore('documentInfo', { keyPath: 'name' })
     db.createObjectStore('documentBody')
   },
+  // 이미지를 쥐었다고 표시하지 않는 이전 버전의 탭이 함께 열려 있으면 그 탭이 쓰는 이미지를 지우게 된다.
+  // 버전을 올리면 그런 탭은 더 저장할 수 없으므로, 아래의 자리가 필요 없어져도 이 단계는 남긴다.
+  (db) => {
+    // 이미지를 모두 읽지 않고 용량을 알기 위한 바이트 수. 이전 버전에서 넣은 이미지에는 없을 수 있다.
+    db.createObjectStore('assetSizes')
+  },
 ]
 
-export type StoreName = 'assets' | 'documentInfo' | 'documentBody'
+export type StoreName = 'assets' | 'assetSizes' | 'documentInfo' | 'documentBody'
 
 /** 업그레이드를 막는 멈춘 탭이나 응답 없는 브라우저 때문에 끝없이 기다리지 않게 한다. */
 const OPEN_TIMEOUT = 10_000
@@ -98,7 +104,7 @@ export class Database {
         // 저장소가 막힌 환경에서는 indexedDB가 없거나, 읽기만 해도 예외가 난다.
         request = globalThis.indexedDB.open(this.name, this.migrations.length)
       } catch (error) {
-        reject(toPlatformError(error, 'STORAGE_UNAVAILABLE'))
+        reject(openError(error))
         return
       }
       let expired = false
@@ -114,7 +120,7 @@ export class Database {
       }
       request.onerror = () => {
         clearTimeout(timer)
-        reject(toPlatformError(request.error, 'STORAGE_UNAVAILABLE'))
+        reject(openError(request.error))
       }
       request.onsuccess = () => {
         clearTimeout(timer)
@@ -145,9 +151,30 @@ export function result<T>(request: IDBRequest<T>): Promise<T> {
 const messages = {
   STORAGE_FULL: '저장 공간이 부족합니다',
   STORAGE_OUTDATED: '저장소가 더 새로운 버전으로 바뀌었습니다',
+  STORAGE_BLOCKED: '브라우저가 저장소를 막았습니다',
   STORAGE_UNAVAILABLE: '저장소를 쓸 수 없습니다',
   STORAGE_FAILED: '저장소를 읽거나 쓰지 못했습니다',
 } satisfies Partial<Record<PlatformErrorCode, string>>
+
+/** InvalidStateError는 Firefox의 비공개 창이나 저장을 끈 설정에서 나온다. */
+const blockedNames = ['SecurityError', 'InvalidStateError']
+
+function isBlocked(cause?: unknown): boolean {
+  if (blockedNames.includes((cause as { name?: string } | null | undefined)?.name ?? '')) return true
+  // Chromium은 막은 것과 잠깐의 실패를 모두 UnknownError로 알린다. 설정은 localStorage도 함께 막으므로 그것으로 가린다.
+  try {
+    void globalThis.localStorage
+    return !globalThis.indexedDB
+  } catch (error) {
+    return (error as Error).name === 'SecurityError'
+  }
+}
+
+function openError(cause?: unknown): PlatformError {
+  return isBlocked(cause)
+    ? new PlatformError('STORAGE_BLOCKED', messages.STORAGE_BLOCKED, { cause })
+    : toPlatformError(cause, 'STORAGE_UNAVAILABLE')
+}
 
 function toPlatformError(
   cause: unknown, fallback: 'STORAGE_UNAVAILABLE' | 'STORAGE_FAILED',

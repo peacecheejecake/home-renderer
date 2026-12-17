@@ -1,15 +1,15 @@
-import type { Platform } from '@home-renderer/platform'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { applyChanges } from '@home-renderer/scene-core'
 import { useEffect, useEffectEvent, useRef, useState, type MouseEvent } from 'react'
 import { decodeImage } from '../browser.ts'
 import { restoreBackup } from '../state/backup.ts'
-import type { OpenHome } from '../state/desk.ts'
-import { errorMessage, isConflict } from '../state/errors.ts'
+import type { ImageReport } from '../state/cleanup.ts'
+import type { Desk, OpenHome } from '../state/desk.ts'
+import { errorMessage, isBlocked, isConflict } from '../state/errors.ts'
 import { placeUnderlay } from '../state/guide.ts'
 import { MAX_TITLE, blankScene, documentName, listHomes, renameHome, uniqueTitle, type Home, type HomeSummary } from '../state/homes.ts'
 import { ImageUrls } from '../state/images.ts'
-import { Store } from '../state/store.ts'
+import { Store, useStore } from '../state/store.ts'
 import { DialogGuard } from './DialogGuard.tsx'
 import { LicensesDialog } from './Licenses.tsx'
 import { Modal } from './Modal.tsx'
@@ -24,6 +24,18 @@ function formatTime(time: number): string {
   return new Date(time).toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' })
 }
 
+const formatSize = (bytes: number) =>
+  bytes < 1024 * 1024 ? `${Math.ceil(bytes / 1024)}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB`
+
+/** 쓰지 않는 이미지가 남아 있을 수 있는 까닭 */
+const leftovers: Record<ImageReport['state'], string> = {
+  done: '',
+  held: '다른 창에서 열어 둔 집이 쓰는 이미지는 그 집에서 나온 뒤에 지웁니다.',
+  damaged: '열 수 없는 집이 어떤 이미지를 쓰는지 알 수 없어, 지운 사진의 파일이 남아 있을 수 있습니다. 열 수 없는 집을 지우면 함께 정리합니다.',
+  unsupported: '이 주소나 브라우저에서는 다른 창이 쓰는 이미지인지 확인할 수 없어, 지운 사진의 파일이 남아 있을 수 있습니다. 완전히 지우려면 브라우저 설정에서 이 사이트의 데이터를 지우세요.',
+  failed: '쓰지 않는 이미지를 정리하지 못했습니다. 다음에 다시 정리합니다.',
+}
+
 /** 목록에 없는 동안 끝난 일(백업 불러오기)도 새로 뜬 목록에 나타나게 한다. */
 const changes = new Store(0)
 
@@ -32,22 +44,25 @@ const DOUBLE_PRESS = 700
 
 type Dialog = { type: 'rename' | 'delete'; home: HomeSummary } | { type: 'upload'; file: File } | { type: 'licenses' } | null
 
-export function Start({ platform, onCreate, onOpen }: {
-  platform: Platform
+export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
+  desk: Desk
+  onWorkWithoutSaving(): void
   onCreate(home: Home, images?: ImageUrls, tool?: OpenHome['tool']): void
   onOpen(id: string): void
 }) {
   const [homes, setHomes] = useState<HomeSummary[] | null>(null)
   /** 목록을 읽지 못했다. 집이 없는 것처럼 보이면 안 된다. */
-  const [problem, setProblem] = useState<string | null>(null)
+  const [problem, setProblem] = useState<{ text: string; blocked: boolean } | null>(null)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [restoring, setRestoring] = useState(false)
+  const { platform, cleanup, temporary } = useStore(desk.workspace)
   const { documents, assets, files } = platform
+  const stored = useStore(cleanup)
 
   const reload = () => listHomes(documents).then((list) => {
     setHomes(list)
     setProblem(null)
-  }, (error: unknown) => setProblem(errorMessage(error)))
+  }, (error: unknown) => setProblem({ text: errorMessage(error), blocked: isBlocked(error) }))
   const refresh = useEffectEvent(reload)
   /** 이 화면이 아직 떠 있는지. 떠난 뒤에 끝난 일이 보고 있는 화면을 바꾸면 안 된다. */
   const here = useRef(false)
@@ -55,10 +70,13 @@ export function Start({ platform, onCreate, onOpen }: {
     here.current = true
     document.title = '우리 집 3D'
     void refresh()
-    // 다른 탭에서 만들거나 지운 집을 반영한다.
-    const onFocus = () => void refresh()
+    // 다른 탭에서 만들거나 지운 집을 반영하고, 그 탭이 쥐고 있어 남겨 둔 이미지를 정리한다.
+    const onFocus = () => {
+      void refresh()
+      desk.clean()
+    }
     window.addEventListener('focus', onFocus)
-    const unsubscribe = changes.subscribe(onFocus)
+    const unsubscribe = changes.subscribe(() => void refresh())
     return () => {
       here.current = false
       window.removeEventListener('focus', onFocus)
@@ -90,7 +108,8 @@ export function Start({ platform, onCreate, onOpen }: {
     try {
       const imageId = await images.add(image.blob)
       if (!here.current) {
-        images.close()
+        await images.close()
+        desk.clean()
         return
       }
       const scene = blankScene()
@@ -98,8 +117,9 @@ export function Start({ platform, onCreate, onOpen }: {
       const placed = applyChanges(scene, placeUnderlay(scene, levelId, { imageId, width: image.width, height: image.height }))
       onCreate({ title: uniqueTitle('우리 집', titles), scene: placed }, images, 'scale')
     } catch (error) {
-      images.close()
       notifyError(error)
+      await images.close()
+      desk.clean()
     }
   }
   const restore = async () => {
@@ -116,6 +136,8 @@ export function Start({ platform, onCreate, onOpen }: {
       notifyError(error)
     } finally {
       setRestoring(false)
+      // 불러오다 실패했으면 먼저 저장한 이미지가 남아 있다.
+      desk.clean()
     }
   }
 
@@ -127,10 +149,21 @@ export function Start({ platform, onCreate, onOpen }: {
         <p>평면도를 따라 그리면 우리 집을 3D로 걸어 볼 수 있습니다.</p>
       </header>
 
+      {temporary && (
+        <section className="start-problem" role="note">
+          <p><b>저장되지 않습니다.</b> 여기서 만든 집은 이 창을 닫거나 새로 고치면 사라집니다. 남기려면 집을 열어 백업 파일로 내보내세요.</p>
+        </section>
+      )}
+
       {problem && (
         <section className="start-problem" role="alert">
-          <p><b>저장된 집의 목록을 읽지 못했습니다.</b> {problem}</p>
-          <button type="button" onClick={() => void reload()}>다시 읽기</button>
+          {problem.blocked ? (
+            <p><b>이 브라우저에는 집을 저장할 수 없습니다.</b> {problem.text} 막힌 것을 풀고 이 창을 새로 고치면 저장할 수 있습니다. 지금은 저장하지 않고 집을 만들어 백업 파일로 내보낼 수 있습니다.</p>
+          ) : <p><b>저장된 집의 목록을 읽지 못했습니다.</b> {problem.text}</p>}
+          <div>
+            {problem.blocked && <button type="button" className="main" onClick={onWorkWithoutSaving}>저장 없이 시작</button>}
+            <button type="button" onClick={() => void reload()}>다시 읽기</button>
+          </div>
         </section>
       )}
 
@@ -142,7 +175,7 @@ export function Start({ platform, onCreate, onOpen }: {
               <li key={item.id} data-latest={index === 0 || undefined}>
                 <button type="button" className="home-open" disabled={!item.home} onClick={() => onOpen(item.id)}>
                   <b>{item.home?.title ?? '열 수 없는 집'}</b>
-                  <span>{item.home ? `방 ${item.home.rooms}개 · ` : '저장된 내용이 손상되었습니다 · '}{formatTime(item.updatedAt)} 저장</span>
+                  <span>{item.home ? `방 ${item.home.rooms}개 · ` : '저장된 내용이 손상되었습니다 · '}{formatTime(item.updatedAt)} {temporary ? '고침' : '저장'}</span>
                 </button>
                 {item.home && <button type="button" aria-label={`${item.home.title} 이름 바꾸기`} onClick={() => setDialog({ type: 'rename', home: item })}>이름</button>}
                 <button type="button" aria-label={`${item.home?.title ?? '열 수 없는 집'} 지우기`} onClick={() => setDialog({ type: 'delete', home: item })}>지우기</button>
@@ -176,7 +209,13 @@ export function Start({ platform, onCreate, onOpen }: {
       )}
 
       <footer>
-        <p>만든 집과 사진은 이 기기의 브라우저에만 저장되고 밖으로 보내지 않습니다. 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>
+        <p>{temporary ? '만든 집과 사진은 이 창의 메모리에만 있고 밖으로 보내지 않습니다.' : '만든 집과 사진은 이 기기의 브라우저에만 저장되고 밖으로 보내지 않습니다.'} 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>
+        {stored && !temporary && (
+          <p>
+            {stored.count === 0 ? '이 기기에 저장된 이미지가 없습니다.' : `이 기기에 저장된 이미지: ${stored.count}장, ${formatSize(stored.bytes)}.`}
+            {stored.count > 0 && ` ${leftovers[stored.state] || '사진이나 집을 지우고 이 목록으로 돌아오면 쓰지 않는 이미지 파일도 지웁니다.'}`}
+          </p>
+        )}
         <div>
           <button type="button" disabled={restoring || !homes} onClick={once(() => void restore())}>{restoring ? '불러오는 중…' : '백업 파일 불러오기'}</button>
           <button type="button" className="quiet" onClick={() => setDialog({ type: 'licenses' })}>오픈소스 라이선스</button>
@@ -206,12 +245,17 @@ export function Start({ platform, onCreate, onOpen }: {
               <button type="button" className="danger" onClick={async () => {
                 await documents.delete(documentName(dialog.home.id)).catch(notifyError)
                 setDialog(null)
+                desk.clean()
                 await reload()
               }}>지우기</button>
             </>
           )}>
             <p>지운 집은 되돌릴 수 없습니다. 필요하면 먼저 집을 열어 백업 파일로 내보내세요.</p>
-            <p className="hint">올린 이미지 파일은 브라우저 저장소에 남습니다. 완전히 지우려면 브라우저 설정에서 이 사이트의 데이터를 지우세요.</p>
+            <p className="hint">
+              {stored?.state === 'unsupported' ? leftovers.unsupported
+                : stored?.state === 'damaged' && dialog.home.home ? leftovers.damaged
+                : '이 집에서만 쓰던 사진과 평면도 파일도 이 기기에서 지웁니다. 다른 창에서 이 집을 열어 두었으면 그 창에서 나온 뒤에 지웁니다.'}
+            </p>
           </Modal>
         )}
       </DialogGuard>

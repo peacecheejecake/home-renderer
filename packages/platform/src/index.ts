@@ -27,14 +27,53 @@ export interface FilePicker {
   pick(options: PickFilesOptions): Promise<File[]>
 }
 
+/**
+ * 이 탭이 쓰고 있는 이미지의 표시. 저장된 문서에 아직(또는 더는) 없는 이미지를 정리가 지우지 않게 한다.
+ * 탭이 닫히거나 새로 고쳐지면 저절로 풀린다.
+ */
+export interface AssetHold {
+  /** 끝난 뒤부터 지워지지 않는다. 이미 지워진 이미지를 되살리지는 않는다. */
+  add(ids: Iterable<string>): Promise<void>
+  /** 모두 놓는다. 끝난 뒤에 시작한 정리는 이 표시를 보지 않는다. 다시 쓸 수 없다. */
+  release(): Promise<void>
+}
+
+export interface AssetInfo {
+  /** `get`에 쓸 수 있지만 미디어 타입은 알 수 없다. `put`이 준 id와 글자가 다를 수 있으므로 견주지 않는다. */
+  id: string
+  /** 바이트 수 */
+  size: number
+}
+
+/**
+ * - `done`: 쓰지 않는 이미지를 모두 지웠다.
+ * - `held`: 문서에는 없지만 열린 탭이 쥐고 있는 이미지를 남겼다.
+ * - `unsupported`: 다른 탭이 쓰는지 알 수 없는 환경이라 아무것도 지우지 않았다.
+ */
+export type RemoveUnusedResult = 'done' | 'held' | 'unsupported'
+
 export interface AssetStore {
   /**
    * 내용의 SHA-256에서 만든 id를 돌려준다. 같은 내용은 한 번만 저장한다.
    * 바이트가 같아도 미디어 타입이 다르면 id가 다르다. id의 형식에 의존하지 않는다.
+   *
+   * hold를 주면 저장한 순간부터 hold가 쥔다. 주지 않으면 문서에 적어 저장하기 전에 정리가 지울 수 있다.
    */
-  put(data: Blob): Promise<string>
+  put(data: Blob, hold?: AssetHold): Promise<string>
   /** 없으면 undefined. 미디어 타입은 Blob의 `type`에 있다. */
   get(id: string): Promise<Blob | undefined>
+  hold(): AssetHold
+  /** 저장된 모든 이미지. 문서가 쓰지 않는 것도 들어 있다. */
+  list(): Promise<AssetInfo[]>
+  /**
+   * 어느 문서에도 없고 어느 탭도 쥐고 있지 않은 이미지를 지운다.
+   *
+   * idsIn은 문서 하나가 쓰는 이미지의 id를 모두 돌려준다. 저장된 문서마다 부른다. 알 수 없으면 예외를 던져야 하며,
+   * 그러면 아무것도 지우지 않고 실패한다. 던진 값은 PlatformError의 `cause`에 있다.
+   *
+   * 문서를 읽어 쥔 이미지를 쓰려면 이 순서를 지킨다: 문서를 읽고, hold에 넣고, 문서가 그대로인지 다시 확인한다.
+   */
+  removeUnused(idsIn: (document: { name: string; data: unknown }) => Iterable<string>): Promise<RemoveUnusedResult>
 }
 
 export interface DocumentInfo {
@@ -71,7 +110,9 @@ export interface DocumentStore {
 export type PlatformErrorCode =
   /** 저장 공간이 부족하다. */
   | 'STORAGE_FULL'
-  /** 저장소를 쓸 수 없다. 비공개 창이나 브라우저 설정으로 막힌 경우가 많다. */
+  /** 브라우저 설정이나 비공개 창이 저장소를 막았다. 설정을 바꾸기 전에는 다시 시도해도 같다. */
+  | 'STORAGE_BLOCKED'
+  /** 저장소를 열지 못했다. 막힌 것인지 잠깐의 문제인지 알 수 없으며, 저장된 내용이 있을 수 있다. */
   | 'STORAGE_UNAVAILABLE'
   /** 다른 탭이 더 새로운 버전의 앱으로 저장소를 바꿨다. 새로 고쳐야 한다. */
   | 'STORAGE_OUTDATED'

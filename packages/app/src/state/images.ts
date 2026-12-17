@@ -1,9 +1,12 @@
-import type { AssetStore } from '@home-renderer/platform'
+import type { AssetHold, AssetStore } from '@home-renderer/platform'
 import { UserError } from './errors.ts'
 
 /**
  * 저장된 이미지의 화면용 주소. 그리는 쪽은 바로 값을 받아야 하므로 처음 물을 때 읽기 시작하고, 읽으면 알린다.
  * 주소는 집을 닫을 때 한꺼번에 해제한다.
+ *
+ * 여기에 넣은 이미지는 닫을 때까지 쥐어 정리되지 않게 한다. 장면에서 빠져도 실행 취소로 되살릴 수 있고,
+ * 갓 올린 이미지는 아직 저장된 집에 없다.
  */
 export class ImageUrls {
   private readonly urls = new Map<string, string | null>()
@@ -12,9 +15,11 @@ export class ImageUrls {
   private version = 0
   private closed = false
   private readonly assets: AssetStore
+  private readonly hold: AssetHold
 
   constructor(assets: AssetStore) {
     this.assets = assets
+    this.hold = assets.hold()
   }
 
   subscribe = (listener: () => void) => {
@@ -42,17 +47,24 @@ export class ImageUrls {
     for (const listener of [...this.listeners]) listener()
   }
 
+  /** 닫을 때까지 지워지지 않게 한다. */
+  keep = (ids: Iterable<string>): Promise<void> => this.hold.add(ids)
+
   /** 새 이미지를 저장하고 바로 쓸 수 있게 한다. */
   async add(blob: Blob): Promise<string> {
     if (blob.size === 0) throw new UserError('빈 이미지입니다.')
-    const id = await this.assets.put(blob)
+    // 닫은 뒤에는 쥘 수 없다. 저장하면 아무도 쓰지 않는 파일만 남는다.
+    if (this.closed) throw new UserError('이미 나온 집이라 이미지를 올리지 못했습니다.')
+    const id = await this.assets.put(blob, this.hold)
     if (!this.closed && !this.urls.get(id)) this.set(id, URL.createObjectURL(blob))
     return id
   }
 
-  close() {
+  /** 주소를 해제하고 이미지를 놓는다. 놓은 뒤에 끝난다. */
+  close(): Promise<void> {
     this.closed = true
     for (const url of this.urls.values()) if (url) URL.revokeObjectURL(url)
     this.urls.clear()
+    return this.hold.release()
   }
 }

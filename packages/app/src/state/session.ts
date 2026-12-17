@@ -53,6 +53,8 @@ export class HomeSession {
   private timer: ReturnType<typeof setTimeout> | undefined
   private running: Promise<void> | null = null
   private works = 0
+  /** 맡은 일이 모두 끝나면 끝난다. 실패하지 않는다. */
+  private idle: Promise<unknown> = Promise.resolve()
   private isClosed = false
 
   private readonly documents: DocumentStore
@@ -78,6 +80,12 @@ export class HomeSession {
     return stored ? new HomeSession(documents, id, parseHome(stored.data), stored.revision) : null
   }
 
+  /** 저장소의 집이 이 세션이 마지막으로 읽거나 저장한 그대로인지 */
+  async isCurrent(): Promise<boolean> {
+    const stored = await this.documents.load(documentName(this.snapshot.id))
+    return (stored?.revision ?? null) === this.revision
+  }
+
   getSnapshot = () => this.snapshot
 
   subscribe = (listener: () => void) => {
@@ -92,13 +100,11 @@ export class HomeSession {
   get closed() { return this.isClosed }
 
   /** 시간이 걸리는 일을 이 집에 묶는다. 끝날 때까지 busy다. */
-  hold = async <T>(work: () => Promise<T>): Promise<T> => {
+  hold = <T>(work: () => Promise<T>): Promise<T> => {
     this.works += 1
-    try {
-      return await work()
-    } finally {
-      this.works -= 1
-    }
+    const held = work().finally(() => { this.works -= 1 })
+    this.idle = Promise.allSettled([this.idle, held])
+    return held
   }
 
   private set(patch: Partial<SessionSnapshot>) {
@@ -208,9 +214,13 @@ export class HomeSession {
     this.savedVersion = this.version
   }
 
-  /** 화면을 떠난다. 더는 고치지도 저장하지도 않는다. */
-  dispose() {
+  /**
+   * 화면을 떠난다. 더는 고치지도 저장하지도 않는다.
+   * 이미 시작한 저장과 올리던 일이 끝나면 끝난다. 그 전에 이미지를 놓으면 곧 저장될 집의 이미지가 지워질 수 있다.
+   */
+  async dispose(): Promise<void> {
     this.isClosed = true
     clearTimeout(this.timer)
+    await Promise.allSettled([this.running, this.idle])
   }
 }

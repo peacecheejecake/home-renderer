@@ -1,7 +1,7 @@
 import type { Platform } from '@home-renderer/platform'
 import { useEffect, useEffectEvent, useState } from 'react'
 import { requestPersistence } from './browser.ts'
-import { commitInput, type Desk, type OpenHome } from './state/desk.ts'
+import { commitInput, openHome, type Desk, type OpenHome } from './state/desk.ts'
 import { errorMessage } from './state/errors.ts'
 import type { Home } from './state/homes.ts'
 import { ImageUrls } from './state/images.ts'
@@ -19,7 +19,8 @@ const PREFIX = '#/home/'
 const routeId = () => (location.hash.startsWith(PREFIX) ? location.hash.slice(PREFIX.length) : null)
 const routeOf = (id: string | null) => (id === null ? '#/' : PREFIX + id)
 
-export function App({ platform, desk }: { platform: Platform; desk: Desk }) {
+export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platform }) {
+  const { platform, temporary } = useStore(desk.workspace)
   const open = useStore(desk)
   const [state, setState] = useState<'ready' | 'loading' | { problem: string }>(routeId() === null ? 'ready' : 'loading')
   const { serial } = desk
@@ -51,9 +52,9 @@ export function App({ platform, desk }: { platform: Platform; desk: Desk }) {
     if (id === null) return show(null)
     setState('loading')
     try {
-      const session = await HomeSession.open(platform.documents, id)
-      if (mine !== desk.turn) return
-      if (session) show({ session, images: new ImageUrls(platform.assets), tool: 'select' })
+      const next = await openHome(platform, id)
+      if (mine !== desk.turn) return void next?.images.close()
+      if (next) show(next)
       else setState({ problem: '이 브라우저에 없는 집입니다. 지웠거나 다른 기기에서 만든 집일 수 있습니다.' })
     } catch (error) {
       if (mine === desk.turn) setState({ problem: errorMessage(error) })
@@ -62,26 +63,28 @@ export function App({ platform, desk }: { platform: Platform; desk: Desk }) {
   useEffect(() => {
     const onHash = () => void follow()
     onHash()
+    // 창을 닫거나 새로 고쳐서 지난번에 정리하지 못한 이미지를 지운다.
+    desk.clean()
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
   const create = (home: Home, images = new ImageUrls(platform.assets), tool: OpenHome['tool'] = 'select') => {
     // 이미 집이 열렸으면 먼저 누른 것만 따른다.
-    if (desk.get()) return images.close()
+    if (desk.get()) return void images.close().then(desk.clean)
     desk.turn += 1
     const session = HomeSession.create(platform.documents, home)
     show({ session, images, tool })
     location.hash = routeOf(session.getSnapshot().id)
-    requestPersistence()
+    if (!temporary) requestPersistence()
   }
   /** 다른 탭에서 저장한 내용으로 다시 연다. 지금 편집은 버린다. */
   const reload = async () => {
     const { id } = desk.get()!.session.getSnapshot()
     const mine = ++desk.turn
-    const session = await HomeSession.open(platform.documents, id)
-    if (mine !== desk.turn) return
-    if (session) show({ session, images: new ImageUrls(platform.assets), tool: 'select' })
+    const next = await openHome(platform, id)
+    if (mine !== desk.turn) return void next?.images.close()
+    if (next) show(next)
     else leave()
   }
   const leave = () => {
@@ -105,7 +108,7 @@ export function App({ platform, desk }: { platform: Platform; desk: Desk }) {
       <Guard key={serial} what={open ? '편집 화면' : '첫 화면'}
         {...(open && { close: { label: '내 집 목록으로', run: () => { location.hash = routeOf(null) } } })}>
         {open ? (
-          <Editor key={serial} home={open} platform={platform} onExport={exportHome} onReload={reload}
+          <Editor key={serial} home={open} files={platform.files} temporary={temporary} onExport={exportHome} onReload={reload}
             onLeave={() => { location.hash = routeOf(null) }}
             onMoved={(id) => { if (desk.get()?.session.getSnapshot().id === id) history.replaceState(null, '', routeOf(id)) }} />
         ) : state === 'loading' ? <p className="part-message" role="status">집을 여는 중입니다…</p>
@@ -114,7 +117,7 @@ export function App({ platform, desk }: { platform: Platform; desk: Desk }) {
               <p>{state.problem}</p>
               <button type="button" className="main" onClick={() => { location.hash = routeOf(null) }}>내 집 목록으로</button>
             </div>
-          ) : <Start platform={platform} onCreate={create} onOpen={(id) => { location.hash = routeOf(id) }} />}
+          ) : <Start key={String(temporary)} desk={desk} onWorkWithoutSaving={() => desk.workWithoutSaving(createMemory())} onCreate={create} onOpen={(id) => { location.hash = routeOf(id) }} />}
       </Guard>
       <DialogGuard current={leaving} onClose={() => setLeaving(null)}>
         {leaving === 'busy' && open && (

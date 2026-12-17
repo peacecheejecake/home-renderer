@@ -53,6 +53,7 @@ input[aria-invalid=true] { border-color: var(--danger); }
 .start header p { font-size: 17px; color: var(--soft); }
 .start-waiting { min-height: 132px; display: grid; place-items: center; color: var(--soft); }
 .start-problem { padding: 14px 16px; border-radius: 12px; background: var(--danger-fill); display: grid; gap: 10px; justify-items: start; }
+.start-problem div { display: flex; flex-wrap: wrap; gap: 8px; }
 .start h2 { font-size: 18px; margin-bottom: 12px; }
 .choices { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .choice { display: flex; flex-direction: column; gap: 6px; padding: 18px; text-align: left; border-radius: 12px; min-height: 132px; }
@@ -77,9 +78,10 @@ input[aria-invalid=true] { border-color: var(--danger); }
 .top .title:hover { border-color: var(--line); }
 .views { margin-right: auto; }
 .save { font-size: 13.5px; color: var(--soft); white-space: nowrap; }
-.save:is([data-state=failed], [data-state=conflict]) { color: var(--danger); font-weight: 600; }
+.save:is([data-state=failed], [data-state=conflict], [data-state=temporary]) { color: var(--danger); font-weight: 600; }
 .notice { grid-area: 2 / 1 / auto / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 8px 14px; background: var(--danger-fill); color: #7a1a12; }
 .notice p { flex: 1 1 280px; }
+.notice.temporary p { flex-basis: 150px; }
 .notice div { display: flex; gap: 8px; flex-wrap: wrap; }
 .stage { grid-area: 3 / 2; display: flex; min-width: 0; min-height: 0; background: var(--line); gap: 1px; }
 .pane { position: relative; flex: 1 1 0; min-width: 0; min-height: 0; background: #fff; }
