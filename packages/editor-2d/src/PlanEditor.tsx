@@ -73,6 +73,8 @@ const SNAP_DISTANCE = 10
 /** 손가락은 정확히 누르기 어려워 맞춤 거리를 넓힌다. */
 const TOUCH_REACH = 1.6
 const DEFAULT_THICKNESS = 100
+/** 방향키로 한 걸음 옮긴 자리에 벽을 놓을 수 없을 때 더 가 보는 거리(mm) */
+const NUDGE_MORE = 6
 const DRAG_THRESHOLD = { mouse: 4, touch: 8 }
 /**
  * 안내가 덮는 높이. 전체 보기에서 비워 둔다. 안내의 높이가 바뀔 때마다 화면이 움직이지 않도록 고정한다.
@@ -276,7 +278,9 @@ export function PlanEditor({
   const edit = useMemo(() => currentEdit(state), [
     cursor, drag, nudge, alt, text, draftId, storedChain, scene, levelId, key, thickness, basis, selection, JSON.stringify(settings),
   ])
-  const preview = useMemo(() => (edit && edit.changes.length > 0 ? applyChanges(scene, edit.changes) : scene), [edit, scene])
+  // 결과가 같으면 변경도 같은 객체라, 포인터가 조금 움직일 때마다 평면도를 다시 계산하지 않는다.
+  const changes = edit?.changes
+  const preview = useMemo(() => (changes && changes.length > 0 ? applyChanges(scene, changes) : scene), [changes, scene])
 
   const say = (text: string, error = false) => update({ message: { text, error } })
   const commit = (result: Edit | null): boolean => {
@@ -285,7 +289,7 @@ export function PlanEditor({
       say(result.problem, true)
       return false
     }
-    update({ message: null })
+    update({ message: result.notice ? { text: result.notice, error: true } : null })
     if (result.changes.length > 0) {
       onChange(result.changes, { label: result.label })
       if (result.select) onSelect(result.select)
@@ -345,7 +349,8 @@ export function PlanEditor({
     if (!s.nudge) return
     const result = currentEdit(s)
     update({ nudge: null })
-    commit(result)
+    // 방향키를 누르고 있다가 막혔으면 그 이유가 키를 놓은 뒤에도 남아야 읽을 수 있다.
+    if (commit(result) && s.message?.error) update({ message: s.message })
   }
   const removeSelection = () => {
     if (!selection) return
@@ -547,11 +552,21 @@ export function PlanEditor({
     if (!step || !target) return false
     const size = event.shiftKey ? 1 : 10
     const old = s.nudge?.delta ?? { x: 0, y: 0 }
-    const next = { target, delta: { x: old.x + step.x * size, y: old.y + step.y * size } }
-    const result = currentEdit({ ...s, nudge: next })
-    if (!result) return false
-    if (result.problem) say(result.problem, true)
-    else update({ nudge: next, message: null })
+    const tryStep = (length: number) => {
+      const next = { target, delta: { x: old.x + step.x * length, y: old.y + step.y * length } }
+      const result = currentEdit({ ...s, nudge: next })
+      return result && { next, blocked: result.problem ?? result.notice }
+    }
+    const first = tryStep(size)
+    if (!first) return false
+    let chosen = first
+    // 벽이 좌표를 맞추느라 몇 mm만 안 되는 자리에 걸려 그 너머로 못 가는 일이 없게, 조금 더 가 본다.
+    for (let more = 1; chosen.blocked && target.type === 'line' && more <= NUDGE_MORE; more++) {
+      const longer = tryStep(size + more)
+      if (longer && !longer.blocked) chosen = longer
+    }
+    if (chosen.blocked) say(chosen.blocked, true)
+    else update({ nudge: chosen.next, message: null })
     return true
   }
 
@@ -648,7 +663,7 @@ export function PlanEditor({
       : `배경에서 길이를 아는 곳의 ${marks.length === 0 ? '한쪽' : '반대쪽'} 끝을 누르세요.`,
     underlay: underlay ? '배경을 끌어 벽에 맞추세요. 이미 그린 벽은 움직이지 않습니다.' : '옮길 배경 이미지가 없습니다.',
   }[tool.type]
-  const problem = edit?.problem && (busy || drawing) && !(drawing && cursor && !cursor.touch && chain.length === 0) ? edit.problem : null
+  const problem = edit?.problem && (busy || drawing) && !(drawing && cursor && !cursor.touch && chain.length === 0) ? edit.problem : busy ? edit?.notice ?? null : null
   const hint = {
     select: 'Enter 선택, 선택한 뒤 방향키로 옮기기(Shift 1mm), Delete 삭제, R 설비 돌리기, Esc 선택 해제, 끄는 동안 Alt 맞춤 끄기',
     wall: '방향키로 화면을 옮겨 가운데 십자를 맞추고 Enter로 점 찍기, 숫자로 길이 입력, 기준에서 중심선과 안목 고르기, Alt 맞춤 끄기, Esc 끝내기',
@@ -659,6 +674,10 @@ export function PlanEditor({
     underlay: '방향키로 배경 옮기기(Shift 1mm)',
   }[tool.type]
   const finger = drag?.touch && drag.moved ? drag : cursor?.touch ? cursor : null
+  const movingLines = (edit?.moving ?? []).flatMap(({ kind, id }) => {
+    const line = findEntity(preview, kind, id)
+    return line ? [{ id, start: line.start, end: line.end, thickness: 'thickness' in line ? line.thickness : 0 }] : []
+  })
   const drawFocus = edit?.focus ?? (drag?.target.type === 'mark' ? marks[drag.target.index] : undefined) ?? finger?.point ?? null
 
   return (
@@ -666,7 +685,7 @@ export function PlanEditor({
       onKeyUp={(event) => { if (steps[event.key]) applyNudge() }} onBlur={applyNudge}>
       <PlanView {...viewProps} ref={view} scene={preview} levelId={levelId} selection={selection} onSelect={onSelect}
         tool={planTool} hint={hint} insetTop={PANEL_HEIGHT[size]} settle={size === 'wide' ? undefined : settle}>
-        <EditorOverlay scene={scene} levelId={levelId} selection={editing && !drag && !nudge ? selection : null} edit={edit}
+        <EditorOverlay scene={scene} levelId={levelId} selection={editing && !drag && !nudge ? selection : null} edit={edit} moving={movingLines}
           chain={chain.map((n) => n.point)} marks={marks} markText={measuredNow > 0 ? `지금 축척으로 ${formatLength(measuredNow)}` : ''}
           finger={finger?.screen ?? null} focus={drawFocus} drawing={drawing !== null}
           face={edit?.problem ? null : drawEditNow?.face ?? null} />

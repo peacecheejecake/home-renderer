@@ -1,9 +1,9 @@
 import {
   SceneError, TOLERANCE, addEntity, applyChanges, attachToWall, bodySnapLines, calibrateUnderlay, distance,
-  distanceToSegment, drawLine, findEntity, fitOpening, freeSpans, innerLengthEnd, joinOpenEnds, joinPoint, lineSnapTargets, moveCorner, moveLine,
-  openingPosition, openingSpan, planToUnderlay, removeEntity, resizeOpening, roomRegions, roundPoint, sceneSnapLines,
+  distanceToSegment, drawLine, findEntity, fitOpening, freeSpans, innerLengthEnd, joinOpenEnds, joinPoint, lineSnapTargets, linesPushedTogether, moveCorner, moveLine,
+  openingPosition, openingSpan, planToUnderlay, pushWalls, removeEntity, resizeOpening, roomRegions, roundPoint, sceneSnapLines,
   settleRooms, snapLines, snapPoint, snapToGrid, snapValue, unitVector, updateEntity, validateScene, wallHeight, wallLengths,
-  type Change, type Divider, type ElementRef, type Fixture, type Issue, type IssueCode, type LineKind, type Opening,
+  type Change, type Divider, type ElementRef, type Fixture, type Issue, type IssueCode, type LineKind, type LineRef, type Opening,
   type Point, type PointSnap, type Scene, type SnapGuide, type SnapSettings, type SnapType, type Wall,
   type WallLengths, type WallSide,
 } from '@home-renderer/scene-core'
@@ -36,6 +36,10 @@ export interface Edit {
   changes: Change[]
   /** 적용할 수 없는 이유 */
   problem: string | null
+  /** 가려던 곳까지 가지 못하고 갈 수 있는 데까지만 간 이유. 변경은 그대로 적용할 수 있다. */
+  notice: string | null
+  /** 지금 옮기고 있는 벽과 경계선. 한 줄로 이어져 함께 움직이는 것도 들어 있다. */
+  moving: readonly LineRef[]
   guides: SnapGuide[]
   /** 맞춰진 점과 종류 */
   mark: { point: Point; type: SnapType | null } | null
@@ -74,9 +78,19 @@ const unit = (a: Point, b: Point) => times(minus(b, a), 1 / (distance(a, b) || 1
 const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
 
 const edit = (label: string, changes: Change[], rest: Partial<Edit> = {}): Edit => ({
-  label, changes, problem: null, guides: [], mark: null, focus: null, measures: [], caption: '', ghost: null, ...rest,
+  label, changes, problem: null, notice: null, moving: [], guides: [], mark: null, focus: null, measures: [], caption: '', ghost: null, ...rest,
 })
 const refuse = (base: Edit, problem: string): Edit => ({ ...base, changes: [], problem, measures: [] })
+
+/** pushWalls가 거절하는 이유들 */
+const pushReasons: [RegExp, string][] = [
+  [/에 걸립니다/, '다른 벽이나 경계선에 걸립니다.'],
+  [/끝을 (지나칩|벗어납)니다|이어져 있던 벽을 벗어납니다/, '이어진 벽의 끝을 지나치게 됩니다.'],
+  [/길이가 남지 않습니다/, '벽의 길이가 남지 않습니다.'],
+  [/에 부딪힙니다/, '따라 늘어나는 벽이 다른 벽에 부딪힙니다.'],
+  [/모두 덮습니다/, '따라 늘어나는 벽이 경계선을 모두 덮습니다.'],
+  [/떨어집니다/, '이어진 벽이 떨어지게 됩니다.'],
+]
 
 /** 명령이 거절한 이유를 화면에 쓸 말로 바꾼다. 명령의 오류 글에는 검사 결과가 그대로 들어 있어 보여주기 어렵다. */
 function attempt(base: Edit, run: () => Change[]): Edit {
@@ -85,6 +99,8 @@ function attempt(base: Edit, run: () => Change[]): Edit {
   } catch (error) {
     if (!(error instanceof SceneError)) throw error
     if (error.code === 'NOT_FOUND') return refuse(base, '대상이 없어져 적용할 수 없습니다.')
+    const pushed = pushReasons.find(([pattern]) => pattern.test(error.message))
+    if (pushed) return refuse(base, pushed[1])
     return refuse(base, error.message.includes('길이가 0')
       ? '선의 길이가 0이 됩니다.' : '위치나 크기가 쓸 수 있는 범위를 벗어납니다.')
   }
@@ -133,13 +149,15 @@ const checked = (scene: Scene, result: Edit): Edit => {
 const linesOf = (scene: Scene, levelId: string): (Wall | Divider)[] =>
   [...Object.values(scene.walls), ...Object.values(scene.dividers)].filter((l) => l.levelId === levelId)
 
-/** 변경으로 길이가 달라진 벽의 길이 표시 */
-function changedLengths(scene: Scene, changes: readonly Change[]): Measure[] {
+/** 변경으로 옮겨진 벽의 길이 표시. skip의 선은 길이가 그대로면 뺀다. */
+function changedLengths(scene: Scene, changes: readonly Change[], skip: readonly LineRef[] = []): Measure[] {
   const after = applyChanges(scene, changes)
   const ids = new Set(changes.flatMap((c) => (c.type === 'patch' && (c.kind === 'walls' || c.kind === 'dividers') ? [c.id] : [])))
   return [...ids].flatMap((id) => {
     const line = findEntity(after, 'walls', id) ?? findEntity(after, 'dividers', id)
-    return line ? [{
+    const old = findEntity(scene, 'walls', id) ?? findEntity(scene, 'dividers', id)
+    const unchanged = line && old && Math.abs(distance(line.start, line.end) - distance(old.start, old.end)) < 1.5
+    return line && !(unchanged && skip.some((l) => l.id === id)) ? [{
       at: mid(line.start, line.end), text: formatLength(distance(line.start, line.end)), ...('thickness' in line && { note: CENTER }),
     }] : []
   })
@@ -320,66 +338,163 @@ const addedIds = (changes: readonly Change[]) =>
 
 const snapRank: (SnapType | null)[] = ['endpoint', 'intersection', 'line', 'axis', 'grid', null]
 
+/**
+ * 벽 하나를 끄는 동안 이어서 쓰는 계산. 같은 계산을 되풀이하지 않으려는 것일 뿐이라, 무엇을 먼저 계산했는지에 따라 결과가 달라지면 안 된다.
+ * 어떤 자리에 놓을 수 없다는 것은 그 너머에 대해 아무것도 말해 주지 않으므로 한계는 기억하지 않는다.
+ */
+interface PushMemo {
+  /** 옮길 거리별로 놓을 수 없는 이유. 놓을 수 있으면 null */
+  problems: Map<number, string | null>
+  /** 마지막으로 계산한 자리와 마지막으로 보여준 자리 */
+  tried: Placed | null
+  shown: Placed | null
+}
+interface Placed { delta: Point; result: Edit }
+const pushMemos = new WeakMap<Scene, Map<string, PushMemo>>()
+function pushMemo(scene: Scene, id: string): PushMemo {
+  let memos = pushMemos.get(scene)
+  if (!memos) pushMemos.set(scene, (memos = new Map()))
+  let memo = memos.get(id)
+  if (!memo) memos.set(id, (memo = { problems: new Map(), tried: null, shown: null }))
+  return memo
+}
+
+/** 좌표를 mm로 맞추고 조금 어긋난 것을 봐주는 탓에, 갈 수 있는 길의 중간에도 1~3mm씩 안 되는 자리가 있다. 그보다 넓어야 막힌 것이다. */
+const GAP = 4
+/** 검사가 봐주는 만큼 물러나야 벽끼리 파묻히지 않고, 처음부터 막힌 벽이 1mm 옮겨지지 않는다. */
+const STOP_MARGIN = 3
+
+/**
+ * 놓을 수 없는 size 대신 머물, 제자리와 size 사이의 거리. 제자리에서 2의 거듭제곱만큼씩 나아간다.
+ * 밟는 자리가 size와 관계없이 정해져 있어, 막힌 뒤에 더 끌어도 벽이 흔들리지 않고 이미 계산한 자리를 다시 쓴다.
+ */
+function retreat(problemAt: (size: number) => string | null, size: number): { size: number; blocked: boolean } {
+  const ahead = Array.from({ length: GAP }, (_, i) => i + 1)
+  const isOpen = (t: number) => [0, ...ahead].some((d) => t + d < size && problemAt(t + d) === null)
+  let free = 0
+  for (let step = 2 ** Math.floor(Math.log2(Math.max(1, size))); step >= 1; step /= 2) {
+    if (free + step < size && isOpen(free + step)) free += step
+  }
+  if (ahead.some((d) => problemAt(size + d) === null)) return { size: free, blocked: false }
+  const back = Math.max(0, free - STOP_MARGIN)
+  return { size: problemAt(back) === null ? back : free, blocked: true }
+}
+
+const settled = (result: Edit, reason: string, blocked: boolean): Edit => ({
+  ...result, guides: [], mark: null, notice: `${reason} ${blocked ? '더 옮길 수 없습니다.' : '가장 가까운 자리에 놓습니다.'}`,
+})
+
+const countText = (lines: readonly LineRef[]) => (['walls', 'dividers'] as const)
+  .map((kind) => ({ kind, count: lines.filter((l) => l.kind === kind).length }))
+  .filter(({ count }) => count > 0).map(({ kind, count }) => `${lineLabel[kind]} ${count}개`).join('와 ')
+
 function moveLineEdit(ctx: EditContext, kind: LineKind, id: string, from: Point, to: Point): Edit | null {
   const { scene, levelId, snap, reach } = ctx
   const line = findEntity(scene, kind, id)
   if (!line || line.levelId !== levelId) return null
-  const others = linesOf(scene, levelId).filter((l) => l.id !== id)
-  const touches = (other: Wall | Divider) =>
-    [line.start, line.end].some((p) => distanceToSegment(p, other) <= TOLERANCE)
-    || [other.start, other.end].some((p) => distanceToSegment(p, line) <= TOLERANCE)
-  const attached = others.filter(touches)
-  let delta = minus(to, from)
-  let guides: SnapGuide[] = []
-  let mark: Edit['mark'] = null
-  if (attached.length > 0) {
+  // 가로지르는 벽 없이 한 줄로 이어진 벽은 따로 옮기면 기울어지므로 함께 옮긴다.
+  const moving: LineRef[] = kind === 'walls' && distance(line.start, line.end) > TOLERANCE
+    ? linesPushedTogether(scene, [{ kind, id }]) : [{ kind, id }]
+  const run = moving.map((l) => findEntity(scene, l.kind, l.id)!)
+  const others = linesOf(scene, levelId).filter((l) => !moving.some((m) => m.id === l.id))
+  const onRun = (p: Point) => run.some((l) => distanceToSegment(p, l) <= TOLERANCE)
+  const attached = run.length > 1 || others.some((other) => onRun(other.start) || onRun(other.end)
+    || [line.start, line.end].some((p) => distanceToSegment(p, other) <= TOLERANCE))
+  const raw = minus(to, from)
+
+  /** delta만큼 옮긴 결과 */
+  const place = (delta: Point): Edit => {
+    const moved = { start: plus(line.start, delta), end: plus(line.end, delta) }
+    const base = edit(`${lineLabel[kind]} 옮기기`, [], {
+      moving, ghost: moved, focus: mid(moved.start, moved.end),
+      caption: `${moving.length > 1 ? `이어진 ${countText(moving)}가 함께 ` : ''}${formatLength(Math.hypot(delta.x, delta.y))} 이동`,
+    })
+    if (delta.x === 0 && delta.y === 0) return base
+    const placed = (join: boolean) => checked(scene, attempt(base, () => {
+      const changes = kind === 'walls' && attached ? pushWalls(scene, moving, delta, undefined, { measure: false }) : moveLine(scene, kind, id, delta)
+      if (join) joinEnds(scene, levelId, moving, changes)
+      return settleRooms(scene, levelId, changes)
+    }))
+    // 열린 끝을 잇는 것은 덤이므로, 그 때문에 벽을 옮기지 못하게 되면 잇지 않는다.
+    const joined = placed(true)
+    const result = joined.problem && kind === 'walls' ? placed(false) : joined
+    return result.problem ? result
+      : { ...result, measures: changedLengths(scene, result.changes, moving.filter((l) => l.id !== id)) }
+  }
+
+  if (attached) {
     // 이어진 벽이 비뚤어지지 않도록 벽에 수직으로만 옮긴다.
     const u = unit(line.start, line.end)
     const n = { x: -u.y, y: u.x }
-    let shift = dot(delta, n)
+    const wanted = dot(raw, n)
+    const tries: { shift: number; guides: SnapGuide[] }[] = []
     if (snap.enabled && snap.axis) {
-      const still = others.flatMap((l) => [l.start, l.end]).filter((p) => distanceToSegment(p, line) > TOLERANCE)
-      const at = snapValue(shift, still.map((p) => dot(minus(p, line.start), n)), reach)
+      const still = others.flatMap((l) => [l.start, l.end]).filter((p) => !onRun(p))
+      const at = snapValue(wanted, still.map((p) => dot(minus(p, line.start), n)), reach)
       const aligned = at === null ? undefined : still.find((p) => dot(minus(p, line.start), n) === at)
-      if (at !== null && aligned) {
-        shift = at
-        guides = [{ start: aligned, end: plus(line.start, times(n, at)) }]
-      }
+      if (at !== null && aligned) tries.push({ shift: at, guides: [{ start: aligned, end: plus(line.start, times(n, at)) }] })
     }
-    if (guides.length === 0 && (n.x === 0 || n.y === 0)) {
+    if (n.x === 0 || n.y === 0) {
       const origin = dot(line.start, n)
-      shift = snapToGrid(origin + shift, snap, reach) - origin
+      tries.push({ shift: snapToGrid(origin + wanted, snap, reach) - origin, guides: [] })
     }
-    delta = times(n, shift)
-  } else {
-    const targets = lineSnapTargets(scene, levelId, [id])
-    const [best] = [line.start, line.end]
-      .map((p) => ({ p, found: snapPoint(plus(p, delta), { ...targets, origins: [p] }, snap, reach) }))
-      .sort((a, b) => snapRank.indexOf(a.found.type) - snapRank.indexOf(b.found.type))
-    delta = minus(best!.found.point, best!.p)
-    guides = best!.found.guides
-    if (best!.found.type) mark = { point: best!.found.point, type: best!.found.type }
+    if (kind === 'dividers') {
+      const [best] = [...tries, { shift: wanted, guides: [] }]
+      return { ...place(roundPoint(times(n, best!.shift))), guides: best!.guides }
+    }
+
+    const memo = pushMemo(scene, id)
+    const find = (shift: number): Placed => {
+      const delta = roundPoint(times(n, shift))
+      return [memo.shown, memo.tried].find((old) => old && same(old.delta, delta)) ?? { delta, result: place(delta) }
+    }
+    // 벽을 따라 움직이거나 막힌 채로 더 끄는 동안에는 결과가 같다. 같은 변경을 돌려줘야 화면도 다시 그리지 않는다.
+    const show = (shift: number): Edit => (memo.shown = find(shift)).result
+    const problemAt = (shift: number): string | null => {
+      let problem = memo.problems.get(shift)
+      if (problem === undefined) memo.problems.set(shift, (problem = (memo.tried = find(shift)).result.problem))
+      return problem
+    }
+    // 맞춘 자리에 놓을 수 없으면 맞추지 않은 자리를 본다. 벽 가까이까지 옮길 때 맞춤이 그 벽으로 끌어당기기 때문이다.
+    const exact = Math.round(wanted)
+    const usable = [...tries, { shift: exact, guides: [] }].find(({ shift }) => problemAt(shift) === null)
+    if (usable) return { ...show(usable.shift), guides: usable.guides }
+    const sign = Math.sign(exact)
+    const stay = retreat((size) => problemAt(sign * size), Math.abs(exact))
+    return settled(show(sign * stay.size), problemAt(exact)!, stay.blocked)
   }
-  delta = roundPoint(delta)
-  const moved = { start: plus(line.start, delta), end: plus(line.end, delta) }
-  const base = edit(`${lineLabel[kind]} 옮기기`, [], {
-    guides, mark, ghost: moved, focus: mid(moved.start, moved.end), caption: `${formatLength(Math.hypot(delta.x, delta.y))} 이동`,
-  })
-  if (delta.x === 0 && delta.y === 0) return base
-  const result = checked(scene, attempt(base, () => {
-    const changes = moveLine(scene, kind, id, delta)
-    // 열린 끝이 다른 벽의 두께 안에 들어갔으면 그 벽까지 잇는다.
-    for (const end of ['start', 'end'] as const) {
+
+  const targets = lineSnapTargets(scene, levelId, [id])
+  const [best] = [line.start, line.end]
+    .map((p) => ({ p, found: snapPoint(plus(p, raw), { ...targets, origins: [p] }, snap, reach) }))
+    .sort((a, b) => snapRank.indexOf(a.found.type) - snapRank.indexOf(b.found.type))
+  const { p, found } = best!
+  const snapped = place(roundPoint(minus(found.point, p)))
+  if (!snapped.problem || kind === 'dividers') {
+    return { ...snapped, guides: found.guides, mark: found.type ? { point: found.point, type: found.type } : null }
+  }
+  const free = place(roundPoint(raw))
+  if (!free.problem) return free
+  const size = Math.hypot(raw.x, raw.y)
+  const along = (t: number) => place(roundPoint(times(raw, t / size)))
+  const stay = retreat((t) => along(t).problem, size)
+  return settled(along(stay.size), free.problem, stay.blocked)
+}
+
+/** 옮긴 선의 열린 끝이 다른 벽의 두께 안에 들어갔으면 그 벽까지 잇는 변경을 changes에 더한다. */
+function joinEnds(scene: Scene, levelId: string, moved: readonly LineRef[], changes: Change[]) {
+  for (const { kind, id } of moved) {
+    for (const [end, other] of [['start', 'end'], ['end', 'start']] as const) {
       const after = applyChanges(scene, changes)
       const now = findEntity(after, kind, id)!
-      const joined = joinPoint(after, levelId, now[end], now[end === 'start' ? 'end' : 'start'], [id])
-      if (!same(joined, now[end])) {
-        changes.push(...moveCorner(after, levelId, now[end], joined, kind === 'dividers' ? kind : undefined))
-      }
+      const joined = joinPoint(after, levelId, now[end], now[other], [id])
+      if (same(joined, now[end])) continue
+      // 옮기기만 한 벽이 기울지 않도록, 제 선을 따라 닿을 때만 잇는다.
+      const off = Math.abs(cross(minus(joined, now[other]), unit(now[other], now[end])))
+      if (kind === 'walls' && off > TOLERANCE) continue
+      changes.push(...moveCorner(after, levelId, now[end], joined, kind === 'dividers' ? kind : undefined))
     }
-    return settleRooms(scene, levelId, changes)
-  }))
-  return result.problem ? result : { ...result, measures: changedLengths(scene, result.changes) }
+  }
 }
 
 function moveCornerEdit(

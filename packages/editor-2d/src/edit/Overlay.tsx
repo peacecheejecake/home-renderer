@@ -6,6 +6,7 @@ import type { Edit } from './edits.ts'
 import type { Handle } from './handles.ts'
 
 const ACCENT = '#2563eb'
+const MOVING = '#60a5fa'
 const DRAFT = '#0f766e'
 const GUIDE = '#db2777'
 const ERROR = '#dc2626'
@@ -86,8 +87,30 @@ function FaceLine({ start, end }: SnapGuide) {
   )
 }
 
+/** 함께 옮겨지는 벽들. 선택하지 않은 벽도 움직이므로, 벽의 몸통 전체를 덧칠해 어디까지인지 보여준다. */
+function Moving({ lines }: { lines: readonly MovingLine[] }) {
+  const { toScreen, scale } = usePlanViewport()
+  return lines.map(({ id, start, end, thickness }) => {
+    const d = path(toScreen(start), toScreen(end))
+    // 벽 위의 문·창이 비쳐 보이게 한다.
+    return (
+      <path key={id} data-part="moving" data-id={id} d={d} stroke={MOVING} strokeWidth={Math.max(4, thickness * scale) + 6} opacity="0.65" />
+    )
+  })
+}
+
+export interface MovingLine {
+  id: string
+  start: Point
+  end: Point
+  /** 경계선은 0 */
+  thickness: number
+}
+
 interface Props {
   edit: Edit | null
+  /** 지금 옮기고 있는 벽과 경계선의 미리보기 자리(평면 좌표) */
+  moving: readonly MovingLine[]
   /** 이어 그릴 점과 닫을 수 있는 시작점(평면 좌표) */
   chain: readonly Point[]
   handles: readonly Handle[]
@@ -103,7 +126,7 @@ interface Props {
   face: SnapGuide | null
 }
 
-export function Overlay({ edit, chain, handles, marks, markText, finger, focus, drawing, face }: Props) {
+export function Overlay({ edit, moving, chain, handles, marks, markText, finger, focus, drawing, face }: Props) {
   const view = usePlanViewport()
   const id = useId()
   const to = view.toScreen
@@ -113,6 +136,7 @@ export function Overlay({ edit, chain, handles, marks, markText, finger, focus, 
   return (
     <g pointerEvents="none" fill="none">
       <g id={id}>
+        <Moving lines={moving} />
         {edit && <Guides guides={edit.guides} />}
         {line && (
           <>

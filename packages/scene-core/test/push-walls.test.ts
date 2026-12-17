@@ -119,6 +119,42 @@ describe('pushWalls', () => {
     expect(refusal(() => push(thick, wall('lb'), 0, most2 + 10))).toMatch(/밀 수/)
   })
 
+  it('비스듬한 벽이 늘어나다 이웃을 뚫거나 민 벽의 끝을 벗어나면 거절한다', () => {
+    const slanted: Spec[] = [['t', 0, 0, 4000, 0], ['r', 4000, 0, 4000, 4000], ['b', 4000, 4000, 0, 4000], ['l', 0, 4000, 0, 0], ['x', 0, 0, 4000, 2500]]
+    const s = build(slanted)
+    const after = push(s, wall('r'), 2300, 0)
+    expect([at(after, 'x').slice(0, 2), validateScene(after)]).toEqual([[0, 0], []])
+    const said = refusal(() => push(s, wall('r'), 3000, 0))
+    // 아래 벽도 함께 늘어나므로, 옛 자리와 견주면 놓친다.
+    expect(said).toMatch(/b가 x에 부딪힙니다.*최대 2,(39\d|40[0-3])mm/)
+    expect(refusal(() => pushWalls(s, wall('r'), p(3000, 0), undefined, { measure: false }))).toBe(said.split('. 이 방향')[0])
+    expect(validateScene(push(s, wall('r'), 2390, 0))).toEqual([])
+    // 물러났던 벽은 옆방의 벽과 다시 나란히 맞출 수 있다.
+    const back = push(push(pair, wall('lb'), 0, 500), wall('lb'), 0, -500)
+    expect(at(back, 'lb')).toEqual(at(pair, 'lb'))
+    const open = build(slanted.filter(([id]) => id !== 'b' && id !== 'l'))
+    expect(at(push(open, wall('r'), 2300, 0), 'x').at(-2)).toBe(6300)
+    expect(refusal(() => push(open, wall('r'), 3000, 0))).toMatch(/x의 끝이 이어져 있던 벽을 벗어납니다/)
+  })
+
+  it('비스듬한 벽의 끝이 함께 미는 벽에서 옆 벽으로 옮겨 가도 민다', () => {
+    const split = build([['a', 0, 4000, 3000, 4000], ['b', 3000, 4000, 6000, 4000], ['r', 6000, 4000, 6000, 0], ['t', 6000, 0, 0, 0], ['l', 0, 0, 0, 4000], ['x', 0, 0, 2500, 4000]])
+    const after = push(split, linesPushedTogether(split, wall('a')), 0, 2000)
+    expect([at(after, 'a'), at(after, 'b'), at(after, 'x')]).toEqual([[0, 6000, 3000, 6000], [3000, 6000, 6000, 6000], [0, 0, 3750, 6000]])
+    expect(validateScene(after)).toEqual([])
+    // 거꾸로 b에서 a로 옮겨 가는 쪽
+    const back = push(after, linesPushedTogether(after, wall('b')), 0, -2000)
+    expect([at(back, 'x'), validateScene(back)]).toEqual([[0, 0, 2500, 4000], []])
+  })
+
+  it('좌표를 맞추느라 조금 떠 있던 이음매가 닿는 것은 부딪힌 것으로 보지 않는다', () => {
+    const turned = build([
+      ['w0', 0, 0, 9246, 2827], ['w1', 9246, 2827, 7293, 9215], ['w2', 7293, 9215, -1953, 6388], ['w3', -1953, 6388, 0, 0],
+      ['w4', 3555, 1087, 1602, 7475], ['w5', 2903, 3216, 8594, 4956],
+    ])
+    expect(at(push(turned, wall('w5'), 2, -6), 'w5')).toEqual([2905, 3210, 8596, 4950])
+  })
+
   it('가로지르는 벽 없이 이어진 벽은 함께 밀어야 하고, 무엇이 빠졌는지 알려준다', () => {
     const s = build([
       ['t1', 0, 0, 2000, 0], ['t2', 2000, 0, 5000, 0], ['r', 5000, 0, 5000, 3000], ['b', 5000, 3000, 0, 3000], ['l', 0, 3000, 0, 0],
@@ -228,7 +264,7 @@ function random(seed: number) {
 }
 
 /** 네모를 거듭 나눈 집. 벽은 방마다 따로 그린 것처럼 잘게 나뉘기도 하고, 전체를 돌려 놓기도 한다. */
-function randomHouse(seed: number, degrees: number) {
+function randomHouse(seed: number, degrees: number, diagonal = false) {
   const next = random(seed)
   const int = (a: number, b: number) => Math.round(a + next() * (b - a))
   const boxes: [number, number, number, number][] = [[0, 0, int(6000, 14000), int(6000, 12000)]]
@@ -262,6 +298,13 @@ function randomHouse(seed: number, degrees: number) {
     const points = [[x1, y1], ...cuts.toSorted((a, b) => t(a) - t(b)), [x2, y2]].filter((c, i, list) => i === 0 || t(c) !== t(list[i - 1]!))
     return points.slice(1).map((q, i) => [...points[i]!, ...q] as [number, number, number, number])
   })
+  // 방의 모서리에서 맞은편 벽으로, 또는 마주 보는 두 벽 사이로 비스듬한 벽을 둔다.
+  if (diagonal) {
+    for (const [x, y, X, Y] of boxes) {
+      const [m, n] = [int(y + 400, Y - 400), int(x + 400, X - 400)]
+      pieces.unshift(([[x, y, X, m], [x, Y, n, y], [n, y, int(x + 400, X - 400), Y]] as [number, number, number, number][])[int(0, 2)]!)
+    }
+  }
   const a = (degrees * Math.PI) / 180
   const turn = (x: number, y: number): [number, number] => [Math.round(x * Math.cos(a) - y * Math.sin(a)), Math.round(x * Math.sin(a) + y * Math.cos(a))]
   const walls: Spec[] = []
@@ -332,6 +375,85 @@ describe.each([['수평·수직', 0], ['기울어진', 17], ['거의 수평인',
     expect(done).toBeGreaterThan(150)
     expect(refused).toBeGreaterThan(20)
   })
+})
+
+it.each([0, 17])('비스듬한 벽이 있는 무작위 집(%s도)에서 벽을 밀면 새로 엇갈리거나 열리는 곳이 없다', (degrees) => {
+  type Seg = { id: string; start: Point; end: Point }
+  const clear = (a: Seg, b: Seg) => [a.start, a.end].every((q) => distanceToSegment(q, b) > 4) && [b.start, b.end].every((q) => distanceToSegment(q, a) > 4)
+  const crossing = (a: Seg, b: Seg) => {
+    const side = (o: Seg, q: Point) => Math.sign((o.end.x - o.start.x) * (q.y - o.start.y) - (o.end.y - o.start.y) * (q.x - o.start.x))
+    return clear(a, b) && side(a, b.start) !== side(a, b.end) && side(b, a.start) !== side(b, a.end)
+  }
+  let [done, refused] = [0, 0]
+  for (let seed = 1; seed <= 500; seed++) {
+    const { scene, next, int } = randomHouse(seed, degrees, true)
+    if (validateScene(scene).length > 0) continue
+    const ids = Object.keys(scene.walls)
+    const id = ids[int(0, ids.length - 1)]!
+    const { start, end } = scene.walls[id]!
+    const size = (next() < 0.5 ? -1 : 1) * [int(60, 900), int(900, 5000)][int(0, 1)]!
+    const delta = p(Math.round(-(end.y - start.y) / distance(start, end) * size), Math.round((end.x - start.x) / distance(start, end) * size))
+    const named = linesPushedTogether(scene, wall(id))
+    let after: Scene
+    try { after = applyChanges(scene, pushWalls(scene, named, delta)) } catch (error) {
+      if (!(error instanceof SceneError)) throw error
+      refused += 1
+      const most = Number(/최대 ([\d,]+)mm/.exec(error.message)?.[1]?.replace(',', '') ?? 0)
+      const scale = most / Math.abs(size)
+      if (most > 0) pushWalls(scene, named, p(Math.round(delta.x * scale), Math.round(delta.y * scale)))
+      continue
+    }
+    done += 1
+    const why = `seed ${seed} ${id} ${size}`
+    expect(validateScene(after).filter((i) => i.code === 'OPEN_END'), why).toEqual([])
+    const lines = (s: Scene): Seg[] => [...Object.values(s.walls), ...Object.values(s.dividers)]
+    const [old, now] = [lines(scene), lines(after)]
+    // 전부터 이어져 있던 벽은, 다른 벽이 붙들고 있어 줄지 못하면 민 벽 너머로 남을 수 있다.
+    old.forEach((a, i) => old.forEach((b, k) => {
+      if (i < k && clear(a, b) && !crossing(a, b)) expect(crossing(now[i]!, now[k]!), `${why}: ${a.id}와 ${b.id}`).toBe(false)
+    }))
+  }
+  expect([done > 100, refused > 30], `${done} ${refused}`).toEqual([true, true])
+})
+
+it.each([0, 17, 45])('무작위 집(%s도)에서 미는 벽을 한 직선 위의 두 벽으로 나눠도 밀리는지와 최대 거리가 같다', (degrees) => {
+  const tried = { 밀림: 0, 거절: 0, 꺾임: 0 }
+  for (let seed = 1; seed <= 1200; seed++) {
+    const { scene, next, int } = randomHouse(seed, degrees, seed % 3 > 0)
+    const ids = Object.keys(scene.walls)
+    const id = ids[int(0, ids.length - 1)]!
+    const whole = scene.walls[id]!
+    const { start, end } = whole
+    // 비스듬한 벽 자신을 밀면 양 끝이 이웃을 따라 비껴 가서, 나눈 자리가 벽의 끝을 벗어나는 만큼 먼저 막힌다. 그런 차이는 맞다.
+    const turned = Math.atan2(end.y - start.y, end.x - start.x) - (degrees * Math.PI) / 180
+    if (Math.abs(Math.sin(2 * turned)) > 0.02) continue
+    const t = 0.1 + next() * 0.8
+    const cut = p(Math.round(start.x + (end.x - start.x) * t), Math.round(start.y + (end.y - start.y) * t))
+    // 이음매에 놓인 자리는 뺀다. 나눈 자리를 정수로 맞추느라, 기울어진 집에서 닿아 있던 끝이 1mm 넘게 뜨는 경우도 뺀다.
+    const others = [...Object.values(scene.walls), ...Object.values(scene.dividers)].filter((l) => l.id !== id)
+    const parts = [{ start, end: cut }, { start: cut, end }]
+    if (others.some((l) => distanceToSegment(cut, l) < 10 || [l.start, l.end].some((q) =>
+      distanceToSegment(q, whole) <= TOLERANCE !== parts.some((part) => distanceToSegment(q, part) <= TOLERANCE)))) continue
+    const split: Scene = { ...scene, openings: {}, walls: { ...scene.walls, [id]: { ...whole, end: cut }, half: { ...whole, id: 'half', start: cut } } }
+    // 나눈 자리를 정수로 맞추면서 1mm 넘게 꺾이면 한 직선으로 보지 않아 함께 밀지 않는다.
+    if (!linesPushedTogether(split, wall(id)).some((l) => l.id === 'half')) { tried.꺾임 += 1; continue }
+    const size = (next() < 0.5 ? -1 : 1) * [int(1, 900), int(900, 5000)][int(0, 1)]!
+    const delta = p(Math.round(-(end.y - start.y) / distance(start, end) * size), Math.round((end.x - start.x) / distance(start, end) * size))
+    const result = (s: Scene) => {
+      try { pushWalls(s, linesPushedTogether(s, wall(id)), delta); return '밀림' } catch (error) {
+        if (!(error instanceof SceneError)) throw error
+        return Number(/최대 ([\d,]+)mm/.exec(error.message)?.[1]?.replace(',', '') ?? 0)
+      }
+    }
+    const [one, two] = [result({ ...scene, openings: {} }), result(split)]
+    const why = `seed ${seed} ${id} ${size}: 하나 ${one}, 둘 ${two}`
+    tried[one === '밀림' ? '밀림' : '거절'] += 1
+    // 좌표를 맞추느라 몇 mm는 다를 수 있다.
+    if (typeof one === 'string' || typeof two === 'string') expect(two, why).toBe(one)
+    else expect(Math.abs(one - two), why).toBeLessThanOrEqual(6)
+  }
+  expect(Math.min(tried.밀림, tried.거절), JSON.stringify(tried)).toBeGreaterThan(50)
+  expect(tried.꺾임).toBeLessThan(10)
 })
 
 it('좌표를 맞추느라 살짝 꺾인 벽에 닿아 있던 끝을 다시 붙인다', () => {

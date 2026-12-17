@@ -20,6 +20,47 @@ async function start(...edits: object[]) {
   return { ...a, id, edit, first, scene, room, byUser, try: (more: object[], allow: object = {}) => a.edit(id, more, allow) }
 }
 
+describe('비스듬한 벽이 있는 집에서 벽 밀기', () => {
+  async function slanted(points: Record<string, [number, number, number, number]>) {
+    const a = agent()
+    const { home } = await a.call('create_home', { request_id: rid('create'), name: '집' })
+    const scene = clone(a.connection.state(home.id).scene)
+    const levelId = Object.keys(scene.levels)[0] ?? 'L'
+    scene.levels[levelId] ??= { id: levelId, name: '1층', elevation: 0, ceilingHeight: 2400 }
+    const ai = { source: 'ai' }
+    for (const [id, [x1, y1, x2, y2]] of Object.entries(points)) {
+      scene.walls[id] = { id, levelId, start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 100, provenance: { start: ai, end: ai, thickness: ai } }
+    }
+    const id = a.connection.add('비스듬한 집', scene)
+    return {
+      scene: () => a.connection.state(id).scene,
+      push: (wall: object, toward: string, distance: number, allow: object = {}) => a.edit(id, [{ action: 'move_wall', wall, toward, distance }], allow),
+    }
+  }
+
+  it('비스듬한 벽이 이웃 벽을 뚫고 나가면 거절하고, 얼마까지 되는지 알린다', async () => {
+    const h = await slanted({ t: [0, 0, 4000, 0], r: [4000, 0, 4000, 4000], b: [4000, 4000, 0, 4000], l: [0, 4000, 0, 0], x: [0, 0, 4000, 2500] })
+    const before = clone(h.scene())
+    const refused = await h.push({ id: 'r' }, 'right', 3000)
+    expect(refused.isError).toBe(true)
+    const said = JSON.stringify(refused)
+    expect(said).toMatch(/부딪힙니다.*최대 2,(39\d|40[0-3])mm까지 밀 수 있습니다/)
+    expect(h.scene()).toEqual(before)
+    const most = Number(/최대 ([\d,]+)mm/.exec(said)![1]!.replace(',', ''))
+    expect(await h.push({ id: 'r' }, 'right', most)).toMatchObject({ isError: false, applied: true })
+    expect(sound(h.scene())).toEqual([])
+  })
+
+  it('비스듬한 벽의 끝이 나란히 이어진 옆 벽으로 옮겨 가도 민다', async () => {
+    const h = await slanted({ a: [0, 4000, 3000, 4000], b: [3000, 4000, 6000, 4000], r: [6000, 4000, 6000, 0], t: [6000, 0, 0, 0], l: [0, 0, 0, 4000], x: [0, 0, 2500, 4000] })
+    const { needs } = await h.push({ id: 'a' }, 'down', 2000)
+    const pushed = await h.push({ id: 'a' }, 'down', 2000, needs)
+    expect(pushed, JSON.stringify(pushed)).toMatchObject({ isError: false, applied: true })
+    expect(h.scene().walls.x).toMatchObject({ start: { x: 0, y: 0 }, end: { x: 3750, y: 6000 } })
+    expect(sound(h.scene())).toEqual([])
+  })
+})
+
 describe('두 방 합치기', () => {
   it('두 방 사이의 경계선만 없애고, 같은 경계선이 나누던 다른 방은 그대로 둔다', async () => {
     const h = await start({ action: 'add_room', name: '거실', width: 6000, depth: 5000 },

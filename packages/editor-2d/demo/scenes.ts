@@ -102,10 +102,27 @@ function angled(): Scene {
   return scene
 }
 
+/** 방마다 벽을 따로 그려, 바깥벽이 한 줄로 이어진 집. 왼쪽 방의 위쪽 벽은 가로지르는 벽 없이 둘로 나뉘어 있다. */
+function neighbours(): Scene {
+  let scene = add(emptyScene(), 'levels', { id: 'level-1', name: '1층', elevation: 0, ceilingHeight: 2400 })
+  for (const [id, x1, y1, x2, y2] of [
+    ['top-1', 0, 0, 2000, 0], ['top-2', 2000, 0, 5000, 0], ['top-right', 5000, 0, 8000, 0], ['between', 5000, 0, 5000, 4000],
+    ['bottom-left', 5000, 4000, 0, 4000], ['left', 0, 4000, 0, 0], ['right', 8000, 0, 8000, 4000], ['bottom-right', 8000, 4000, 5000, 4000],
+  ] as const) scene = add(scene, 'walls', { id, levelId: 'level-1', start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 150 })
+  for (const [id, name, x] of [['living', '거실', 2500], ['bedroom', '침실', 6500]] as const) {
+    scene = add(scene, 'rooms', { id, levelId: 'level-1', name, type: 'other', anchor: { x, y: 2000 } })
+  }
+  scene = add(scene, 'openings', {
+    id: 'window', kind: 'window', position: { wallId: 'top-2', x: 3500, y: 0 }, width: 1500, height: 1200, sillHeight: 900,
+  })
+  return scene
+}
+
 export const scenes: Record<string, () => Scene> = {
   home: () => homeScene,
   furnished,
   underlay: () => withUnderlay(furnished()),
   angled,
+  neighbours,
   empty: () => add(emptyScene(), 'levels', { id: 'level-1', name: '1층', elevation: 0, ceilingHeight: 2400 }),
 }

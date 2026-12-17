@@ -108,8 +108,11 @@ export interface Push {
 
 const refuse = (message: string): never => { throw new SceneError('INVALID', message) }
 
-/** run은 straightRun을 거쳐, 함께 움직여야 할 선이 모두 들어 있어야 한다. 거절할 때는 얼마까지 밀 수 있는지도 알린다. */
-export function planPush(lines: readonly PushLine[], run: readonly PushLine[], delta: Point): Push {
+/**
+ * run은 straightRun을 거쳐, 함께 움직여야 할 선이 모두 들어 있어야 한다. 거절할 때는 얼마까지 밀 수 있는지도 알린다.
+ * measure가 false면 그 거리를 찾지 않고 이유만 알린다. 찾는 데 열 번 넘게 밀어 본다.
+ */
+export function planPush(lines: readonly PushLine[], run: readonly PushLine[], delta: Point, measure = true): Push {
   const axis = axisOf(run)
   if (run.some((l) => ENDS.some((e) => Math.abs(across(axis, l[e])) > SLACK))) refuse('한 직선 위에 있는 벽만 함께 밀 수 있습니다')
   if (straightRun(lines, [run[0]!]).length < run.length && !isConnected(run)) refuse('서로 이어진 벽만 함께 밀 수 있습니다')
@@ -118,7 +121,7 @@ export function planPush(lines: readonly PushLine[], run: readonly PushLine[], d
   try {
     return tryPush(lines, run, axis, forward, delta)
   } catch (error) {
-    if (!(error instanceof SceneError)) throw error
+    if (!measure || !(error instanceof SceneError)) throw error
     // 걸리는 이유가 여러 가지라 거리를 식으로 구하면 알려준 만큼 밀어도 또 거절될 수 있다. 실제로 밀리는 거리를 찾는다.
     const fits = (size: number) => {
       try {
@@ -257,7 +260,8 @@ function tryPush(lines: readonly PushLine[], run: readonly PushLine[], axis: Axi
 
   checkGrown()
   reglue()
-  checkTogether(lines, moved)
+  checkTogether(lines, run, moved)
+  checkJoints(lines, run, moved)
   return { moved }
 
   /** 미는 벽이 지나가거나 새로 닿는 선. 지나치면 방이 사라지거나 벽이 엇갈린다. */
@@ -312,9 +316,13 @@ function tryPush(lines: readonly PushLine[], run: readonly PushLine[], axis: Axi
           const p = now(line)[end]
           const key = `${line.id} ${end}`
           if (fixed.has(key) || !on(line[end], host) || on(p, now(host))) continue
+          // 함께 미는 벽들 사이에서는 끝이 옆 벽으로 옮겨 갔을 수 있다. 지금 가장 가까운 벽에 붙인다.
+          const target = run.includes(host) && !run.includes(line)
+            ? run.map(now).reduce((best, r) => (distanceToSegment(p, r) < distanceToSegment(p, best) ? r : best)) : now(host)
+          if (on(p, target)) continue
           // 민 벽에 닿아 있다가 제자리에 남은 끝은 떨어지는 것이 맞다.
           if (run.includes(host) && distance(p, line[end]) === 0) continue
-          const { start, end: last } = now(host)
+          const { start, end: last } = target
           const u = unit(start, last)
           const t = Math.max(0, Math.min(distance(start, last), dot(minus(p, start), u)))
           const to = roundPoint(add(start, u, t))
@@ -349,16 +357,57 @@ function isConnected(run: readonly PushLine[]): boolean {
  * 그 사이를 가로지르는 선에 둘 다 닿아 있어야 한다. 벽끼리는 벽을 거쳐 이어져야 한다.
  * 앞의 계산이 맞으면 걸릴 일이 없다. 놓친 경우에 벽이 떨어진 집을 만드는 대신 거절하기 위한 마지막 확인이다.
  */
-function checkTogether(lines: readonly PushLine[], moved: Push['moved']) {
+function checkTogether(lines: readonly PushLine[], run: readonly PushLine[], moved: Push['moved']) {
   const after = new Map(lines.map((l) => [l, { ...l, ...moved.get(l) }]))
   const touch = (a: PushLine, b: PushLine) => contacts(after.get(a)!, after.get(b)!).length > 0
   for (const a of moved.keys()) {
     for (const b of lines) {
       if (a === b || contacts(a, b).length === 0 || touch(a, b)) continue
       const walls = a.kind === 'walls' && b.kind === 'walls'
+      // 함께 미는 벽들은 한 직선이라, 비스듬한 선의 끝이 한 벽에서 옆 벽으로 옮겨 가도 이어진 것이다.
+      const slid = (one: PushLine, other: PushLine) => run.includes(one)
+        && run.some((r) => r !== other && (!walls || r.kind === 'walls') && touch(r, other))
+      if (slid(a, b) || slid(b, a)) continue
       const linked = lines.some((c) => c !== a && c !== b && (!walls || c.kind === 'walls')
         && contacts(a, c).length > 0 && contacts(b, c).length > 0 && touch(a, c) && touch(b, c))
       if (!linked) refuse(`${a.id}와 ${b.id}가 떨어집니다`)
+    }
+  }
+}
+
+/**
+ * 모든 선을 새 자리에 놓고, 새로 엇갈리거나 열린 끝이 없는지 본다.
+ * checkGrown은 늘어난 부분을 다른 선의 옛 자리와 견주므로, 함께 늘어난 이웃을 뚫고 나가는 것을 놓친다.
+ */
+function checkJoints(lines: readonly PushLine[], run: readonly PushLine[], moved: Push['moved']) {
+  const after = new Map(lines.map((l) => [l, { ...l, ...moved.get(l) }]))
+  // 기울어진 집은 좌표를 맞추느라 이음매가 처음부터 1mm 넘게 떠 있기도 하다. 그런 곳이 닿는 것은 새로 엇갈린 것이 아니다.
+  const apart = (a: PushLine, b: PushLine) => contacts(a, b).length === 0
+    && Math.min(...ENDS.flatMap((e) => [distanceToSegment(a[e], b), distanceToSegment(b[e], a)])) > 2 * SLACK
+  // 끝과 끝이 만나면 새 모서리다. 물러났던 벽을 옆방의 벽과 다시 나란히 맞출 때 그렇게 된다.
+  const atEnds = (a: PushLine, b: PushLine, p: Point) => [a, b].every((l) => ENDS.some((e) => near(l[e], p)))
+  // 함께 미는 벽들은 한 직선으로 본다. 그중 하나에 닿아 있던 선이 옆 벽으로 옮겨 가 닿는 것은 새로 엇갈린 것이 아니다.
+  const touchedRun = new Set(lines.filter((l) => !run.includes(l) && run.some((r) => contacts(r, l).length > 0)))
+  const known = (a: PushLine, b: PushLine) => (run.includes(a) && touchedRun.has(b)) || (run.includes(b) && touchedRun.has(a))
+  for (const a of moved.keys()) {
+    const now = after.get(a)!
+    for (const b of lines) {
+      const other = after.get(b)!
+      if (a !== b && contacts(now, other).some((p) => !atEnds(now, other, p)) && apart(a, b) && !known(a, b)) refuse(`벽을 밀면서 늘어나는 ${a.id}가 ${b.id}에 부딪힙니다`)
+    }
+  }
+  // 경계선만 밀 때는 벽을 줄이지 않으므로, 경계선에 닿아 있던 벽이 그 너머로 나와 열린 끝이 될 수 있다.
+  if (run.every((l) => l.kind === 'dividers')) return
+  const all = [...after.values()]
+  for (const line of moved.keys()) {
+    for (const host of lines) {
+      // 움직인 선과 거기 닿아 있던 선만 달라진다.
+      if (host !== line && contacts(line, host).length === 0) continue
+      const now = after.get(host)!
+      for (const end of ENDS) {
+        if (all.some((o) => o !== now && on(now[end], o)) || !lines.some((o) => o !== host && on(host[end], o))) continue
+        refuse(`${host.id}의 끝이 이어져 있던 벽을 벗어납니다`)
+      }
     }
   }
 }

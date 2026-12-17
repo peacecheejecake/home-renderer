@@ -257,20 +257,124 @@ test.describe('데스크톱', () => {
     expect(wallBetween(await sceneOf(page), [1000, 4000], [6000, 4500])).toBeDefined()
   })
 
-  test('장면을 깨뜨리는 이동은 적용하지 않고 이유를 알린다', async ({ page }) => {
+  test('더 갈 수 없는 곳으로 끌면 마지막으로 가능한 자리에 머물고 이유를 알린다', async ({ page }) => {
     await open(page)
     await room(page, 1000, 1000, 4000, 3000)
     await opening(page, '창')
     await click(page, 5000, 1900)
     await choose(page, '선택')
     const before = await sceneOf(page)
+    const { position, width } = Object.values(before.openings)[0]!
+    const reason = '문이나 창이 벽 밖으로 나가게 됩니다. 더 옮길 수 없습니다.'
     await drag(page, [3000, 1000], [3000, 2200], false)
-    await expect(message(page)).toHaveText('문이나 창이 벽 밖으로 나가게 됩니다.')
-    await expect(canvas(page).locator('[data-part=draft][data-problem]')).toHaveCount(1)
+    await expect(message(page)).toHaveText(reason)
+    await expect(part(page, 'moving')).toHaveCount(1)
     await page.mouse.up()
-    await expect(message(page)).toHaveText('문이나 창이 벽 밖으로 나가게 됩니다.')
+    await expect(message(page)).toHaveText(reason)
+    // 창이 벽 끝에 닿기 직전까지 간다.
+    const top = Object.values((await sceneOf(page)).walls).find((w) => w.start.y === w.end.y && w.start.y < 3000)!.start.y
+    expect(position.y - width / 2 - top).toBeGreaterThanOrEqual(0)
+    expect(position.y - width / 2 - top).toBeLessThanOrEqual(4)
+    await expect(log(page)).toHaveText('6 벽 옮기기')
+    await choose(page, '실행 취소')
+    expect((await sceneOf(page)).walls).toEqual(before.walls)
+  })
+
+  test('한 줄로 이어진 옆방의 벽은 곧게 두고 끈 벽만 옮기며, 미리 본 그대로 놓인다', async ({ page }) => {
+    const errors = await open(page, 'neighbours')
+    const before = await sceneOf(page)
+    await drag(page, [2500, 4000], [2700, 4600], false)
+    await expect(page.locator('[data-part=caption]')).toHaveText('600mm 이동')
+    await expect(part(page, 'moving')).toHaveCount(1)
+    await expect(part(page, 'moving')).toHaveAttribute('data-id', 'bottom-left')
+    const drawn = () => canvas(page).locator('g[data-kind=walls]').evaluateAll((all) => all.map((g) => g.innerHTML))
+    const preview = await drawn()
     expect(await sceneOf(page)).toEqual(before)
-    await expect(log(page)).toHaveText('5 창 놓기')
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/drag-neighbour.png` })
+    await page.mouse.up()
+    await expect(part(page, 'moving')).toHaveCount(0)
+    expect(await drawn()).toEqual(preview)
+    const { walls } = await sceneOf(page)
+    expect([walls['bottom-left']!.start, walls['bottom-left']!.end]).toEqual([{ x: 5000, y: 4600 }, { x: 0, y: 4600 }])
+    expect(walls['bottom-right']).toEqual(before.walls['bottom-right'])
+    expect(walls.between!.end).toEqual({ x: 5000, y: 4600 })
+    await expect(log(page)).toHaveText('1 벽 옮기기')
+    await choose(page, '실행 취소')
+    expect(await sceneOf(page)).toEqual(before)
+    expect(errors).toEqual([])
+  })
+
+  test('가로지르는 벽 없이 이어진 벽은 함께 움직이고, 끄는 동안 어느 벽인지 보인다', async ({ page }) => {
+    await open(page, 'neighbours')
+    await drag(page, [1000, 0], [1000, -500], false)
+    await expect(page.locator('[data-part=caption]')).toHaveText('이어진 벽 2개가 함께 500mm 이동')
+    expect(await part(page, 'moving').evaluateAll((all) => all.map((e) => e.getAttribute('data-id')))).toEqual(['top-1', 'top-2'])
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/drag-together.png` })
+    await page.mouse.up()
+    const { walls, openings } = await sceneOf(page)
+    expect([walls['top-1']!, walls['top-2']!].flatMap((w) => [w.start.y, w.end.y])).toEqual([-500, -500, -500, -500])
+    expect(walls['top-right']!.start.y).toBe(0)
+    expect(openings.window!.position.wallId).toBe('top-2')
+    await expect(log(page)).toHaveText('1 벽 옮기기')
+  })
+
+  test('막힌 뒤에 더 끌어도 그림과 안내가 흔들리지 않고, 돌아오면 다시 따라온다', async ({ page }) => {
+    await open(page, 'neighbours')
+    await drag(page, [2500, 4000], [2500, -300], false)
+    await expect(message(page)).toHaveText('다른 벽이나 경계선에 걸립니다. 더 옮길 수 없습니다.')
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/drag-stopped.png` })
+    await page.evaluate(() => {
+      const seen = (window as unknown as { seen: number }).seen = 0
+      new MutationObserver((all) => { (window as unknown as { seen: number }).seen = seen + all.length })
+        .observe(document.querySelector('svg[role=application] > g')!, { subtree: true, childList: true, attributes: true })
+    })
+    for (const [x, y] of [[2600, -500], [3000, -900], [2400, -200]] as const) {
+      await move(page, x, y)
+      await expect(message(page)).toHaveText('다른 벽이나 경계선에 걸립니다. 더 옮길 수 없습니다.')
+    }
+    expect(await page.evaluate(() => (window as unknown as { seen: number }).seen)).toBe(0)
+    await move(page, 2500, 3000)
+    await expect(message(page)).toHaveText('')
+    await expect(page.locator('[data-part=caption]')).toHaveText('1,000mm 이동')
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await expect(log(page)).toHaveText('0')
+  })
+
+  test('방향키로 옮겨도 옆 벽은 곧게 남고, 막히면 그 앞에 멈추며 키를 놓은 뒤에도 이유가 남는다', async ({ page }) => {
+    await open(page, 'neighbours')
+    await click(page, 2500, 4000)
+    await expect(page.getByTestId('selection')).toHaveText('walls:bottom-left')
+    await page.keyboard.press('ArrowDown')
+    expect((await sceneOf(page)).walls).toMatchObject({ 'bottom-left': { start: { y: 4010 } }, 'bottom-right': { start: { y: 4000 } } })
+    for (let i = 0; i < 400; i++) await page.keyboard.down('ArrowUp')
+    const reason = '다른 벽이나 경계선에 걸립니다. 더 옮길 수 없습니다.'
+    await expect(message(page)).toHaveText(reason)
+    await page.keyboard.up('ArrowUp')
+    await expect(log(page)).toHaveText('2 벽 옮기기')
+    await expect(message(page)).toHaveText(reason)
+    expect((await sceneOf(page)).walls['bottom-left']!.start.y).toBe(150)
+  })
+
+  test('방향키로 1mm 옮긴 자리만 안 되면 조금 더 가고, 그 뒤에도 끌 수 있다', async ({ page }) => {
+    await open(page)
+    const wall = (id: string, x1: number, y1: number, x2: number, y2: number): Change => ({
+      type: 'put', kind: 'walls', entity: { id, levelId: 'level-1', start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 100 },
+    } as Change)
+    await apply(page, [
+      wall('a', 0, 4000, 3000, 4000), wall('b', 3000, 4000, 6000, 4000), wall('r', 6000, 4000, 6000, 0), wall('t', 6000, 0, 0, 0),
+      wall('l', 0, 0, 0, 4000), wall('x', 3000, 4000, 0, 1500),
+    ])
+    await page.getByRole('button', { name: '전체 보기' }).click()
+    await click(page, 4500, 4000)
+    await expect(page.getByTestId('selection')).toHaveText('walls:b')
+    const y = async () => (await sceneOf(page)).walls.b!.start.y
+    await page.keyboard.press('Shift+ArrowUp')
+    expect(await y()).toBeLessThan(4000)
+    expect(await y()).toBeGreaterThanOrEqual(3993)
+    await choose(page, '실행 취소')
+    await drag(page, [4500, 4000], [4500, 3000])
+    expect(await y()).toBe(3000)
   })
 
   test('문을 벽 끝까지만 옮기고, 끝을 끌어 폭을 바꾸고, 경첩과 여는 쪽을 바꾼다', async ({ page }) => {

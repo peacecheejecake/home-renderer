@@ -1,5 +1,5 @@
 import {
-  bodyOutline, distance, doorSwing, findEntity, levelTopology, openingOutline, roomRegions, underlayToPlan,
+  bodyOutline, distance, doorSwing, findEntity, levelOutlines, openingOutline, roomRegions, underlayToPlan,
   wallOutline, type Divider, type DoorSwing, type ElementRef, type Face, type Fixture, type Opening,
   type Placement, type Point, type Room, type Scene, type Underlay, type Wall,
 } from '@home-renderer/scene-core'
@@ -38,7 +38,8 @@ export const isRef = (ref: ElementRef | null, kind: ElementRef['kind'], id: stri
   ref?.kind === kind && ref.id === id
 
 export function planWalls(scene: Pick<Scene, 'walls' | 'dividers'>, levelId: string): PlanWall[] {
-  const { corners } = levelTopology(scene as Scene, levelId)
+  // 바닥 다각형까지 구하는 levelTopology는 큰 집에서 수십 배 느리다. 벽을 끄는 동안 매번 다시 계산한다.
+  const { corners } = levelOutlines(scene as Scene, levelId)
   return Object.values(scene.walls)
     .filter((wall) => wall.levelId === levelId && distance(wall.start, wall.end) > 0)
     .map((wall) => ({

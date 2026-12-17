@@ -496,9 +496,11 @@ export const linesPushedTogether = (scene: Scene, named: readonly LineRef[]): Li
  * linesPushedTogether의 선을 모두 시켜야 한다. 사용자의 편집이면 빠진 선이 있을 때 거절하므로, 화면에서는 그 목록을 넘긴다.
  * origin이 사용자가 아니면 빠진 선을 onSkip(MOVES_TOGETHER)으로 알리고 아무것도 옮기지 않는다.
  * 양 끝이 모두 허용된 선은 시킨 것으로 본다.
+ *
+ * 거절할 때는 얼마까지 밀 수 있는지를 찾아 글에 덧붙인다. 여러 자리를 스스로 찔러 보는 쪽은 measure를 false로 주어 그 시간을 아낀다.
  */
 export function pushWalls(
-  scene: Scene, named: readonly LineRef[], delta: Point, origin: EditOrigin = USER,
+  scene: Scene, named: readonly LineRef[], delta: Point, origin: EditOrigin = USER, { measure = true }: { measure?: boolean } = {},
 ): Change[] {
   const { levelId, lines, run: asked } = findPushLines(scene, named)
   const run = straightRun(lines, asked)
@@ -512,7 +514,7 @@ export function pushWalls(
       && (missing.includes(line) || isUserOwned(getEntity(scene, line.kind, line.id), end)))
     .map((field) => ({ kind: line.kind, id: line.id, field })))
 
-  const { moved } = planPush(lines, run, delta)
+  const { moved } = planPush(lines, run, delta, measure)
   if (moved.size === 0) return []
   if (needs.length > 0) {
     const [{ kind, id }] = asked as [PushLine]
