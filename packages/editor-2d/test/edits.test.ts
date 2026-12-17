@@ -75,6 +75,93 @@ describe('그리기', () => {
   })
 })
 
+describe('길이의 기준', () => {
+  test('안목 기준으로 입력하면 방 안쪽 치수가 그대로 나온다', () => {
+    // 안쪽이 2900 x 4000인 방을 시계 방향과 반시계 방향으로 그린다.
+    for (const flip of [1, -1]) {
+      let scene = applyChanges(emptyScene(), addEntity(emptyScene(), 'levels', { id: levelId, name: '1층', elevation: 0, ceilingHeight: 2400 }))
+      const path = [p(0, 0)]
+      for (const [dx, dy, length] of [[1, 0, 2900], [0, flip, 4000], [-1, 0, 2900], [0, -flip, 4000]] as const) {
+        const anchor = path.at(-1)!
+        const result = draw(scene, {
+          anchor, raw: p(anchor.x + dx * 1000, anchor.y + dy * 1000), length, basis: 'inner', path, start: path.length > 2 ? path[0]! : null,
+        }, false)
+        expect(result.caption).toContain(`${length.toLocaleString('ko-KR')}mm`)
+        scene = apply(scene, result)
+        path.push(result.point)
+      }
+      expect(path.at(-1)).toEqual(p(0, 0))
+      const [face] = levelTopology(scene, levelId).faces
+      expect(face!.area).toBeCloseTo(2900 * 4000, 0)
+    }
+  })
+
+  test('오목한 모서리를 지나도 방 안쪽 면을 유지한다', () => {
+    let scene = applyChanges(emptyScene(), addEntity(emptyScene(), 'levels', { id: levelId, name: '1층', elevation: 0, ceilingHeight: 2400 }))
+    const path = [p(0, 0)]
+    for (const [dx, dy, length] of [[1, 0, 5000], [0, 1, 2000], [-1, 0, 2000], [0, 1, 1500]] as const) {
+      const anchor = path.at(-1)!
+      const result = draw(scene, { anchor, raw: p(anchor.x + dx * 900, anchor.y + dy * 900), length, basis: 'inner', path }, false)
+      scene = apply(scene, result)
+      path.push(result.point)
+    }
+    // 넷째 벽은 오목한 모서리에서 시작하므로 안쪽 면이 중심선의 시작점보다 두께의 절반만큼 먼저 시작한다.
+    expect(path).toEqual([p(0, 0), p(5100, 0), p(5100, 2100), p(3000, 2100), p(3000, 3600)])
+  })
+
+  test('면을 직접 고를 수 있고, 좌우가 다르면 어느 면인지 쓴다', () => {
+    const scene = box()
+    const input = { anchor: p(4000, 3000), raw: p(4000, 5000), length: 2000 } as const
+    const left = draw(scene, { ...input, basis: 'left' }, false)
+    const right = draw(scene, { ...input, basis: 'right' }, false)
+    // 아래로 그리므로 왼쪽 면은 화면의 오른쪽이다. 그쪽에는 벽이 없고 위로 이어진 벽과 나란하다.
+    expect([left.point, right.point]).toEqual([p(4000, 5050), p(4000, 5100)])
+    expect(left.caption).toBe('안목 오른쪽 면 2,000mm, 각도 90°')
+    expect(right.caption).toBe('안목 왼쪽 면 2,000mm, 각도 90°')
+    expect(right.lengths).toBe('중심선 2,100mm · 안목 왼쪽 면 2,000mm (열린 끝은 100mm 벽으로 계산)')
+    expect(right.summary).toBe('중심선 2,100mm · 안목 왼쪽 면 2,000mm, 오른쪽 면 2,050mm (열린 끝은 100mm 벽으로 계산)')
+    const plain = draw(scene, { ...input }, false)
+    expect(plain.caption).toBe('길이 2,000mm, 각도 90°')
+    expect(plain.measures[0]!.note).toBe('중심선')
+    expect(draw(scene, { ...input, kind: 'dividers', basis: 'left' }, false)).toMatchObject({ point: p(4000, 5000), lengths: null })
+  })
+})
+
+describe('벽 이어짐', () => {
+  const broken = () => {
+    let scene = applyChanges(emptyScene(), addEntity(emptyScene(), 'levels', { id: levelId, name: '1층', elevation: 0, ceilingHeight: 2400 }))
+    for (const [a, b] of [[p(0, 40), p(0, 3000)], [p(0, 3000), p(4000, 3000)], [p(4000, 3000), p(4000, -45)]] as const) {
+      scene = apply(scene, draw(scene, { anchor: a, raw: b }, false))
+    }
+    return scene
+  }
+  test('새 벽의 두께 안에 있던 열린 끝이 이어져 방이 닫히고 한 번에 되돌아간다', () => {
+    const scene = broken()
+    const result = draw(scene, { anchor: p(-1000, 0), raw: p(5000, 0) }, false)
+    const closed = apply(scene, result)
+    expect(Object.keys(closed.rooms)).toHaveLength(1)
+    expect(validateScene(closed).map((i) => i.code)).toEqual(['OPEN_END', 'OPEN_END'])
+    expect(applyChanges(closed, invertChanges(scene, result.changes))).toEqual(scene)
+  })
+
+  test('이으면 문제가 생기는 끝은 두고 벽은 그린다', () => {
+    let scene = applyChanges(emptyScene(), addEntity(emptyScene(), 'levels', { id: levelId, name: '1층', elevation: 0, ceilingHeight: 2400 }))
+    // 위아래 벽이 일직선으로 조금 떨어져 있어, 아래 벽을 새 벽까지 늘이면 위 벽과 겹친다.
+    for (const [id, a, b] of [['down', p(1000, 45), p(1000, 3000)], ['up', p(1000, 20), p(1000, -2000)]] as const) {
+      scene = applyChanges(scene, addEntity(scene, 'walls', { id, levelId, start: a, end: b, thickness: 100 }))
+    }
+    const after = apply(scene, draw(scene, { anchor: p(0, 0), raw: p(4000, 0) }, false))
+    expect(Object.keys(after.walls)).toHaveLength(3)
+    expect(after.walls).toMatchObject(scene.walls)
+  })
+
+  test('가로지르는 벽은 알리기만 하고 그리는 것을 막지 않는다', () => {
+    const scene = placeOpening(box(), 'door', p(2000, 0))
+    const result = draw(scene, { anchor: p(2000, 3000), raw: p(2000, 0) }, false)
+    expect(errors(apply(scene, result))).toEqual(['OPENING_BLOCKED'])
+  })
+})
+
 describe('옮기기', () => {
   test('이어진 벽은 수직으로만 움직이고, 이웃 벽이 늘어난다', () => {
     const scene = box()
@@ -167,7 +254,9 @@ describe('옮기기', () => {
       const after = applyChanges(scene, result.changes)
       expect(applyChanges(after, invertChanges(scene, result.changes))).toEqual(scene)
       parseScene(JSON.parse(JSON.stringify(after)))
-      const bad = validateScene(after).filter((issue) => issue.code !== 'OPEN_END' && !known.has(JSON.stringify(issue)))
+      // 문·창을 가로지르는 벽은 알리기만 하고 편집을 막지 않는다.
+      const bad = validateScene(after)
+        .filter((issue) => !['OPEN_END', 'OPENING_BLOCKED'].includes(issue.code) && !known.has(JSON.stringify(issue)))
       expect(bad, JSON.stringify(target)).toEqual([])
       if (result.changes.length > 0) applied += 1
       scene = after

@@ -71,6 +71,20 @@ function Guides({ guides }: { guides: readonly SnapGuide[] }) {
   })
 }
 
+/** 안목 길이를 잰 면. 중심선과 헷갈리지 않도록 양 끝에 눈금을 둔다. */
+function FaceLine({ start, end }: SnapGuide) {
+  const d = Math.hypot(end.x - start.x, end.y - start.y)
+  if (d < 1) return null
+  const n = { x: (-(end.y - start.y) / d) * 6, y: ((end.x - start.x) / d) * 6 }
+  const tick = (p: Point) => path({ x: p.x - n.x, y: p.y - n.y }, { x: p.x + n.x, y: p.y + n.y })
+  const shape = path(start, end) + tick(start) + tick(end)
+  return (
+    <g data-part="face">
+      <path d={shape} stroke={PAPER} strokeWidth="4.5" />
+      <path d={shape} stroke={ACCENT} strokeWidth="2" />
+    </g>
+  )
+}
 
 interface Props {
   edit: Edit | null
@@ -85,9 +99,11 @@ interface Props {
   /** 돋보기 가운데에 둘 평면 좌표 */
   focus: Point | null
   drawing: boolean
+  /** 안목 길이를 잰 면(평면 좌표) */
+  face: SnapGuide | null
 }
 
-export function Overlay({ edit, chain, handles, marks, markText, finger, focus, drawing }: Props) {
+export function Overlay({ edit, chain, handles, marks, markText, finger, focus, drawing, face }: Props) {
   const view = usePlanViewport()
   const id = useId()
   const to = view.toScreen
@@ -105,6 +121,7 @@ export function Overlay({ edit, chain, handles, marks, markText, finger, focus, 
               stroke={color} strokeWidth="2.5" strokeDasharray={edit?.problem ? '7 5' : undefined} />
           </>
         )}
+        {face && <FaceLine start={to(face.start)} end={to(face.end)} />}
         {chain.map((p, i) => {
           const { x, y } = to(p)
           return <circle key={i} data-part="chain" cx={x} cy={y} r={i === 0 && chain.length > 1 ? 7 : 5} fill={PAPER} stroke={DRAFT} strokeWidth="2.5" />
@@ -129,9 +146,14 @@ export function Overlay({ edit, chain, handles, marks, markText, finger, focus, 
       {handles.filter((h) => h.shape !== 'body').map((handle, i) => <HandleMark key={i} handle={handle} />)}
       <g fontFamily={FONT_FAMILY} fontSize="13" fontWeight="600" textAnchor="middle" fill={DRAFT} stroke={PAPER} strokeWidth="4"
         strokeLinejoin="round" paintOrder="stroke">
-        {edit?.measures.map(({ at, text }, i) => {
+        {edit?.measures.map(({ at, text, note }, i) => {
           const { x, y } = to(at)
-          return <text key={i} data-part="measure" x={x} y={y - 12}>{text}</text>
+          return (
+            <g key={i}>
+              {note && <text data-part="measure-note" x={x} y={y - 28} fontSize="11">{note}</text>}
+              <text data-part="measure" x={x} y={y - 12}>{text}</text>
+            </g>
+          )
         })}
         {first && second && markText && (
           <text x={(to(first).x + to(second).x) / 2} y={(to(first).y + to(second).y) / 2 - 12}>{markText}</text>

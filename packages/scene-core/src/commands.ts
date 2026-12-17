@@ -524,3 +524,87 @@ export function joinPoint(
   }
   return best ?? p
 }
+
+/**
+ * 새로 그린 벽의 두께 안에 들어온 다른 벽의 열린 끝을 그 벽의 중심선에 잇는 변경. 새 벽이 들어 있는 장면을 넘긴다.
+ * 눈에는 닿아 보이는데 방이 닫히지 않는 일을 막는다.
+ * 벽은 제 선을 따라 늘이거나 줄이기만 하고 방향은 바꾸지 않는다(기울어진 벽은 좌표를 mm로 맞추는 만큼만 달라진다).
+ * 그 선이 새 벽의 중심선과 만나지 않거나 멀리서 만나면, 방이 열린 채 남더라도 그대로 둔다. 나란한 벽이 그렇다.
+ * 이미 다른 선과 이어진 끝은 건드리지 않는다. 이으면 이어진 다른 벽이 움직이거나 떨어지고, 문·창이 벽 밖으로 나가는 경우에도 그대로 둔다.
+ */
+export function joinOpenEnds(scene: Scene, wallId: string): Change[] {
+  const host = getEntity(scene, 'walls', wallId)
+  const { levelId } = host
+  const half = host.thickness / 2
+  const length = distance(host.start, host.end)
+  const dx = (host.end.x - host.start.x) / length
+  const dy = (host.end.y - host.start.y) / length
+  /** 새 벽의 start에서 벽을 따라 잰 거리와 중심선에서 떨어진 거리 */
+  const local = (p: Point) => {
+    const [x, y] = [p.x - host.start.x, p.y - host.start.y]
+    return { along: x * dx + y * dy, across: y * dx - x * dy }
+  }
+  /** fixed에서 p로 가는 선이 새 벽의 중심선과 만나는 점. 새 벽 밖이거나 fixed의 뒤쪽이면 null. */
+  const meeting = (fixed: Point, p: Point): Point | null => {
+    const [a, b] = [local(fixed), local(p)]
+    const ratio = a.across / (a.across - b.across)
+    const t = a.along + ratio * (b.along - a.along)
+    if (!(ratio > 0 && ratio < Infinity && t >= -TOLERANCE && t <= length + TOLERANCE)) return null
+    const on = Math.max(0, Math.min(length, t))
+    return roundPoint({ x: host.start.x + on * dx, y: host.start.y + on * dy })
+  }
+  /** 새 벽의 두께 안. 끝에서는 모서리가 채워지는 자리인 두께의 절반 너머까지 본다. */
+  const inside = (p: Point) => {
+    const { along, across } = local(p)
+    return Math.abs(across) <= half && along >= -half && along <= length + half
+  }
+  const changes: Change[] = []
+  if (length === 0) return changes
+  let current = scene
+  for (const { id } of linesOf(scene, levelId)) {
+    if (id === wallId || !findEntity(scene, 'walls', id)) continue
+    for (const [end, other] of [['start', 'end'], ['end', 'start']] as const) {
+      const line = getEntity(current, 'walls', id)
+      const [p, fixed] = [line[end], line[other]]
+      if (!inside(p) || distanceToSegment(fixed, host) <= TOLERANCE) continue
+      if (linesOf(current, levelId).some((l) => l.id !== id && distanceToSegment(p, l) <= TOLERANCE)) continue
+      // 두께의 절반 안에 있는 끝은 각도가 작을수록 멀리서 만난다. 두께가 같으면 약 7도까지 잇는다.
+      const target = meeting(fixed, p)
+      if (!target || near(target, fixed) || distance(target, p) > 2 * (host.thickness + line.thickness)) continue
+      const joined = moveCorner(current, levelId, p, target)
+      const after = applyChanges(current, joined)
+      if (dragsOthers(current, after, levelId, id) || cutsCrossing(current, after, id) || losesOpening(current, after, id)) continue
+      changes.push(...joined)
+      current = after
+    }
+  }
+  return changes
+}
+
+/** 줄어든 벽이, 가로질러 이어져 있던 다른 선에서 떨어지는지 */
+function cutsCrossing(before: Scene, after: Scene, wallId: string): boolean {
+  const [old, now] = [getEntity(before, 'walls', wallId), getEntity(after, 'walls', wallId)]
+  return linesOf(before, old.levelId).some((line) => {
+    const point = line.id === wallId ? null : crossing(old, line)
+    return point !== null && distanceToSegment(point, old) <= TOLERANCE && distanceToSegment(point, now) > TOLERANCE
+  })
+}
+
+/** id 말고 다른 선이 좌표 반올림보다 많이 움직였는지 */
+const dragsOthers = (before: Scene, after: Scene, levelId: string, id: string) =>
+  linesOf(before, levelId).some((line) => {
+    const now = findEntity(after, line.kind, line.id)
+    return line.id !== id && now !== undefined
+      && Math.max(distance(line.start, now.start), distance(line.end, now.end)) > 2 * TOLERANCE
+  })
+
+/** 벽 안에 있던 문·창이 벽 밖으로 나가게 됐는지 */
+function losesOpening(before: Scene, after: Scene, wallId: string): boolean {
+  const fits = (scene: Scene, opening: EntityOf<'openings'>) => {
+    const wall = getEntity(scene, 'walls', wallId)
+    const { offset, width } = openingSpan(wall, opening)
+    return offset >= -TOLERANCE && offset + width <= distance(wall.start, wall.end) + TOLERANCE
+  }
+  return Object.values(before.openings).some((opening) =>
+    opening.position.wallId === wallId && fits(before, opening) && !fits(after, after.openings[opening.id]!))
+}

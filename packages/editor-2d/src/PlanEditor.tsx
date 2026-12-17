@@ -1,15 +1,15 @@
 import {
   DEFAULT_SNAP, applyChanges, bodyOutline, containsPoint, createId, distance, distanceToSegment, findEntity, openingSpan,
-  underlayToPlan, type Change, type ElementRef, type Point, type Scene, type Selection, type SnapSettings,
+  underlayToPlan, wallLengths, type Change, type ElementRef, type Point, type Scene, type Selection, type SnapSettings,
 } from '@home-renderer/scene-core'
 import {
   useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type Ref,
 } from 'react'
 import { fixtureCatalog, openingCatalog, withParticle, type FixtureKind, type OpeningKind } from './edit/catalog.ts'
 import {
-  attachFixtureEdit, dragEdit, drawEdit, flipDoorEdit, formatLength, openingsOn, placeFixtureEdit,
+  attachFixtureEdit, dragEdit, drawEdit, flipDoorEdit, formatLength, lengthsText, openingsOn, placeFixtureEdit,
   placeOpeningEdit, removeEdit, scaleEdit, turnFixtureEdit, underlayPixel, type DrawEdit, type Edit, type EditContext,
-  type Target,
+  type LengthBasis, type Target,
 } from './edit/edits.ts'
 import { HANDLE_REACH, handleAt, handlesOf } from './edit/handles.ts'
 import { Overlay } from './edit/Overlay.tsx'
@@ -159,6 +159,8 @@ export function PlanEditor({
 }: PlanEditorProps) {
   const key = [levelId, tool.type, 'kind' in tool ? tool.kind : ''].join('/')
   const [stored, setStored] = useState(() => initialState(key))
+  // 평면도 하나를 옮기는 동안 기준은 대개 같으므로 도구를 바꿔도 남긴다.
+  const [basis, setBasis] = useState<LengthBasis>('center')
   // 도구나 층이 바뀌면 하던 조작은 버린다. 남겨 두면 원래 도구로 돌아왔을 때 되살아난다.
   let state = stored
   if (state.key !== key) {
@@ -207,7 +209,7 @@ export function PlanEditor({
     const [last, before] = [chain.at(-1), chain.at(-2)]
     const d = last && before ? distance(before.point, last.point) : 0
     return drawEdit(context, {
-      kind: drawing!, thickness, raw: pointer.point, length,
+      kind: drawing!, thickness, raw: pointer.point, length, basis, path: chain.map((n) => n.point),
       anchor: last?.point ?? null, start: chain.length > 2 ? chain[0]!.point : null,
       previous: d > 0 ? { x: (last!.point.x - before!.point.x) / d, y: (last!.point.y - before!.point.y) / d } : null,
     })
@@ -219,7 +221,7 @@ export function PlanEditor({
   }
   const keyContext = { touch: false, scale: view.current?.getView()?.scale ?? 1 }
   /** 지금 입력을 그대로 끝냈을 때의 변경 */
-  const currentEdit = (s: State): Edit | null => {
+  const currentEdit = (s: State): Edit | DrawEdit | null => {
     if (s.nudge) return dragEdit(contextFor(keyContext, true), s.nudge.target, { x: 0, y: 0 }, s.nudge.delta)
     if (s.drag) {
       const { target, from, point, moved } = s.drag
@@ -249,7 +251,7 @@ export function PlanEditor({
 
   const { cursor, drag, nudge, alt, text, draftId, chain: storedChain } = state
   const edit = useMemo(() => currentEdit(state), [
-    cursor, drag, nudge, alt, text, draftId, storedChain, scene, levelId, key, thickness, selection, JSON.stringify(settings),
+    cursor, drag, nudge, alt, text, draftId, storedChain, scene, levelId, key, thickness, basis, selection, JSON.stringify(settings),
   ])
   const preview = useMemo(() => (edit && edit.changes.length > 0 ? applyChanges(scene, edit.changes) : scene), [edit, scene])
 
@@ -282,12 +284,20 @@ export function PlanEditor({
     // 닫을 시작점도 첫 벽을 따라가야 한다.
     const before = chain.length === 1 ? [{ ...chain[0]!, line: touching('start', chain[0]!.point), base: scene }] : chain
     // 경계선은 벽에 닿으면 할 일을 다 한 것이다.
+    const typed = drawing === 'walls' && parseLength(live.current.text) !== null
     const done = result.closes || (drawing === 'dividers' && result.lands)
     update({
       chain: done ? [] : [...before, { point: result.point, ids: added.map((l) => l.id), line: touching('end', result.point), base: scene }],
       text: '',
+      // 커서가 없는 화면에서 방향 버튼으로 그리면 미리보기가 없으므로 어느 기준으로 그렸는지 남긴다.
+      ...(typed && !live.current.cursor && basis !== 'center' && { message: { text: `그린 벽: ${result.summary}`, error: false } }),
       ...(result.covered && { message: { text: '이미 벽이나 경계선이 있는 자리라 새로 만들지 않았습니다.', error: false } }),
     })
+  }
+  /** 숫자를 누르자마자 길이 입력으로 넘어간다. */
+  const typeLength = (digit: string) => {
+    update({ text: digit })
+    input.current?.focus()
   }
   /** 숫자로 입력한 길이만큼 그린다. direction이 없으면 커서가 있는 쪽이다. */
   const drawByLength = (direction: Point | null) => {
@@ -506,9 +516,7 @@ export function PlanEditor({
       return true
     }
     if (drawing && s.chain.length > 0 && /^\d$/.test(event.key)) {
-      // 누르자마자 길이 입력으로 넘어간다.
-      update({ text: event.key })
-      input.current?.focus()
+      typeLength(event.key)
       return true
     }
     const step = steps[event.key]
@@ -581,14 +589,23 @@ export function PlanEditor({
   const measuredNow = marks.length === 2 ? distance(marks[0]!, marks[1]!) : 0
   if (drawing && chain.length > 0) {
     field = textField({ label: '길이', placeholder: '숫자', onSubmit: () => drawByLength(null) })
+    if (drawing === 'walls') field.basis = { value: basis, onChange: setBasis, onDigit: typeLength }
   } else if (measured && underlay) {
     field = textField({ label: '실제 길이', placeholder: String(Math.round(measuredNow)), submit: '적용', onSubmit: applyScale })
     actions.push({ label: '다시 찍기', onPress: () => update({ marks: [], text: '', message: null }) })
   }
+  const drawEditNow = drawing && edit && 'lengths' in edit ? edit : null
+  // 끌고 있는 벽은 선택한 벽이 아닐 수 있다.
+  const moving = drag?.moved ? drag.target : nudge?.target
+  const measuredId = moving && 'kind' in moving && moving.kind === 'walls' ? moving.id
+    : editing && !moving && selection?.kind === 'walls' ? selection.id : null
+  const measuredWall = measuredId === null ? undefined : findEntity(preview, 'walls', measuredId)
+  const lengths = drawEditNow ? drawEditNow.lengths
+    : measuredWall ? lengthsText(measuredWall, wallLengths(preview, measuredWall, [measuredWall.id])) : null
   const name = selection && elementName(scene, selection)
   const guide = {
     select: name ? `${name} 선택됨. 끌어서 옮길 수 있습니다.` : '요소를 눌러 선택하세요.',
-    wall: chain.length === 0 ? '벽의 시작점을 누르세요.' : '다음 점을 누르거나 길이를 입력하세요.',
+    wall: chain.length === 0 ? '벽의 시작점을 누르세요.' : '다음 점이나 길이를 정하세요.',
     divider: chain.length === 0 ? '경계선의 시작점을 누르세요.' : '경계선의 끝점을 누르세요.',
     opening: tool.type === 'opening' ? `${withParticle(openingCatalog[tool.kind].label, '을', '를')} 놓을 벽을 누르세요.` : '',
     fixture: tool.type === 'fixture' ? `${withParticle(fixtureCatalog[tool.kind].label, '을', '를')} 놓을 자리를 누르세요. 벽 가까이에서는 벽에 붙습니다.` : '',
@@ -600,7 +617,7 @@ export function PlanEditor({
   const problem = edit?.problem && (busy || drawing) && !(drawing && cursor && !cursor.touch && chain.length === 0) ? edit.problem : null
   const hint = {
     select: 'Enter 선택, 선택한 뒤 방향키로 옮기기(Shift 1mm), Delete 삭제, R 설비 돌리기, Esc 선택 해제, 끄는 동안 Alt 맞춤 끄기',
-    wall: '방향키로 화면을 옮겨 가운데 십자를 맞추고 Enter로 점 찍기, 숫자로 길이 입력, Alt 맞춤 끄기, Esc 끝내기',
+    wall: '방향키로 화면을 옮겨 가운데 십자를 맞추고 Enter로 점 찍기, 숫자로 길이 입력, 기준에서 중심선과 안목 고르기, Alt 맞춤 끄기, Esc 끝내기',
     divider: '방향키로 화면을 옮겨 가운데 십자를 맞추고 Enter로 점 찍기, 숫자로 길이 입력, Alt 맞춤 끄기, Esc 끝내기',
     opening: '방향키로 화면을 옮겨 가운데 십자를 벽에 맞추고 Enter로 놓기, 놓은 뒤 방향키로 옮기기',
     fixture: '방향키로 화면을 옮겨 가운데 십자를 맞추고 Enter로 놓기, 놓은 뒤 방향키로 옮기기, R 돌리기',
@@ -617,10 +634,12 @@ export function PlanEditor({
         tool={planTool} hint={hint} insetTop={PANEL_HEIGHT}>
         <EditorOverlay scene={scene} levelId={levelId} selection={editing && !drag && !nudge ? selection : null} edit={edit}
           chain={chain.map((n) => n.point)} marks={marks} markText={measuredNow > 0 ? `지금 축척으로 ${formatLength(measuredNow)}` : ''}
-          finger={finger?.screen ?? null} focus={drawFocus} drawing={drawing !== null} />
+          finger={finger?.screen ?? null} focus={drawFocus} drawing={drawing !== null}
+          face={edit?.problem ? null : drawEditNow?.face ?? null} />
         {children}
       </PlanView>
       <Panel guide={guide} caption={edit?.problem ? '' : edit?.caption ?? ''}
+        lengths={edit?.problem ? null : lengths}
         message={problem ? { text: problem, error: true } : state.message} field={busy ? undefined : field}
         onDirection={!busy && drawing && chain.length > 0 ? drawByLength : undefined} actions={busy ? [] : actions}
         finish={!busy && drawing && chain.length > 0 ? { label: '완료', onPress: finish } : undefined}

@@ -1,10 +1,11 @@
 import {
   SceneError, TOLERANCE, addEntity, applyChanges, attachToWall, bodySnapLines, calibrateUnderlay, distance,
-  distanceToSegment, drawLine, findEntity, fitOpening, freeSpans, joinPoint, lineSnapTargets, moveCorner, moveLine,
+  distanceToSegment, drawLine, findEntity, fitOpening, freeSpans, innerLengthEnd, joinOpenEnds, joinPoint, lineSnapTargets, moveCorner, moveLine,
   openingPosition, openingSpan, planToUnderlay, removeEntity, resizeOpening, roomRegions, roundPoint, sceneSnapLines,
-  settleRooms, snapLines, snapPoint, snapToGrid, snapValue, unitVector, updateEntity, validateScene, wallHeight,
+  settleRooms, snapLines, snapPoint, snapToGrid, snapValue, unitVector, updateEntity, validateScene, wallHeight, wallLengths,
   type Change, type Divider, type ElementRef, type Fixture, type Issue, type IssueCode, type LineKind, type Opening,
   type Point, type PointSnap, type Scene, type SnapGuide, type SnapSettings, type SnapType, type Wall,
+  type WallLengths, type WallSide,
 } from '@home-renderer/scene-core'
 import { fixtureCatalog, openingCatalog, withParticle, type FixtureKind, type OpeningKind } from './catalog.ts'
 
@@ -24,6 +25,8 @@ export interface EditContext {
 export interface Measure {
   at: Point
   text: string
+  /** 길이를 잰 기준. 글자 위에 작게 쓴다. */
+  note?: string
 }
 
 export interface Edit {
@@ -136,8 +139,58 @@ function changedLengths(scene: Scene, changes: readonly Change[]): Measure[] {
   const ids = new Set(changes.flatMap((c) => (c.type === 'patch' && (c.kind === 'walls' || c.kind === 'dividers') ? [c.id] : [])))
   return [...ids].flatMap((id) => {
     const line = findEntity(after, 'walls', id) ?? findEntity(after, 'dividers', id)
-    return line ? [{ at: mid(line.start, line.end), text: formatLength(distance(line.start, line.end)) }] : []
+    return line ? [{
+      at: mid(line.start, line.end), text: formatLength(distance(line.start, line.end)), ...('thickness' in line && { note: CENTER }),
+    }] : []
   })
+}
+
+// ── 벽 길이의 기준 ──
+
+/** 길이를 입력할 때의 기준. left와 right는 그리는 방향을 바라볼 때의 면이고, inner는 방 안쪽으로 보이는 면을 고른다. */
+export type LengthBasis = 'center' | 'inner' | WallSide
+
+const CENTER = '중심선'
+const opposite = (side: WallSide): WallSide => (side === 'left' ? 'right' : 'left')
+
+/** 벽의 한쪽 면이 화면에서 어느 쪽인지. 양쪽 면의 이름은 항상 반대다. */
+export function sideName(start: Point, end: Point, side: WallSide): string {
+  const sign = side === 'left' ? 1 : -1
+  const [x, y] = [sign * (end.y - start.y), -sign * (end.x - start.x)]
+  if (Math.abs(x) >= Math.abs(y)) return x < 0 ? '왼쪽 면' : '오른쪽 면'
+  return y < 0 ? '위쪽 면' : '아래쪽 면'
+}
+
+/** 화면에 같은 숫자로 보이면 좌우를 나누어 쓰지 않는다. */
+const sameLength = ({ left, right }: WallLengths) => Math.round(left.length) === Math.round(right.length)
+
+/**
+ * 중심선 길이와 안목 길이를 한 줄로 쓴 것. 좌우가 다르면 짧은 쪽부터 어느 면인지 함께 쓴다.
+ * only를 주면 그 면만 쓴다. 그리는 동안에는 자리가 좁아 지금 재는 면만 보여준다.
+ */
+export function lengthsText(
+  { start, end, thickness }: Pick<Wall, 'start' | 'end' | 'thickness'>, lengths: WallLengths, only?: WallSide,
+): string {
+  const shorter: WallSide = lengths.right.length <= lengths.left.length ? 'right' : 'left'
+  const inner = sameLength(lengths) ? formatLength(lengths.left.length)
+    : (only ? [only] : [shorter, opposite(shorter)]).map((side) => `${sideName(start, end, side)} ${formatLength(lengths[side].length)}`).join(', ')
+  const open = lengths.open.start || lengths.open.end ? ` (열린 끝은 ${formatLength(thickness)} 벽으로 계산)` : ''
+  return `${CENTER} ${formatLength(lengths.center)} · 안목 ${inner}${open}`
+}
+
+/**
+ * 방 안쪽으로 볼 면. 이어 그린 선이 꺾여 온 쪽이 방 안쪽이다. 그래야 오목한 모서리를 지나도 면이 바뀌지 않는다.
+ * 꺾인 적이 없으면 짧은 쪽이다. 모서리에서는 방 안쪽 면이 더 짧다.
+ */
+function innerSide(path: readonly Point[], toward: Point, lengths: WallLengths): WallSide {
+  const points = [...path, toward]
+  let turned = 0
+  for (let i = 2; i < points.length; i++) {
+    const [a, b] = [minus(points[i - 1]!, points[i - 2]!), minus(points[i]!, points[i - 1]!)]
+    turned += Math.atan2(cross(a, b), dot(a, b))
+  }
+  if (Math.abs(turned) > 1e-3) return turned > 0 ? 'right' : 'left'
+  return lengths.left.length < lengths.right.length ? 'left' : 'right'
 }
 
 // ── 벽과 경계선 그리기 ──
@@ -154,6 +207,10 @@ export interface DrawInput {
   raw: Point
   /** 숫자로 입력한 길이. 방향만 커서를 따른다. */
   length: number | null
+  /** length의 기준이자 크게 보여줄 길이. 없으면 중심선이다. 경계선은 두께가 없어 항상 중심선이다. */
+  basis?: LengthBasis
+  /** 이어 그린 점들. 마지막이 anchor다. 방 안쪽이 어느 면인지 고를 때 쓴다. */
+  path?: readonly Point[]
 }
 
 export interface DrawEdit extends Edit {
@@ -163,6 +220,12 @@ export interface DrawEdit extends Edit {
   covered: boolean
   /** 끝이 기존 벽이나 경계선에 닿았는지 */
   lands: boolean
+  /** 그리는 벽의 중심선과 안목 길이. 경계선이거나 첫 점을 찍기 전이면 없다. */
+  lengths: string | null
+  /** 양쪽 면을 모두 쓴 것 */
+  summary: string | null
+  /** 안목 기준이면 길이를 잰 면 */
+  face: SnapGuide | null
 }
 
 export const angleText = (a: Point, b: Point) => {
@@ -183,11 +246,17 @@ export function drawEdit(ctx: EditContext, input: DrawInput): DrawEdit {
     directions: slanted ? [slanted, { x: -slanted.y, y: slanted.x }] : [],
   }, length === null ? snap : { ...snap, grid: false }, reach)
 
+  const basis = kind === 'walls' ? input.basis ?? 'center' : 'center'
+  const sideFor = (end: Point, scene: Scene, ignore: readonly string[] = []): WallSide => (basis === 'left' || basis === 'right' ? basis
+    : innerSide(input.path ?? [anchor!], end, wallLengths(scene, { levelId, start: anchor!, end, thickness: input.thickness }, ignore)))
   let point = found.point
   let typed: Point | null = null
   if (anchor && length !== null) {
     const toward = distance(found.point, anchor) > TOLERANCE ? found.point : raw
-    typed = roundPoint(plus(anchor, times(unit(anchor, toward), length)))
+    const u = unit(anchor, toward)
+    const wall = { levelId, start: anchor, thickness: input.thickness }
+    typed = basis === 'center' ? roundPoint(plus(anchor, times(u, length)))
+      : innerLengthEnd(scene, wall, u, sideFor(plus(anchor, times(u, length)), scene), length)
     point = typed
   }
   // 맞춤을 꺼도 시작점에서 벽 두께 안으로 돌아오면 닫는다. 눈에는 닫혀 보이는데 방이 열린 채 남는 일을 막는다.
@@ -199,26 +268,53 @@ export function drawEdit(ctx: EditContext, input: DrawInput): DrawEdit {
   const closes = start !== null && distance(point, start) <= TOLERANCE
   const common = {
     point, closes, lands, covered: false, guides: snapped.guides, mark: { point, type: snapped.type }, focus: point,
+    lengths: null, summary: null, face: null,
   }
   if (!anchor) return { ...edit(label, []), ...common }
 
-  const size = distance(anchor, point)
-  const text = `${formatLength(size)} · ${angleText(anchor, point)}`
-  const base = {
-    ...edit(label, [], {
-      caption: `길이 ${formatLength(size)}, 각도 ${angleText(anchor, point)}`, ghost: { start: anchor, end: point },
-      measures: [{ at: mid(anchor, point), text }],
-    }),
-    ...common,
-  }
-  if (typed && !same(typed, point)) base.caption += ' (닿은 벽에 이어지도록 맞춤)'
   const line = { levelId, start: anchor, end: point }
-  const result = checked(scene, attempt(base, () => settleRooms(scene, levelId, kind === 'walls'
-    ? drawLine(scene, 'walls', { ...line, thickness: input.thickness })
-    : drawLine(scene, 'dividers', line))))
-  const covered = !result.problem && result.changes.length === 0
-  return { ...base, ...result, covered }
+  const drawn = (join: boolean) => checked(scene, attempt(edit(label, []), () => {
+    if (kind === 'dividers') return settleRooms(scene, levelId, drawLine(scene, 'dividers', line))
+    const changes = drawLine(scene, 'walls', { ...line, thickness: input.thickness })
+    for (const id of join ? addedIds(changes) : []) changes.push(...joinOpenEnds(applyChanges(scene, changes), id))
+    return settleRooms(scene, levelId, changes)
+  }))
+  // 열린 끝을 잇는 것은 덤이므로, 그 때문에 벽을 그리지 못하게 되면 잇지 않는다.
+  const joined = drawn(true)
+  const { changes, problem } = joined.problem ? drawn(false) : joined
+
+  const angle = angleText(anchor, point)
+  const ghost = { start: anchor, end: point }
+  const matched = typed && !same(typed, point) ? ' (닿은 벽에 이어지도록 맞춤)' : ''
+  const base = { ...edit(label, changes, { problem, ghost }), ...common, covered: !problem && changes.length === 0 }
+  const size = formatLength(distance(anchor, point))
+  const center: Measure = { at: mid(anchor, point), text: `${size} · ${angle}`, ...(kind === 'walls' && { note: CENTER }) }
+  const show = (measure: Measure, caption: string, note = '') => ({
+    caption: `${caption}, 각도 ${angle}${matched || note}`, measures: problem ? [] : [measure] })
+  if (kind === 'dividers') return { ...base, ...show(center, `길이 ${size}`) }
+
+  // 그린 벽에 이어진 열린 끝까지 반영된 장면에서 잰다.
+  const after = applyChanges(scene, changes)
+  const own = addedIds(changes)
+  const wall = { ...line, thickness: input.thickness }
+  const lengths = wallLengths(after, wall, own)
+  const side = sideFor(point, after, own)
+  const shown = { ...base, lengths: lengthsText(wall, lengths, side), summary: lengthsText(wall, lengths) }
+  if (basis === 'center') return { ...shown, ...show(center, `길이 ${size}`) }
+  const face = lengths[side]
+  // 1mm 남짓은 좌표를 정수로 맞추면서 생긴다.
+  const note = !matched && typed && Math.abs(face.length - length!) > 1.5 ? ' (닿은 벽에 이어지도록 맞춤)' : ''
+  const where = sameLength(lengths) ? '' : `${sideName(anchor, point, side)} `
+  return {
+    ...shown, face: { start: face.start, end: face.end },
+    ...show(
+      { at: mid(face.start, face.end), text: `${formatLength(face.length)} · ${angle}`, note: `안목 ${where}`.trim() },
+      `안목 ${where}${formatLength(face.length)}`, note),
+  }
 }
+
+const addedIds = (changes: readonly Change[]) =>
+  changes.flatMap((c) => (c.type === 'put' && c.kind === 'walls' ? [c.entity.id] : []))
 
 // ── 벽과 경계선 옮기기 ──
 

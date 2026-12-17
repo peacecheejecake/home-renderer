@@ -5,6 +5,7 @@ interface Demo { demo: { scene: Scene; history: { label: string; changes: Change
 
 const canvas = (page: Page) => page.getByRole('application', { name: '평면도' })
 const part = (page: Page, name: string) => canvas(page).locator(`[data-part=${name}]`)
+const lengths = (page: Page) => page.locator('[data-part=lengths]')
 const message = (page: Page) => page.locator('[data-part=message]')
 const log = (page: Page) => page.getByTestId('log')
 const sceneOf = (page: Page) => page.evaluate(() => (window as unknown as Demo).demo.scene)
@@ -158,6 +159,81 @@ test.describe('데스크톱', () => {
     await page.getByLabel('맞춤').uncheck()
     await move(page, 1000, 1000, -6, -5)
     await expect(part(page, 'snap')).toHaveAttribute('data-type', 'none')
+  })
+
+  test('안목 기준으로 길이를 입력해 방을 그리고, 선택한 벽의 두 길이를 본다', async ({ page }) => {
+    const errors = await open(page)
+    await choose(page, '벽')
+    await click(page, 1000, 1000)
+    await move(page, 3000, 1000)
+    await expect(part(page, 'measure-note')).toHaveText('중심선')
+    await expect(lengths(page)).toHaveText('중심선 2,000mm · 안목 1,900mm (열린 끝은 100mm 벽으로 계산)')
+    await page.getByLabel('치수 기준').selectOption({ label: '안목 (방 안쪽)' })
+    await expect(part(page, 'measure')).toHaveText(['1,900mm · 0°'])
+    await expect(part(page, 'measure-note')).toHaveText('안목')
+    await expect(part(page, 'face')).toHaveCount(1)
+    // 기준을 고른 직후에도 바로 숫자를 칠 수 있다.
+    await page.getByLabel('치수 기준').focus()
+    const type = async (length: string) => {
+      await page.keyboard.type(length)
+      await page.keyboard.press('Enter')
+    }
+    await type('3000')
+    await move(page, 4100, 2500)
+    await expect(page.locator('[data-part=caption]')).toContainText('안목 왼쪽 면')
+    await expect(part(page, 'measure-note')).toHaveText('안목 왼쪽 면')
+    await page.keyboard.type('2400')
+    // 안내가 전체 보기에서 비워 두는 높이를 넘으면 평면도 위쪽을 누를 수 없다.
+    const panel = (await page.getByRole('group', { name: '편집 도구' }).boundingBox())!
+    expect(panel.y + panel.height - (await canvas(page).boundingBox())!.y).toBeLessThanOrEqual(64)
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/length-desktop.png` })
+    await page.keyboard.press('Enter')
+    await expect(log(page)).toHaveText('2 벽 그리기')
+    await move(page, 2500, 3500)
+    await type('3000')
+    await move(page, 1000, 2500)
+    await type('2400')
+    await expect(part(page, 'chain')).toHaveCount(0)
+    const scene = await sceneOf(page)
+    expect(wallBetween(scene, [1000, 1000], [4100, 1000])).toBeDefined()
+    expect(wallBetween(scene, [1000, 3500], [1000, 1000])).toBeDefined()
+    await expect(canvas(page).locator('[data-label^="room:"]')).toContainText('7.2')
+
+    await choose(page, '선택')
+    await click(page, 3300, 1000)
+    await expect(lengths(page)).toHaveText('중심선 3,100mm · 안목 아래쪽 면 3,000mm, 위쪽 면 3,200mm')
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/selected-desktop.png` })
+    // 끄는 동안에도 따라 바뀐다.
+    await drag(page, [4100, 2000], [4600, 2000], false)
+    await expect(part(page, 'measure-note').first()).toHaveText('중심선')
+    await page.mouse.up()
+    await expect(page.getByTestId('selection')).toContainText('walls:')
+    await expect(lengths(page)).toContainText('중심선 3,600mm')
+    expect(errors).toEqual([])
+  })
+
+  test('새 벽의 두께 안에 기존 벽의 열린 끝이 있으면 이어져 방이 닫힌다', async ({ page }) => {
+    await open(page)
+    await page.getByLabel('맞춤').uncheck()
+    const wall = (id: string, start: Point, end: Point): Change =>
+      ({ type: 'put', kind: 'walls', entity: { id, levelId: 'level-1', start, end, thickness: 100 } })
+    await apply(page, [
+      wall('a', { x: 1000, y: 1040 }, { x: 1000, y: 4000 }), wall('b', { x: 1000, y: 4000 }, { x: 5000, y: 4000 }),
+      wall('c', { x: 5000, y: 4000 }, { x: 5000, y: 1035 }),
+    ])
+    await expect.poll(() => count(page, 'walls')).toBe(3)
+    const before = await sceneOf(page)
+    await choose(page, '벽')
+    await click(page, 500, 1000)
+    const { y } = await at(page, 500, 1000)
+    const right = await at(page, 5600, 1000)
+    await page.mouse.move(right.x, y)
+    await page.mouse.down()
+    await page.mouse.up()
+    await expect(log(page)).toHaveText('1 벽 그리기')
+    expect(await count(page, 'rooms')).toBe(1)
+    await choose(page, '실행 취소')
+    expect(await sceneOf(page)).toEqual(before)
   })
 
   test('벽을 끌면 이어진 벽과 방이 미리 보이고, 놓을 때 한 번만 알린다', async ({ page }) => {
@@ -451,6 +527,28 @@ test.describe('휴대전화', () => {
     expect(wallBetween(await sceneOf(page), [7000, 3000], [7000, 6210])).toBeDefined()
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/phone-wall.png` })
     expect(errors).toEqual([])
+  })
+
+  test('손가락으로도 안목 기준을 골라 그리고, 안내가 화면을 넘치지 않는다', async ({ page }) => {
+    await open(page)
+    await choose(page, '벽')
+    await slide(page, [1500, 3500], [2000, 3000])
+    await page.getByLabel('치수 기준').selectOption({ label: '안목 (방 안쪽)' })
+    for (const [length, direction] of [['3000', '오른쪽으로 그리기'], ['2400', '아래쪽으로 그리기']] as const) {
+      await page.getByLabel('길이').fill(length)
+      if (length === '2400' && process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/length-phone.png` })
+      await page.getByRole('button', { name: direction }).tap()
+    }
+    await expect(message(page)).toContainText('안목 왼쪽 면 2,400mm')
+    expect(wallBetween(await sceneOf(page), [5100, 3000], [5100, 5500])).toBeDefined()
+    const panel = page.getByRole('group', { name: '편집 도구' })
+    const box = (await panel.boundingBox())!
+    expect(box.x).toBeGreaterThanOrEqual(8)
+    expect(box.x + box.width).toBeLessThanOrEqual(382)
+    expect((await page.getByLabel('치수 기준').boundingBox())!.height).toBeGreaterThanOrEqual(40)
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/drawn-phone.png` })
+    await slide(page, [4500, 5000], [4000, 5500], false)
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/touch-phone.png` })
   })
 
   test('그리거나 끌다가 두 번째 손가락이 닿으면 확대만 되고 변경이 남지 않는다', async ({ page }) => {

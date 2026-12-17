@@ -1,10 +1,13 @@
 import { wallHeight } from './geometry.ts'
+import { blockingWalls } from './openings.ts'
 import { findEntity, type Kind, type Scene } from './schema.ts'
 import { TOLERANCE, distance, levelTopology, openingSpan, roomRegions } from './topology.ts'
 
 export type IssueCode =
   | 'MISSING_REFERENCE' | 'ZERO_LENGTH' | 'OPEN_END' | 'OVERLAPPING_LINES'
   | 'OPENING_OUTSIDE_WALL' | 'OPENING_TOO_TALL' | 'OPENINGS_OVERLAP'
+  /** 다른 벽이 문·창 자리를 가로지르거나 막는다. targets는 문·창, 막는 벽 순서다. 벽마다 하나씩 나온다. */
+  | 'OPENING_BLOCKED'
   | 'ROOM_NOT_ENCLOSED' | 'ROOMS_SHARE_REGION'
 
 export interface Issue {
@@ -45,6 +48,9 @@ export function validateScene(scene: Scene): Issue[] {
     const limit = wallHeight(scene, wall) ?? Infinity
     if (opening.sillHeight + opening.height > limit) {
       report('OPENING_TOO_TALL', 'error', ['openings', opening.id])
+    }
+    for (const blocker of blockingWalls(scene, opening)) {
+      report('OPENING_BLOCKED', 'warning', ['openings', opening.id], ['walls', blocker.id])
     }
     for (const other of openings.slice(i + 1)) {
       if (other.position.wallId !== wallId) continue
