@@ -1,2 +1,2 @@
-// 실제 연결로 바꿀 때 이 줄의 주소만 '@home-renderer/mcp/link'로 바꾼다. 시험은 언제나 link-stand-in.ts를 쓴다.
-export { openAgentLink, type AgentLink, type LinkState } from './link-stand-in.ts'
+// 시험은 이 파일 대신 언제나 link-stand-in.ts를 쓴다(browser/agent-support.ts).
+export { openAgentLink, type AgentLink, type LinkState } from '@home-renderer/mcp/link'
