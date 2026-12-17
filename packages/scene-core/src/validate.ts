@@ -1,7 +1,7 @@
 import { wallHeight } from './geometry.ts'
 import { blockingWalls } from './openings.ts'
 import { findEntity, type Kind, type Scene } from './schema.ts'
-import { TOLERANCE, distance, levelTopology, openingSpan, roomRegions } from './topology.ts'
+import { TOLERANCE, distance, levelOutlines, openingSpan, roomOutlines } from './topology.ts'
 
 export type IssueCode =
   | 'MISSING_REFERENCE' | 'ZERO_LENGTH' | 'OPEN_END' | 'OVERLAPPING_LINES'
@@ -70,13 +70,13 @@ export function validateScene(scene: Scene): Issue[] {
 
   const lineKind = (id: string): Kind => (findEntity(scene, 'walls', id) ? 'walls' : 'dividers')
   for (const levelId of Object.keys(scene.levels)) {
-    const { openEnds, overlaps } = levelTopology(scene, levelId)
+    const { openEnds, overlaps } = levelOutlines(scene, levelId)
     for (const { id } of openEnds) report('OPEN_END', 'warning', [lineKind(id), id])
     for (const [a, b] of overlaps) {
       report('OVERLAPPING_LINES', 'warning', [lineKind(a), a], [lineKind(b), b])
     }
     const owner = new Map<object, string>()
-    for (const [roomId, face] of roomRegions(scene, levelId).regions) {
+    for (const [roomId, face] of roomOutlines(scene, levelId).regions) {
       if (!face) {
         report('ROOM_NOT_ENCLOSED', 'error', ['rooms', roomId])
         continue

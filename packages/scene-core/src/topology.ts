@@ -35,6 +35,9 @@ export interface Piece {
   holes: Point[][]
 }
 
+/** 바닥 다각형과 넓이를 뺀 영역 */
+export type FaceOutline = Omit<Face, 'inner' | 'area'>
+
 export interface Topology {
   faces: Face[]
   /** 다른 벽과 만나지 않는 끝점 */
@@ -93,6 +96,13 @@ export function distanceToSegment(p: Point, s: Pick<Segment, 'start' | 'end'>): 
   return Math.hypot(p.x - s.start.x - c * dx, p.y - s.start.y - c * dy)
 }
 
+/** 만날 수 없을 만큼 떨어져 있는지. 대부분의 쌍이 그러므로 거리를 재기 전에 거른다. 여유는 계산 오차보다 크게 둔다. */
+function isApart(a: Segment, b: Segment): boolean {
+  const gap = 2 * TOLERANCE
+  return Math.max(a.start.x, a.end.x) + gap < Math.min(b.start.x, b.end.x) || Math.max(b.start.x, b.end.x) + gap < Math.min(a.start.x, a.end.x)
+    || Math.max(a.start.y, a.end.y) + gap < Math.min(b.start.y, b.end.y) || Math.max(b.start.y, b.end.y) + gap < Math.min(a.start.y, a.end.y)
+}
+
 /** 두 선이 만나는 점들. 겹친 평행선이면 최대 두 점이 나온다. */
 function meetingPoints(a: Segment, b: Segment): Point[] {
   const touching = [
@@ -122,12 +132,37 @@ function add<K, V>(map: Map<K, V[]>, k: K, value: V) {
 
 /** 선들을 교차점에서 나누고, 닫힌 영역을 모두 찾는다. */
 export function computeTopology(input: readonly Segment[]): Topology {
+  const { faces, bodies, ...rest } = computeOutlines(input)
+  return {
+    faces: faces.map((face): Face => {
+      const inner = innerOf(face, bodies)
+      return { ...face, inner, area: areaOfPieces(inner) }
+    }),
+    ...rest,
+  }
+}
+
+interface Outlines extends Omit<Topology, 'faces'> {
+  faces: FaceOutline[]
+  /** 벽이 차지하는 자리 */
+  bodies: Point[][]
+}
+
+const innerOf = (face: FaceOutline, bodies: Point[][]) => subtract([face.outline, ...face.holes], bodies)
+const areaOfPieces = (inner: readonly Piece[]) => inner.reduce((sum, piece) => sum + pieceArea(piece), 0)
+export const areaOf = (face: FaceOutline, bodies: Point[][]) => areaOfPieces(innerOf(face, bodies))
+
+/**
+ * computeTopology에서 바닥 다각형만 뺀 것. 시간의 대부분이 영역마다 벽의 자리를 빼는 데 들므로,
+ * 영역의 테두리만 필요한 편집 명령과 검사는 이것을 쓴다.
+ */
+function computeOutlines(input: readonly Segment[]): Outlines {
   const segments = input.filter((s) => distance(s.start, s.end) > TOLERANCE)
 
   // 1mm 이내의 점들은 하나로 합친다.
   const canonical: Point[] = []
   const merge = (p: Point) => {
-    const found = canonical.find((c) => distance(c, p) <= TOLERANCE)
+    const found = canonical.find((c) => Math.abs(c.x - p.x) <= TOLERANCE && distance(c, p) <= TOLERANCE)
     if (found) return found
     canonical.push(p)
     return p
@@ -135,6 +170,7 @@ export function computeTopology(input: readonly Segment[]): Topology {
   const points = new Map(segments.map((s) => [s, [merge(s.start), merge(s.end)]]))
   segments.forEach((a, i) => {
     for (const b of segments.slice(i + 1)) {
+      if (isApart(a, b)) continue
       for (const raw of meetingPoints(a, b)) {
         const p = merge(raw)
         points.get(a)!.push(p)
@@ -241,20 +277,17 @@ export function computeTopology(input: readonly Segment[]): Topology {
     if (owner) add(holesOf, owner, hole)
   }
 
-  const faces = outers.map((outer): Face => {
+  const faces = outers.map((outer): FaceOutline => {
     const holes = holesOf.get(outer) ?? []
     const all = [outer, ...holes]
-    const inner = subtract(all.map((l) => l.points), bodies)
     return {
       boundaryIds: [...new Set(all.flatMap((l) => l.segments.map((s) => s.id)))],
       outlineIds: [...new Set(outer.segments.map((s) => s.id))],
       outline: outer.points,
       holes: holes.map((h) => h.points),
-      inner,
-      area: inner.reduce((sum, piece) => sum + pieceArea(piece), 0),
     }
   })
-  return { faces, openEnds, overlaps: [...overlaps.values()], corners }
+  return { faces, openEnds, overlaps: [...overlaps.values()], corners, bodies }
 }
 
 /**
@@ -370,20 +403,20 @@ export function openingSpan(
   return { offset, width, start: at(offset), center: at(middle), end: at(offset + width) }
 }
 
-export function levelTopology(scene: Scene, levelId: string): Topology {
+export const levelTopology = (scene: Scene, levelId: string): Topology => computeTopology(segmentsOf(scene, levelId))
+export const levelOutlines = (scene: Scene, levelId: string): Outlines => computeOutlines(segmentsOf(scene, levelId))
+
+function segmentsOf(scene: Scene, levelId: string): Segment[] {
   const walls = Object.values(scene.walls).filter((w) => w.levelId === levelId)
   const dividers = Object.values(scene.dividers).filter((d) => d.levelId === levelId)
-  return computeTopology([
-    ...walls,
-    ...dividers.map(({ id, start, end }) => ({ id, start, end, thickness: 0 })),
-  ])
+  return [...walls, ...dividers.map(({ id, start, end }) => ({ id, start, end, thickness: 0 }))]
 }
 
-export const faceContains = (face: Face, p: Point) =>
+export const faceContains = (face: Pick<Face, 'outline' | 'holes'>, p: Point) =>
   containsPoint(face.outline, p) && !face.holes.some((h) => containsPoint(h, p))
 
 /** 영역 안의 한 점. 오목한 모양이나 구멍이 있어도 항상 안쪽이다. 너무 좁으면 null. */
-export function interiorPoint(face: Face): Point | null {
+export function interiorPoint(face: Pick<Face, 'outline' | 'holes'>): Point | null {
   const loops = [face.outline, ...face.holes]
   const ys = [...new Set(loops.flat().map((p) => p.y))].sort((a, b) => a - b)
   let best: { point: Point; score: number } | null = null
@@ -406,16 +439,20 @@ export function interiorPoint(face: Face): Point | null {
   return best?.point ?? null
 }
 
-export interface RoomRegions {
+export interface RoomRegions<F = Face> {
   /** 방 id별 영역. 벽이 끊겨 닫히지 않았으면 null */
-  regions: Map<string, Face | null>
+  regions: Map<string, F | null>
   /** 방이 지정되지 않은 영역 */
-  unassigned: Face[]
+  unassigned: F[]
 }
 
-export function roomRegions(scene: Scene, levelId: string): RoomRegions {
-  const { faces } = levelTopology(scene, levelId)
-  const regions = new Map<string, Face | null>()
+export const roomRegions = (scene: Scene, levelId: string): RoomRegions =>
+  assignRooms(scene, levelId, levelTopology(scene, levelId).faces)
+export const roomOutlines = (scene: Scene, levelId: string): RoomRegions<FaceOutline> =>
+  assignRooms(scene, levelId, levelOutlines(scene, levelId).faces)
+
+function assignRooms<F extends FaceOutline>(scene: Scene, levelId: string, faces: readonly F[]): RoomRegions<F> {
+  const regions = new Map<string, F | null>()
   for (const room of Object.values(scene.rooms)) {
     if (room.levelId !== levelId) continue
     regions.set(room.id, faces.find((f) => faceContains(f, room.anchor)) ?? null)
