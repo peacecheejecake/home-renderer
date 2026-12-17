@@ -58,6 +58,8 @@ interface Props {
   holdBounds: boolean
   handler: InputHandler
   compact?: boolean
+  /** 전체 보기에서 비워 둘 위쪽 높이(px) */
+  insetTop?: number
   controls?: ReactNode
   /** 화면 낭독기에 알릴 현재 상태 */
   status?: string
@@ -112,7 +114,7 @@ export function IconButton({ label, path, onClick }: { label: string; path: stri
 
 /** 확대·축소·이동과 포인터, 키보드 입력을 맡는 SVG 화면. 평면도와 미니맵이 함께 쓴다. */
 export function Viewport({
-  label, hint, resetKey, bounds, holdBounds, handler, compact = false, controls, status, ref, children,
+  label, hint, resetKey, bounds, holdBounds, handler, compact = false, insetTop = 0, controls, status, ref, children,
 }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
@@ -131,11 +133,11 @@ export function Viewport({
   // 작은 화면에서는 아래쪽 버튼 줄이 그림을 가리지 않게 한다.
   const reserved = compact ? 40 : 0
   const fitted = (holdBounds ? state.bounds : null) ?? bounds
-  const camera = size && (state.camera ?? fitCamera(fitted, size, reserved))
+  const camera = size && (state.camera ?? fitCamera(fitted, size, reserved, insetTop))
   const view = camera && createViewport(camera, size)
 
   // 한 번 그리기 전에 입력이 여러 번 들어올 수 있으므로 최신 값은 ref로 이어서 계산한다.
-  const live = useRef({ camera, size, bounds, handler, resetKey, reserved })
+  const live = useRef({ camera, size, bounds, handler, resetKey, reserved, insetTop })
   const gesture = useRef<Gesture>({ mode: 'idle' })
   const pointers = useRef(new Map<number, Point>())
 
@@ -148,7 +150,7 @@ export function Viewport({
     [handler.id, resetKey],
   )
   useLayoutEffect(() => {
-    live.current = { camera, size, bounds, handler, resetKey, reserved }
+    live.current = { camera, size, bounds, handler, resetKey, reserved, insetTop }
   })
 
   useLayoutEffect(() => {
@@ -185,7 +187,7 @@ export function Viewport({
   }
   const fitAll = () => {
     const { bounds, size, resetKey } = live.current
-    if (size) live.current.camera = fitCamera(bounds, size, live.current.reserved)
+    if (size) live.current.camera = fitCamera(bounds, size, live.current.reserved, live.current.insetTop)
     setState({ key: resetKey, camera: null, bounds })
   }
   useImperativeHandle(ref, () => ({ fitAll, zoomBy, getView: currentView }), [])
@@ -357,7 +359,7 @@ export function Viewport({
         </div>
       )}
       <div id={hintId} hidden={!keyboard} style={{
-        position: 'absolute', left: 8, top: 8, maxWidth: 'calc(100% - 16px)', boxSizing: 'border-box', padding: '4px 8px',
+        position: 'absolute', left: 8, top: 'var(--hr2d-hint-top, 8px)', maxWidth: 'calc(100% - 16px)', boxSizing: 'border-box', padding: '4px 8px',
         borderRadius: 6, background: 'rgb(31 41 55 / .9)', color: '#fff', fontSize: compact ? 11 : 13, pointerEvents: 'none',
       }}>{hint}</div>
       <div style={{

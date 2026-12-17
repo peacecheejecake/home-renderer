@@ -1,0 +1,659 @@
+import {
+  SceneError, TOLERANCE, addEntity, applyChanges, attachToWall, bodySnapLines, calibrateUnderlay, distance,
+  distanceToSegment, drawLine, findEntity, fitOpening, freeSpans, joinPoint, lineSnapTargets, moveCorner, moveLine,
+  openingPosition, openingSpan, planToUnderlay, removeEntity, resizeOpening, roomRegions, roundPoint, sceneSnapLines,
+  settleRooms, snapLines, snapPoint, snapToGrid, snapValue, unitVector, updateEntity, validateScene, wallHeight,
+  type Change, type Divider, type ElementRef, type Fixture, type Issue, type IssueCode, type LineKind, type Opening,
+  type Point, type PointSnap, type Scene, type SnapGuide, type SnapSettings, type SnapType, type Wall,
+} from '@home-renderer/scene-core'
+import { fixtureCatalog, openingCatalog, withParticle, type FixtureKind, type OpeningKind } from './catalog.ts'
+
+/**
+ * 입력 하나를 장면의 변경으로 바꾸는 순수 함수들. 끄는 동안에는 미리보기로, 놓을 때는 결과로 같은 계산을 쓴다.
+ * 넘겨받은 장면에서 매번 처음부터 계산하므로, 조작 중에 장면이 바뀌어도 낡은 값이 섞이지 않는다.
+ */
+
+export interface EditContext {
+  scene: Scene
+  levelId: string
+  snap: SnapSettings
+  /** 맞춤 거리(mm). 화면 거리를 배율로 나눈 값이다. */
+  reach: number
+}
+
+export interface Measure {
+  at: Point
+  text: string
+}
+
+export interface Edit {
+  /** 실행 취소 목록 등에 보여줄 이름 */
+  label: string
+  /** 문제가 있으면 비어 있다. */
+  changes: Change[]
+  /** 적용할 수 없는 이유 */
+  problem: string | null
+  guides: SnapGuide[]
+  /** 맞춰진 점과 종류 */
+  mark: { point: Point; type: SnapType | null } | null
+  /** 손가락에 가려지기 쉬운, 지금 맞추고 있는 점 */
+  focus: Point | null
+  measures: Measure[]
+  /** 지금 상태를 한 줄로 쓴 것 */
+  caption: string
+  /** 적용할 수 없을 때 표시할, 옮기려던 선 */
+  ghost: SnapGuide | null
+  /** 적용한 뒤 선택할 요소 */
+  select?: ElementRef
+}
+
+/** 끌 수 있는 것. 점이 아니라 요소와 부위로 가리켜, 끄는 중에 장면이 바뀌어도 따라간다. */
+export type Target =
+  | { type: 'line'; kind: LineKind; id: string }
+  | { type: 'corner'; kind: LineKind; id: string; end: 'start' | 'end' }
+  | { type: 'opening'; id: string }
+  | { type: 'opening-end'; id: string; end: 'start' | 'end' }
+  | { type: 'fixture'; id: string }
+  | { type: 'fixture-side'; id: string; side: 'left' | 'right' | 'front' | 'back' }
+  | { type: 'fixture-rotate'; id: string }
+  | { type: 'underlay' }
+
+export const lineLabel: Record<LineKind, string> = { walls: '벽', dividers: '경계선' }
+export const formatLength = (mm: number) => `${Math.round(mm).toLocaleString('ko-KR')}mm`
+
+const minus = (a: Point, b: Point): Point => ({ x: a.x - b.x, y: a.y - b.y })
+const plus = (a: Point, b: Point): Point => ({ x: a.x + b.x, y: a.y + b.y })
+const times = (a: Point, t: number): Point => ({ x: a.x * t, y: a.y * t })
+const dot = (a: Point, b: Point) => a.x * b.x + a.y * b.y
+const cross = (a: Point, b: Point) => a.x * b.y - a.y * b.x
+const mid = (a: Point, b: Point) => times(plus(a, b), 0.5)
+const unit = (a: Point, b: Point) => times(minus(b, a), 1 / (distance(a, b) || 1))
+const same = (a: Point, b: Point) => a.x === b.x && a.y === b.y
+
+const edit = (label: string, changes: Change[], rest: Partial<Edit> = {}): Edit => ({
+  label, changes, problem: null, guides: [], mark: null, focus: null, measures: [], caption: '', ghost: null, ...rest,
+})
+const refuse = (base: Edit, problem: string): Edit => ({ ...base, changes: [], problem, measures: [] })
+
+/** 명령이 거절한 이유를 화면에 쓸 말로 바꾼다. 명령의 오류 글에는 검사 결과가 그대로 들어 있어 보여주기 어렵다. */
+function attempt(base: Edit, run: () => Change[]): Edit {
+  try {
+    return { ...base, changes: run() }
+  } catch (error) {
+    if (!(error instanceof SceneError)) throw error
+    if (error.code === 'NOT_FOUND') return refuse(base, '대상이 없어져 적용할 수 없습니다.')
+    return refuse(base, error.message.includes('길이가 0')
+      ? '선의 길이가 0이 됩니다.' : '위치나 크기가 쓸 수 있는 범위를 벗어납니다.')
+  }
+}
+
+const reasons: Partial<Record<IssueCode, string>> = {
+  ZERO_LENGTH: '선의 길이가 0이 됩니다.',
+  OVERLAPPING_LINES: '다른 벽이나 경계선과 같은 자리에 겹칩니다.',
+  OPENING_OUTSIDE_WALL: '문이나 창이 벽 밖으로 나가게 됩니다.',
+  OPENINGS_OVERLAP: '문이나 창이 서로 겹치게 됩니다.',
+  ROOM_NOT_ENCLOSED: '방이 닫히지 않게 됩니다.',
+  ROOMS_SHARE_REGION: '나뉘어 있던 방이 합쳐집니다.',
+}
+
+const issueCache = new WeakMap<Scene, Set<string>>()
+const issueKey = ({ code, targets }: Issue) => `${code} ${targets.map((t) => t.id).sort().join(' ')}`
+function issuesOf(scene: Scene): Set<string> {
+  let keys = issueCache.get(scene)
+  if (!keys) issueCache.set(scene, (keys = new Set(validateScene(scene).map(issueKey))))
+  return keys
+}
+
+/** 변경이 새로 일으키는 구조 문제. 전부터 있던 문제 때문에 고치지 못하게 되는 일은 없어야 한다. */
+export function findProblem(scene: Scene, changes: readonly Change[]): string | null {
+  if (changes.length === 0) return null
+  const after = applyChanges(scene, changes)
+  for (const change of changes) {
+    if (change.type !== 'patch' || (change.kind !== 'walls' && change.kind !== 'dividers')) continue
+    const line = findEntity(after, change.kind, change.id)
+    // 이보다 짧은 선은 영역 계산에서 없는 것으로 다뤄진다.
+    if (line && distance(line.start, line.end) <= TOLERANCE) return reasons.ZERO_LENGTH!
+  }
+  const before = issuesOf(scene)
+  for (const issue of validateScene(after)) {
+    const reason = reasons[issue.code]
+    if (reason && !before.has(issueKey(issue))) return reason
+  }
+  return null
+}
+
+const checked = (scene: Scene, result: Edit): Edit => {
+  const problem = result.problem ?? findProblem(scene, result.changes)
+  return problem ? refuse(result, problem) : result
+}
+
+const linesOf = (scene: Scene, levelId: string): (Wall | Divider)[] =>
+  [...Object.values(scene.walls), ...Object.values(scene.dividers)].filter((l) => l.levelId === levelId)
+
+/** 변경으로 길이가 달라진 벽의 길이 표시 */
+function changedLengths(scene: Scene, changes: readonly Change[]): Measure[] {
+  const after = applyChanges(scene, changes)
+  const ids = new Set(changes.flatMap((c) => (c.type === 'patch' && (c.kind === 'walls' || c.kind === 'dividers') ? [c.id] : [])))
+  return [...ids].flatMap((id) => {
+    const line = findEntity(after, 'walls', id) ?? findEntity(after, 'dividers', id)
+    return line ? [{ at: mid(line.start, line.end), text: formatLength(distance(line.start, line.end)) }] : []
+  })
+}
+
+// ── 벽과 경계선 그리기 ──
+
+export interface DrawInput {
+  kind: LineKind
+  thickness: number
+  /** 이어 그릴 점. 첫 점을 찍기 전이면 null */
+  anchor: Point | null
+  /** 닫을 수 있는 시작점. 두 구간 이상 그렸을 때만 있다. */
+  start: Point | null
+  /** 앞서 그린 구간의 방향(단위 벡터) */
+  previous: Point | null
+  raw: Point
+  /** 숫자로 입력한 길이. 방향만 커서를 따른다. */
+  length: number | null
+}
+
+export interface DrawEdit extends Edit {
+  point: Point
+  closes: boolean
+  /** 전부 기존 선과 겹쳐 새로 만들 것이 없는 경우 */
+  covered: boolean
+  /** 끝이 기존 벽이나 경계선에 닿았는지 */
+  lands: boolean
+}
+
+export const angleText = (a: Point, b: Point) => {
+  const degrees = (Math.round((Math.atan2(b.y - a.y, b.x - a.x) * 1800) / Math.PI) / 10 + 360) % 360
+  return `${degrees.toLocaleString('ko-KR')}°`
+}
+
+export function drawEdit(ctx: EditContext, input: DrawInput): DrawEdit {
+  const { scene, levelId, snap, reach } = ctx
+  const { kind, anchor, start, raw, length } = input
+  const label = `${lineLabel[kind]} 그리기`
+  const targets = lineSnapTargets(scene, levelId)
+  const slanted = input.previous && input.previous.x !== 0 && input.previous.y !== 0 ? input.previous : null
+  const found = snapPoint(raw, {
+    ...targets,
+    points: start ? [...targets.points, start] : targets.points,
+    origins: anchor ? [anchor] : [],
+    directions: slanted ? [slanted, { x: -slanted.y, y: slanted.x }] : [],
+  }, length === null ? snap : { ...snap, grid: false }, reach)
+
+  let point = found.point
+  let typed: Point | null = null
+  if (anchor && length !== null) {
+    const toward = distance(found.point, anchor) > TOLERANCE ? found.point : raw
+    typed = roundPoint(plus(anchor, times(unit(anchor, toward), length)))
+    point = typed
+  }
+  // 맞춤을 꺼도 시작점에서 벽 두께 안으로 돌아오면 닫는다. 눈에는 닫혀 보이는데 방이 열린 채 남는 일을 막는다.
+  const returned = start !== null && distance(point, start) <= (kind === 'walls' ? input.thickness / 2 : TOLERANCE)
+  point = returned ? { ...start } : joinPoint(scene, levelId, point, anchor)
+  // 입력한 길이로 놓은 점은 맞춤의 결과가 아니다.
+  const snapped: PointSnap = typed && !same(point, found.point) ? { point, type: null, guides: [] } : { ...found, point }
+  const lands = linesOf(scene, levelId).some((l) => distanceToSegment(point, l) <= TOLERANCE)
+  const closes = start !== null && distance(point, start) <= TOLERANCE
+  const common = {
+    point, closes, lands, covered: false, guides: snapped.guides, mark: { point, type: snapped.type }, focus: point,
+  }
+  if (!anchor) return { ...edit(label, []), ...common }
+
+  const size = distance(anchor, point)
+  const text = `${formatLength(size)} · ${angleText(anchor, point)}`
+  const base = {
+    ...edit(label, [], {
+      caption: `길이 ${formatLength(size)}, 각도 ${angleText(anchor, point)}`, ghost: { start: anchor, end: point },
+      measures: [{ at: mid(anchor, point), text }],
+    }),
+    ...common,
+  }
+  if (typed && !same(typed, point)) base.caption += ' (닿은 벽에 이어지도록 맞춤)'
+  const line = { levelId, start: anchor, end: point }
+  const result = checked(scene, attempt(base, () => settleRooms(scene, levelId, kind === 'walls'
+    ? drawLine(scene, 'walls', { ...line, thickness: input.thickness })
+    : drawLine(scene, 'dividers', line))))
+  const covered = !result.problem && result.changes.length === 0
+  return { ...base, ...result, covered }
+}
+
+// ── 벽과 경계선 옮기기 ──
+
+const snapRank: (SnapType | null)[] = ['endpoint', 'intersection', 'line', 'axis', 'grid', null]
+
+function moveLineEdit(ctx: EditContext, kind: LineKind, id: string, from: Point, to: Point): Edit | null {
+  const { scene, levelId, snap, reach } = ctx
+  const line = findEntity(scene, kind, id)
+  if (!line || line.levelId !== levelId) return null
+  const others = linesOf(scene, levelId).filter((l) => l.id !== id)
+  const touches = (other: Wall | Divider) =>
+    [line.start, line.end].some((p) => distanceToSegment(p, other) <= TOLERANCE)
+    || [other.start, other.end].some((p) => distanceToSegment(p, line) <= TOLERANCE)
+  const attached = others.filter(touches)
+  let delta = minus(to, from)
+  let guides: SnapGuide[] = []
+  let mark: Edit['mark'] = null
+  if (attached.length > 0) {
+    // 이어진 벽이 비뚤어지지 않도록 벽에 수직으로만 옮긴다.
+    const u = unit(line.start, line.end)
+    const n = { x: -u.y, y: u.x }
+    let shift = dot(delta, n)
+    if (snap.enabled && snap.axis) {
+      const still = others.flatMap((l) => [l.start, l.end]).filter((p) => distanceToSegment(p, line) > TOLERANCE)
+      const at = snapValue(shift, still.map((p) => dot(minus(p, line.start), n)), reach)
+      const aligned = at === null ? undefined : still.find((p) => dot(minus(p, line.start), n) === at)
+      if (at !== null && aligned) {
+        shift = at
+        guides = [{ start: aligned, end: plus(line.start, times(n, at)) }]
+      }
+    }
+    if (guides.length === 0 && (n.x === 0 || n.y === 0)) {
+      const origin = dot(line.start, n)
+      shift = snapToGrid(origin + shift, snap, reach) - origin
+    }
+    delta = times(n, shift)
+  } else {
+    const targets = lineSnapTargets(scene, levelId, [id])
+    const [best] = [line.start, line.end]
+      .map((p) => ({ p, found: snapPoint(plus(p, delta), { ...targets, origins: [p] }, snap, reach) }))
+      .sort((a, b) => snapRank.indexOf(a.found.type) - snapRank.indexOf(b.found.type))
+    delta = minus(best!.found.point, best!.p)
+    guides = best!.found.guides
+    if (best!.found.type) mark = { point: best!.found.point, type: best!.found.type }
+  }
+  delta = roundPoint(delta)
+  const moved = { start: plus(line.start, delta), end: plus(line.end, delta) }
+  const base = edit(`${lineLabel[kind]} 옮기기`, [], {
+    guides, mark, ghost: moved, focus: mid(moved.start, moved.end), caption: `${formatLength(Math.hypot(delta.x, delta.y))} 이동`,
+  })
+  if (delta.x === 0 && delta.y === 0) return base
+  const result = checked(scene, attempt(base, () => {
+    const changes = moveLine(scene, kind, id, delta)
+    // 열린 끝이 다른 벽의 두께 안에 들어갔으면 그 벽까지 잇는다.
+    for (const end of ['start', 'end'] as const) {
+      const after = applyChanges(scene, changes)
+      const now = findEntity(after, kind, id)!
+      const joined = joinPoint(after, levelId, now[end], now[end === 'start' ? 'end' : 'start'], [id])
+      if (!same(joined, now[end])) {
+        changes.push(...moveCorner(after, levelId, now[end], joined, kind === 'dividers' ? kind : undefined))
+      }
+    }
+    return settleRooms(scene, levelId, changes)
+  }))
+  return result.problem ? result : { ...result, measures: changedLengths(scene, result.changes) }
+}
+
+function moveCornerEdit(
+  ctx: EditContext, { kind, id, end }: Extract<Target, { type: 'corner' }>, from: Point, to: Point,
+): Edit | null {
+  const { scene, levelId, snap, reach } = ctx
+  const line = findEntity(scene, kind, id)
+  if (!line || line.levelId !== levelId) return null
+  const corner = line[end]
+  const only = kind === 'dividers' ? kind : undefined
+  const movable = linesOf(scene, levelId).filter((l) => !only || findEntity(scene, only, l.id))
+  const arms = movable.filter((l) => [l.start, l.end].some((p) => distance(p, corner) <= TOLERANCE))
+  // 움직이는 선의 중간에 닿은 선도 따라오므로 맞춤 대상이 아니다.
+  const followers = movable.filter((l) => arms.some((a) => [l.start, l.end].some((p) => distanceToSegment(p, a) <= TOLERANCE)))
+  const ignore = [...arms, ...followers].map((l) => l.id)
+  const far = arms.map((l) => (distance(l.start, corner) <= TOLERANCE ? l.end : l.start))
+  const found = snapPoint(plus(corner, minus(to, from)), { ...lineSnapTargets(scene, levelId, ignore), origins: far }, snap, reach)
+  const point = joinPoint(scene, levelId, found.point, far.length === 1 ? far[0]! : null, ignore)
+  const base = edit(kind === 'walls' ? '모서리 옮기기' : '경계선 끝 옮기기', [], {
+    guides: found.guides, mark: { point, type: found.type }, focus: point, ghost: far[0] ? { start: far[0], end: point } : null,
+  })
+  if (same(point, corner)) return base
+  const result = checked(scene, attempt(base, () =>
+    settleRooms(scene, levelId, moveCorner(scene, levelId, corner, point, only))))
+  if (result.problem) return result
+  const measures = changedLengths(scene, result.changes)
+  return { ...result, measures, caption: `길이 ${measures.map((m) => m.text).join(', ')}` }
+}
+
+// ── 문·창 ──
+
+/** 문·창의 끝과 가운데를 맞출 자리. 벽의 start에서 잰 거리다. */
+function wallStops({ scene, levelId }: EditContext, wall: Wall, ignoreId?: string) {
+  const length = distance(wall.start, wall.end)
+  const u = unit(wall.start, wall.end)
+  const edges = [0, length]
+  const centers = [length / 2]
+  for (const o of Object.values(scene.openings)) {
+    if (o.position.wallId !== wall.id || o.id === ignoreId) continue
+    const span = openingSpan(wall, o)
+    edges.push(span.offset, span.offset + o.width)
+    centers.push(span.offset + o.width / 2)
+  }
+  for (const other of Object.values(scene.walls)) {
+    if (other.levelId !== levelId || other.id === wall.id) continue
+    for (const p of [other.start, other.end]) {
+      if (distanceToSegment(p, wall) > TOLERANCE) continue
+      const t = dot(minus(p, wall.start), u)
+      edges.push(t - other.thickness / 2, t + other.thickness / 2)
+    }
+  }
+  return { edges, centers, length, u }
+}
+
+/** 벽을 가로지르는 짧은 기준선 */
+const tick = (wall: Wall, u: Point, t: number): SnapGuide => {
+  const p = plus(wall.start, times(u, t))
+  const half = wall.thickness / 2 + 150
+  return { start: plus(p, { x: -u.y * half, y: u.x * half }), end: plus(p, { x: u.y * half, y: -u.x * half }) }
+}
+
+function slideOffset(ctx: EditContext, wall: Wall, width: number, offset: number, ignoreId?: string) {
+  if (!ctx.snap.enabled) return { offset, stops: [] as number[] }
+  const { edges, centers } = wallStops(ctx, wall, ignoreId)
+  const stops = [
+    ...(ctx.snap.endpoint ? edges.flatMap((at) => [{ at, offset: at }, { at, offset: at - width }]) : []),
+    ...(ctx.snap.axis ? centers.map((at) => ({ at, offset: at - width / 2 })) : []),
+  ]
+  const snapped = snapValue(offset, stops.map((s) => s.offset), ctx.reach)
+  if (snapped === null) return { offset: snapToGrid(offset, ctx.snap, ctx.reach), stops: [] }
+  return { offset: snapped, stops: stops.filter((s) => s.offset === snapped).map((s) => s.at) }
+}
+
+/** 문·창의 양옆에 남은 벽과 폭 */
+function openingMeasures(scene: Scene, wall: Wall, opening: Opening): Measure[] {
+  const { offset, width, center } = openingSpan(wall, opening)
+  const u = unit(wall.start, wall.end)
+  const at = (t: number) => plus(wall.start, times(u, t))
+  const space = freeSpans(scene, wall, opening, opening.id)
+    .find((s) => s.from <= offset + width / 2 && s.to >= offset + width / 2)
+  const gaps = space ? [[space.from, offset], [offset + width, space.to]] as const : []
+  return [
+    { at: center, text: formatLength(width) },
+    ...gaps.filter(([a, b]) => b - a >= 1).map(([a, b]) => ({ at: at((a + b) / 2), text: formatLength(b - a) })),
+  ]
+}
+
+const openingCaption = (measures: readonly Measure[]) =>
+  `폭 ${measures[0]?.text ?? ''}${measures.length > 1 ? `, 옆 여유 ${measures.slice(1).map((m) => m.text).join(' / ')}` : ''}`
+
+function moveOpeningEdit(ctx: EditContext, id: string, from: Point, to: Point): Edit | null {
+  const { scene } = ctx
+  const opening = findEntity(scene, 'openings', id)
+  const wall = opening && findEntity(scene, 'walls', opening.position.wallId)
+  if (!wall) return null
+  const u = unit(wall.start, wall.end)
+  const before = openingSpan(wall, opening)
+  const wanted = slideOffset(ctx, wall, opening.width, before.offset + dot(minus(to, from), u), id)
+  const base = edit(`${openingCatalog[opening.kind].label} 옮기기`, [])
+  const offset = fitOpening(scene, wall, opening, wanted.offset + Math.ceil(opening.width / 2), id)
+  if (offset === null) return refuse(base, '벽에 들어갈 자리가 없습니다.')
+  // 눌렀다 놓기만 했는데 좌표가 중심선으로 옮겨지지 않게 한다.
+  const moved = dot(minus(to, from), u) !== 0 && Math.abs(offset - before.offset) >= 0.5
+  const position = moved ? openingPosition(wall, offset, opening.width) : opening.position
+  const measures = openingMeasures(scene, wall, { ...opening, position })
+  return attempt({
+    ...base, measures, caption: openingCaption(measures), focus: openingSpan(wall, { ...opening, position }).center,
+    guides: wanted.stops.filter((s) => s >= offset - 1 && s <= offset + opening.width + 1).map((s) => tick(wall, u, s)),
+  }, () => (moved ? updateEntity(scene, 'openings', id, { position }) : []))
+}
+
+function resizeOpeningEdit(ctx: EditContext, id: string, end: 'start' | 'end', from: Point, to: Point): Edit | null {
+  const { scene, snap, reach } = ctx
+  const opening = findEntity(scene, 'openings', id)
+  const wall = opening && findEntity(scene, 'walls', opening.position.wallId)
+  if (!wall) return null
+  const { edges, u } = wallStops(ctx, wall, id)
+  const before = openingSpan(wall, opening)
+  const current = end === 'start' ? before.offset : before.offset + before.width
+  let at = current + dot(minus(to, from), u)
+  const stop = snap.enabled && snap.endpoint ? snapValue(at, edges, reach) : null
+  at = stop ?? snapToGrid(at, snap, reach)
+  const base = edit(`${openingCatalog[opening.kind].label} 폭 바꾸기`, [])
+  const next = resizeOpening(scene, opening, end, at)
+  if (!next) return refuse(base, '문이나 창이 벽을 벗어나 있어 폭을 바꿀 수 없습니다.')
+  const position = openingPosition(wall, next.offset, next.width)
+  const span = openingSpan(wall, { position, width: next.width })
+  const measures = openingMeasures(scene, wall, { ...opening, position, width: next.width })
+  return attempt({
+    ...base, measures, caption: openingCaption(measures), focus: end === 'start' ? span.start : span.end,
+    guides: stop === null ? [] : [tick(wall, u, stop)],
+  }, () => (next.width === opening.width ? [] : updateEntity(scene, 'openings', id, { position, width: next.width })))
+}
+
+/** 이보다 좁은 자리에는 문·창을 새로 놓지 않는다. */
+const NARROWEST = 300
+
+export function placeOpeningEdit(ctx: EditContext, kind: OpeningKind, raw: Point, id: string): Edit {
+  const { scene, levelId, reach } = ctx
+  const { label, ...shape } = openingCatalog[kind]
+  const base = edit(`${label} 놓기`, [], { select: { kind: 'openings', id } })
+  const [near] = Object.values(scene.walls)
+    .filter((w) => w.levelId === levelId && distance(w.start, w.end) > 0)
+    .map((wall) => ({ wall, gap: Math.max(0, distanceToSegment(raw, wall) - wall.thickness / 2) }))
+    .sort((a, b) => a.gap - b.gap)
+  if (!near || near.gap > reach * 2) return refuse(base, `${withParticle(label, '은', '는')} 벽 위에 놓을 수 있습니다. 벽을 눌러 주세요.`)
+  const { wall } = near
+  const limit = wallHeight(scene, wall) ?? Infinity
+  const sillHeight = Math.min(shape.sillHeight, Math.max(0, limit - 100))
+  const height = Math.max(1, Math.min(shape.height, limit - sillHeight))
+  const widest = Math.max(0, ...freeSpans(scene, wall, { sillHeight, height }).map((s) => Math.floor(s.to - s.from)))
+  const width = Math.min(shape.width, widest)
+  if (width < NARROWEST) return refuse(base, '이 벽에는 남은 자리가 없습니다.')
+  const u = unit(wall.start, wall.end)
+  const offset = minus(raw, wall.start)
+  const wanted = slideOffset(ctx, wall, width, dot(offset, u) - width / 2)
+  const at = fitOpening(scene, wall, { width, height, sillHeight }, wanted.offset + Math.ceil(width / 2))
+  if (at === null) return refuse(base, '이 벽에는 남은 자리가 없습니다.')
+  const opening: Opening = {
+    id, kind, width, height, sillHeight, position: openingPosition(wall, at, width),
+    // 누른 쪽으로 열리게 놓는다.
+    ...(kind === 'door' && { swing: { hinge: 'start' as const, side: cross(u, offset) < 0 ? 'left' as const : 'right' as const } }),
+  }
+  const measures = openingMeasures(scene, wall, opening)
+  return attempt({
+    ...base, measures, caption: openingCaption(measures), focus: openingSpan(wall, opening).center,
+    guides: wanted.stops.filter((s) => s >= at - 1 && s <= at + width + 1).map((s) => tick(wall, u, s)),
+  }, () => addEntity(scene, 'openings', opening))
+}
+
+export function flipDoorEdit(scene: Scene, id: string, part: 'hinge' | 'side'): Edit | null {
+  const opening = findEntity(scene, 'openings', id)
+  if (opening?.kind !== 'door') return null
+  const swing = opening.swing ?? { hinge: 'start', side: 'left' }
+  const next = !opening.swing ? swing
+    : part === 'hinge' ? { ...swing, hinge: swing.hinge === 'start' ? 'end' as const : 'start' as const }
+    : { ...swing, side: swing.side === 'left' ? 'right' as const : 'left' as const }
+  const label = part === 'hinge' ? '경첩 위치 바꾸기' : '여는 방향 바꾸기'
+  return attempt(edit(label, []), () => updateEntity(scene, 'openings', id, { swing: next }))
+}
+
+// ── 고정 설비 ──
+
+const sizeText = ({ size }: Pick<Fixture, 'size'>) => `${formatLength(size.width)} × ${formatLength(size.depth)}`
+const bodyMeasure = (body: Pick<Fixture, 'size' | 'position'>): Measure[] => [{ at: body.position, text: sizeText(body) }]
+
+/** 놓을 자리를 벽면과 다른 물체에 맞추고, 맞지 않은 방향은 격자에 맞춘다. */
+function snapBody(ctx: EditContext, body: Pick<Fixture, 'position' | 'rotation' | 'size'>, ignore: string[], fixed: Point | null = null) {
+  const { scene, levelId, snap, reach } = ctx
+  if (!snap.enabled) return { position: roundPoint(body.position), guides: [] as SnapGuide[] }
+  const targets = sceneSnapLines(scene, levelId, ignore).filter((l) => (l.extend === 0 ? snap.line : snap.axis))
+  const { delta, guides, normals } = snapLines(bodySnapLines(body), targets, reach)
+  // fixed는 이미 벽면에 붙은 방향이다. 그 방향으로는 다시 움직이지 않는다.
+  const allowed = fixed ? minus(delta, times(fixed, dot(delta, fixed))) : delta
+  const p = plus(body.position, allowed)
+  const free = (axis: Point) => [...normals, ...(fixed ? [fixed] : [])].every((n) => Math.abs(dot(n, axis)) < 1e-6)
+  if (free({ x: 1, y: 0 })) p.x = snapToGrid(p.x, snap, reach)
+  if (free({ x: 0, y: 1 })) p.y = snapToGrid(p.y, snap, reach)
+  return { position: roundPoint(p), guides }
+}
+
+function moveFixtureEdit(ctx: EditContext, id: string, from: Point, to: Point): Edit | null {
+  const { scene } = ctx
+  const fixture = findEntity(scene, 'fixtures', id)
+  if (!fixture) return null
+  const wanted = plus(fixture.position, minus(to, from))
+  const { position, guides } = snapBody(ctx, { ...fixture, position: { ...fixture.position, ...wanted } }, [id])
+  const next = { ...fixture.position, ...position }
+  const moved = !same(from, to) && !same(next, fixture.position)
+  return attempt(edit(`${fixture.name || '설비'} 옮기기`, [], {
+    guides, focus: next, caption: `${formatLength(distance(next, fixture.position))} 이동`,
+  }), () => (moved ? updateEntity(scene, 'fixtures', id, { position: next }) : []))
+}
+
+const MIN_BODY = 10
+function resizeFixtureEdit(
+  ctx: EditContext, { id, side }: Extract<Target, { type: 'fixture-side' }>, from: Point, to: Point,
+): Edit | null {
+  const { scene, levelId, snap, reach } = ctx
+  const fixture = findEntity(scene, 'fixtures', id)
+  if (!fixture) return null
+  const field = side === 'left' || side === 'right' ? 'width' : 'depth'
+  const out = sideDirection(fixture.rotation, side)
+  const old = fixture.size[field]
+  let size = old + dot(minus(to, from), out)
+  const edge = plus(fixture.position, times(out, size - old / 2))
+  const along = times({ x: -out.y, y: out.x }, fixture.size[field === 'width' ? 'depth' : 'width'] / 2)
+  let guides: SnapGuide[] = []
+  if (snap.enabled) {
+    const targets = sceneSnapLines(scene, levelId, [id]).filter((l) => (l.extend === 0 ? snap.line : snap.axis))
+    const found = snapLines([{ start: minus(edge, along), end: plus(edge, along), role: 'edge', extend: 0 }], targets, reach)
+    guides = found.guides
+    size = found.normals.length > 0 ? size + dot(found.delta, out) : snapToGrid(size, snap, reach)
+  }
+  size = Math.max(MIN_BODY, Math.round(size))
+  // 반대쪽 면은 제자리에 둔다. 중심이 mm 정수라 0.5mm까지 어긋날 수 있다.
+  const position = { ...fixture.position, ...roundPoint(plus(fixture.position, times(out, (size - old) / 2))) }
+  const next = { ...fixture, position, size: { ...fixture.size, [field]: size } }
+  return attempt(edit(`${fixture.name || '설비'} 크기 바꾸기`, [], {
+    guides, measures: bodyMeasure(next), caption: sizeText(next), focus: plus(position, times(out, size / 2)),
+  }), () => (size === old ? [] : updateEntity(scene, 'fixtures', id, { position, size: next.size })))
+}
+
+/** 물체의 한쪽 면이 향하는 방향. 회전이 0이면 앞면은 +y다. */
+export function sideDirection(rotation: number, side: 'left' | 'right' | 'front' | 'back'): Point {
+  return unitVector(rotation + { right: 0, front: 90, left: 180, back: 270 }[side])
+}
+
+const ROTATION_STEP = 15
+const normalizeAngle = (degrees: number) => ((Math.round(degrees * 1000) / 1000) % 360 + 360) % 360
+
+function rotateFixtureEdit(ctx: EditContext, id: string, from: Point, to: Point): Edit | null {
+  const fixture = findEntity(ctx.scene, 'fixtures', id)
+  if (!fixture) return null
+  const angle = (p: Point) => (Math.atan2(p.y - fixture.position.y, p.x - fixture.position.x) * 180) / Math.PI
+  const step = ctx.snap.enabled ? ROTATION_STEP : 1
+  const turned = same(from, to) ? fixture.rotation
+    : normalizeAngle(Math.round((fixture.rotation + angle(to) - angle(from)) / step) * step)
+  return turnFixtureEdit(ctx.scene, id, turned)
+}
+
+export function turnFixtureEdit(scene: Scene, id: string, rotation: number): Edit | null {
+  const fixture = findEntity(scene, 'fixtures', id)
+  if (!fixture) return null
+  const next = normalizeAngle(rotation)
+  const text = `${next.toLocaleString('ko-KR')}°`
+  return attempt(edit(`${fixture.name || '설비'} 돌리기`, [], {
+    focus: fixture.position, caption: `회전 ${text}`, measures: [{ at: fixture.position, text }],
+  }), () => (next === fixture.rotation ? [] : updateEntity(scene, 'fixtures', id, { rotation: next })))
+}
+
+/** 거리와 관계없이 가장 가까운 벽면에 뒷면을 붙인다. */
+export function attachFixtureEdit(scene: Scene, id: string): Edit | null {
+  const fixture = findEntity(scene, 'fixtures', id)
+  if (!fixture) return null
+  const base = edit(`${fixture.name || '설비'} 벽에 붙이기`, [])
+  const placed = attachToWall(scene, fixture.levelId, fixture.position, fixture.size, Infinity)
+  if (!placed) return refuse(base, '붙일 벽이 없습니다.')
+  const position = { ...fixture.position, ...placed.position }
+  const rotation = normalizeAngle(placed.rotation)
+  return attempt(base, () => (same(position, fixture.position) && rotation === fixture.rotation
+    ? [] : updateEntity(scene, 'fixtures', id, { position, rotation })))
+}
+
+export function placeFixtureEdit(ctx: EditContext, kind: FixtureKind, raw: Point, id: string): Edit {
+  const { scene, levelId, snap, reach } = ctx
+  const { label, size } = fixtureCatalog[kind]
+  // 커서가 벽 가까이 있으면 뒷면을 벽에 붙이고, 아니면 커서를 중심으로 놓는다.
+  const wall = snap.enabled && snap.line ? attachToWall(scene, levelId, raw, size, reach * 2) : null
+  const rotation = wall ? normalizeAngle(wall.rotation) : 0
+  const start = { position: { ...(wall?.position ?? raw), elevation: 0 }, rotation, size }
+  const { position, guides } = snapBody(ctx, start, [], wall && sideDirection(rotation, 'back'))
+  const fixture = { id, levelId, kind, name: label, ...start, position: { ...position, elevation: 0 } }
+  return attempt(edit(`${label} 놓기`, [], {
+    guides, focus: position, measures: bodyMeasure(fixture), caption: sizeText(fixture), select: { kind: 'fixtures', id },
+  }), () => addEntity(scene, 'fixtures', fixture))
+}
+
+// ── 평면도 배경 ──
+
+function moveUnderlayEdit({ scene, levelId }: EditContext, from: Point, to: Point): Edit | null {
+  const underlay = findEntity(scene, 'levels', levelId)?.underlay
+  if (!underlay) return null
+  const position = roundPoint(plus(underlay.position, minus(to, from)))
+  return attempt(edit('배경 옮기기', [], { focus: to, caption: `${formatLength(distance(position, underlay.position))} 이동` }), () =>
+    same(position, underlay.position) ? [] : updateEntity(scene, 'levels', levelId, { underlay: { ...underlay, position } }))
+}
+
+/** first와 second는 배경 이미지의 픽셀 좌표다. */
+export function scaleEdit(scene: Scene, levelId: string, first: Point, second: Point, realDistance: number): Edit {
+  const base = edit('축척 맞추기', [])
+  const underlay = findEntity(scene, 'levels', levelId)?.underlay
+  if (!underlay) return refuse(base, '배경 이미지가 없습니다.')
+  return attempt(base, () => updateEntity(scene, 'levels', levelId, {
+    underlay: calibrateUnderlay(underlay, first, second, realDistance),
+  }))
+}
+
+/** 화면에서 누른 자리를 배경의 픽셀 좌표로 바꾼다. 이미지 밖이면 null. */
+export function underlayPixel(scene: Scene, levelId: string, p: Point): Point | null {
+  const underlay = findEntity(scene, 'levels', levelId)?.underlay
+  if (!underlay) return null
+  const pixel = planToUnderlay(underlay, p)
+  return pixel.x >= 0 && pixel.y >= 0 && pixel.x <= underlay.width && pixel.y <= underlay.height ? pixel : null
+}
+
+// ── 삭제 ──
+
+export const openingsOn = (scene: Scene, wallId: string) =>
+  Object.values(scene.openings).filter((o) => o.position.wallId === wallId).length
+
+/** 지운 뒤의 안내는 caption에 있다. 층은 지우지 않는다. */
+export function removeEdit(scene: Scene, { kind, id }: ElementRef, name: string): Edit | null {
+  const entity = findEntity(scene, kind, id)
+  if (!entity || kind === 'levels') return null
+  const count = kind === 'walls' ? openingsOn(scene, id) : 0
+  const notes = [count > 0
+    ? `${withParticle(name, '과', '와')} 딸린 문·창 ${count}개를 지웠습니다.` : `${withParticle(name, '을', '를')} 지웠습니다.`]
+  const base = edit(`${name} 삭제`, [])
+  const result = attempt(base, () => {
+    const changes = removeEntity(scene, kind, id)
+    return (kind === 'walls' || kind === 'dividers') && 'levelId' in entity
+      ? settleRooms(scene, entity.levelId, changes) : changes
+  })
+  if ((kind === 'walls' || kind === 'dividers') && 'levelId' in entity && !result.problem) {
+    const before = roomRegions(scene, entity.levelId).regions
+    const after = roomRegions(applyChanges(scene, result.changes), entity.levelId).regions
+    const opened = [...after].filter(([room, face]) => !face && before.get(room))
+    if (opened.length > 0) {
+      notes.push(`닫히지 않게 된 방: ${opened.map(([room]) => scene.rooms[room]!.name || '이름 없는 방').join(', ')}.`)
+    }
+    const shared = [...after].filter(([room, face]) => face && [...after].some(([other, f]) =>
+      other !== room && f === face && before.get(other) !== before.get(room)))
+    if (shared.length > 0) {
+      notes.push(`한 공간이 된 방: ${shared.map(([room]) => scene.rooms[room]!.name || '이름 없는 방').join(', ')}. 필요 없는 방은 지워 주세요.`)
+    }
+  }
+  return { ...result, caption: notes.join(' ') }
+}
+
+/** 요소를 from에서 to까지 끌었을 때의 변경. 대상이 없어졌으면 null. */
+export function dragEdit(ctx: EditContext, target: Target, from: Point, to: Point): Edit | null {
+  switch (target.type) {
+    case 'line': return moveLineEdit(ctx, target.kind, target.id, from, to)
+    case 'corner': return moveCornerEdit(ctx, target, from, to)
+    case 'opening': return moveOpeningEdit(ctx, target.id, from, to)
+    case 'opening-end': return resizeOpeningEdit(ctx, target.id, target.end, from, to)
+    case 'fixture': return moveFixtureEdit(ctx, target.id, from, to)
+    case 'fixture-side': return resizeFixtureEdit(ctx, target, from, to)
+    case 'fixture-rotate': return rotateFixtureEdit(ctx, target.id, from, to)
+    case 'underlay': return moveUnderlayEdit(ctx, from, to)
+  }
+}

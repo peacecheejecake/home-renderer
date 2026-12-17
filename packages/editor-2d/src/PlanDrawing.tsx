@@ -19,8 +19,8 @@ const line = (a: Point, b: Point) => `M${a.x} ${a.y}L${b.x} ${b.y}`
 const between = (a: Point, b: Point, t: number): Point => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
 
 /** 평면 좌표(mm)로 그린 그림을 화면에 옮긴다. */
-export const PlanSpace = ({ view, children }: { view: PlanViewport; children: ReactNode }) => (
-  <g transform={view.transform}>{children}</g>
+export const PlanSpace = ({ view, id, children }: { view: PlanViewport; id?: string; children: ReactNode }) => (
+  <g id={id} transform={view.transform}>{children}</g>
 )
 
 function Wall({ pieces, fill = INK }: { pieces: Point[][]; fill?: string }) {

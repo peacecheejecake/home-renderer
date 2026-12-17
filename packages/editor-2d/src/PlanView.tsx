@@ -1,5 +1,5 @@
 import { findEntity, type ElementRef, type Scene, type Selection } from '@home-renderer/scene-core'
-import { createContext, use, useMemo, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { createContext, use, useId, useMemo, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import type { PlanViewport } from './camera.ts'
 import { hitTest } from './hit.ts'
 import { labelSources, placeLabels } from './labels.ts'
@@ -54,10 +54,16 @@ export interface PlanViewProps {
   tool?: PlanTool | null | undefined
   /** 맨 위에 얹을 SVG. 화면 좌표(px)로 그리며 usePlanViewport와 PlanSpace를 쓸 수 있다. */
   children?: ReactNode
+  /** 키보드로 들어왔을 때 보여줄 사용법. 도구가 키를 다르게 쓰면 바꾼다. */
+  hint?: string | undefined
+  /** 화면 위쪽을 덮는 것이 있을 때, 전체 보기에서 비워 둘 높이(px) */
+  insetTop?: number | undefined
   ref?: Ref<ViewportHandle> | undefined
 }
 
 const ViewContext = createContext<PlanViewport | null>(null)
+/** 배경과 요소를 그린 그룹의 id. 돋보기가 같은 그림을 다시 쓴다. */
+export const DrawingIdContext = createContext('')
 
 /** PlanView의 children에서 현재 화면과 평면 사이의 변환을 읽는다. 확대하거나 옮기면 다시 그려진다. */
 export function usePlanViewport(): PlanViewport {
@@ -75,7 +81,8 @@ export const PlanSpace = ({ children }: { children: ReactNode }) => (
 const REACH = { mouse: 6, pen: 6, touch: 10, keyboard: 6 }
 
 export function PlanView({
-  scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref,
+  scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref, insetTop,
+  hint = '방향키 이동, +/- 확대·축소, 0 전체 보기, Enter 선택, Esc 선택 해제',
 }: PlanViewProps) {
   const plan = usePlan(scene, levelId)
   const sources = useMemo(() => labelSources(plan, { size: 13, area: true, bodies: true }), [plan])
@@ -109,21 +116,22 @@ export function PlanView({
     },
   }
   const name = selection && elementName(scene, selection)
+  const drawingId = useId()
 
   return (
     <Viewport ref={ref} label="평면도" resetKey={levelId} bounds={bounds} holdBounds handler={handler}
       status={name ? `선택: ${name}` : ''}
-      hint="방향키 이동, +/- 확대·축소, 0 전체 보기, Enter 선택, Esc 선택 해제">
+      hint={hint} {...(insetTop !== undefined && { insetTop })}>
       {(view) => (
         <>
-          <Space view={view}>
+          <Space view={view} id={drawingId}>
             {shown && <UnderlayLayer underlay={shown} url={url!} opacity={Math.min(1, underlayOpacity)} />}
             <PlanDrawing plan={plan} translucent={shown !== null} />
             <SelectionDrawing plan={plan} selection={selection} />
           </Space>
           <OpenRooms plan={plan} selection={selection} view={view} />
           <Labels labels={placeLabels(sources, view)} selection={selection} />
-          <ViewContext value={view}>{children}</ViewContext>
+          <ViewContext value={view}><DrawingIdContext value={drawingId}>{children}</DrawingIdContext></ViewContext>
         </>
       )}
     </Viewport>

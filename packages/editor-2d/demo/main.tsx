@@ -2,6 +2,7 @@ import { addEntity, applyChanges, type Point, type Selection, type Viewpoint } f
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Minimap, PlanSpace, PlanView, usePlanViewport, type PlanTool } from '../src/index.ts'
+import { EditorDemo } from './EditorDemo.tsx'
 import { scenes, underlayImage } from './scenes.ts'
 
 const query = new URLSearchParams(location.search)
@@ -121,4 +122,6 @@ function Demo() {
   )
 }
 
-createRoot(document.getElementById('root')!).render(<StrictMode><Demo /></StrictMode>)
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>{query.has('edit') ? <EditorDemo /> : <Demo />}</StrictMode>,
+)

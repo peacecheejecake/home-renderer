@@ -52,18 +52,19 @@ export function boundsOf(points: Iterable<Point>): Bounds | null {
   return bounds.minX <= bounds.maxX ? bounds : null
 }
 
-/** 내용 전체가 여백을 두고 들어가는 카메라. reserved는 아래쪽에서 버튼이 차지하는 높이(px)다. */
-export function fitCamera(bounds: Bounds | null, size: ScreenSize, reserved = 0): Camera {
+/** 내용 전체가 여백을 두고 들어가는 카메라. reserved와 insetTop은 아래쪽과 위쪽에서 버튼이 차지하는 높이(px)다. */
+export function fitCamera(bounds: Bounds | null, size: ScreenSize, reserved = 0, insetTop = 0): Camera {
   const { minX, minY, maxX, maxY } = bounds ?? DEFAULT_BOUNDS
   const padding = Math.min(40, Math.min(size.width, size.height) * 0.08)
   // 화면이 아주 낮으면 버튼 자리를 비우지 않는다.
   const bottom = size.height > 3 * reserved ? reserved : 0
+  const top = size.height > 3 * insetTop ? insetTop : 0
   const scale = Math.min(
     MAX_SCALE,
     (size.width - 2 * padding) / Math.max(maxX - minX, MIN_EXTENT),
-    (size.height - bottom - 2 * padding) / Math.max(maxY - minY, MIN_EXTENT),
+    (size.height - bottom - top - 2 * padding) / Math.max(maxY - minY, MIN_EXTENT),
   )
-  return { center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 + bottom / 2 / scale }, scale }
+  return { center: { x: (minX + maxX) / 2, y: (minY + maxY) / 2 + (bottom - top) / 2 / scale }, scale }
 }
 
 /** 화면의 from에 있던 평면의 점이 to에 오도록 옮기면서 factor배 확대한다. */

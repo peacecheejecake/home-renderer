@@ -173,9 +173,14 @@ function nearestOn(p: Point, host: Pick<Line, End>): Point {
   return roundPoint({ x: host.start.x + c * dx, y: host.start.y + c * dy })
 }
 
-/** 한 모서리를 옮긴다. 그 점에서 만나거나, 움직인 벽의 중간에 닿아 있던 벽도 따라온다. */
-export function moveCorner(scene: Scene, levelId: string, from: Point, to: Point): Change[] {
-  return moveNodes(scene, levelId, [{ from, to }])
+/**
+ * 한 모서리를 옮긴다. 그 점에서 만나거나, 움직인 벽의 중간에 닿아 있던 벽도 따라온다.
+ * only를 주면 그 종류의 선만 움직인다. 벽 모서리에 닿은 경계선의 끝을 벽은 두고 옮길 때 쓴다.
+ */
+export function moveCorner(
+  scene: Scene, levelId: string, from: Point, to: Point, only?: LineKind,
+): Change[] {
+  return moveNodes(scene, levelId, [{ from, to }], (line) => !only || line.kind === only)
 }
 
 /**
@@ -383,13 +388,139 @@ export function splitWall(scene: Scene, wallId: string, offset: number, newId = 
 /** 방이 지정되지 않은 닫힌 영역마다 방을 만든다. 기존 방은 건드리지 않는다. */
 export function detectRooms(scene: Scene, levelId: string): Change[] {
   getEntity(scene, 'levels', levelId)
+  return addRooms(scene, levelId, roomRegions(scene, levelId).unassigned)
+}
+
+function addRooms(scene: Scene, levelId: string, faces: readonly Face[]): Change[] {
   const names = new Set(Object.values(scene.rooms).map((r) => r.name))
   let number = 0
-  return roomRegions(scene, levelId).unassigned.flatMap((face) => {
+  return faces.flatMap((face) => {
     const anchor = interiorPoint(face)
     if (!anchor) return []
     do number += 1
     while (names.has(`방 ${number}`))
     return addEntity(scene, 'rooms', { levelId, name: `방 ${number}`, type: 'other', anchor })
   })
+}
+
+/**
+ * 선을 그리거나 옮기는 변경에, 그 결과로 달라지는 방을 이어 붙인 목록을 돌려준다.
+ * - 새로 닫힌 영역에는 방을 만든다. 전부터 방이 없던 영역은 사용자가 비워 둔 것이므로 그대로 둔다.
+ * - 방의 기준점 위로 선이 지나가면 어느 쪽 방인지 알 수 없으므로, 나뉜 영역 중 넓은 쪽으로 기준점을 옮긴다.
+ * 방을 합치거나 지우지는 않는다. 두 방이 한 영역이 되면 validateScene이 알려준다.
+ */
+export function settleRooms(scene: Scene, levelId: string, changes: readonly Change[]): Change[] {
+  if (changes.length === 0) return []
+  const before = roomRegions(scene, levelId)
+  const result = [...changes]
+  let after = applyChanges(scene, changes)
+  const lines = linesOf(after, levelId)
+  const { faces } = levelTopology(after, levelId)
+  const onLine = (p: Point) => lines.some((line) => distanceToSegment(p, line) <= TOLERANCE)
+  for (const room of Object.values(after.rooms)) {
+    const old = before.regions.get(room.id)
+    if (room.levelId !== levelId || !old || !onLine(room.anchor)) continue
+    const taken = Object.values(after.rooms).filter((r) => r.id !== room.id && r.levelId === levelId && !onLine(r.anchor))
+    const [best] = faces
+      .flatMap((face) => {
+        const anchor = interiorPoint(face)
+        return anchor && faceContains(old, anchor) && !taken.some((r) => faceContains(face, r.anchor))
+          ? [{ area: face.area, anchor }]
+          : []
+      })
+      .sort((a, b) => b.area - a.area)
+    if (!best) continue
+    const moved = patchFields(after, 'rooms', room.id, { anchor: best.anchor })
+    result.push(...moved)
+    after = applyChanges(after, moved)
+  }
+  // 벽을 멀리 옮기면 영역이 옛 자리를 벗어나므로, 안쪽 점이 어긋나도 같은 선으로 둘러싸였으면 같은 영역으로 본다.
+  const sameOutline = (a: Face, b: Face) =>
+    a.outlineIds.length === b.outlineIds.length && a.outlineIds.every((id) => b.outlineIds.includes(id))
+  const overlaps = (a: Face, b: Face) => {
+    const [p, q] = [interiorPoint(a), interiorPoint(b)]
+    return (p !== null && faceContains(b, p)) || (q !== null && faceContains(a, q))
+  }
+  const fresh = roomRegions(after, levelId).unassigned
+    .filter((face) => !before.unassigned.some((old) => sameOutline(old, face) || overlaps(old, face)))
+  return [...result, ...addRooms(after, levelId, fresh)]
+}
+
+type Span = Pick<Line, End>
+
+/** line에서 others와 같은 자리에 겹친 구간을 뺀 나머지. 겹친 곳의 경계에는 상대 선의 끝점을 그대로 쓴다. */
+function uncovered(line: Span, others: readonly Span[]): Span[] {
+  const length = distance(line.start, line.end)
+  const along = (p: Point) =>
+    ((p.x - line.start.x) * (line.end.x - line.start.x) + (p.y - line.start.y) * (line.end.y - line.start.y)) / length
+  const covers = others
+    .flatMap((other) => {
+      const [low, high] = [other.start, other.end].map((p) => ({ p, t: along(p), on: line }))
+        .sort((a, b) => a.t - b.t) as [Edge, Edge]
+      const from = low.t > 0 ? low : { p: line.start, t: 0, on: other }
+      const to = high.t < length ? high : { p: line.end, t: length, on: other }
+      // 작은 각도로 엇갈리는 선은 겹친 것이 아니므로, 나란한 구간의 양 끝이 모두 붙어 있을 때만 겹친 것으로 본다.
+      const together = [from, to].every(({ p, on }) => distanceToSegment(p, on) <= TOLERANCE)
+      return to.t - from.t > TOLERANCE && together ? [{ from, to }] : []
+    })
+    .sort((a, b) => a.from.t - b.from.t)
+  const rest: Span[] = []
+  let last = { p: line.start, t: 0 }
+  for (const { from, to } of covers) {
+    if (from.t > last.t) rest.push({ start: last.p, end: from.p })
+    if (to.t > last.t) last = to
+  }
+  if (last.t < length) rest.push({ start: last.p, end: line.end })
+  return rest.filter((s) => distance(s.start, s.end) > TOLERANCE)
+}
+interface Edge {
+  p: Point
+  t: number
+  on: Span
+}
+
+/**
+ * 벽이나 경계선을 그린다. 이미 선이 있는 자리에는 겹쳐 만들지 않고 나머지 구간에만 만든다.
+ * 전부 겹치면 빈 목록을 돌려준다. 경계선 위에 벽을 그리면 벽이 경계선을 대신한다.
+ * 만나는 벽을 나누지 않는다. 이어짐과 교차는 levelTopology가 좌표로 계산한다.
+ */
+export function drawLine<K extends LineKind>(scene: Scene, kind: K, line: NewEntity<K>): Change[] {
+  const checked = check(kind, { ...line, id: line.id ?? createId() })
+  if (distance(checked.start, checked.end) <= TOLERANCE) throw new SceneError('INVALID', `${kind}: 길이가 0입니다`)
+  const others = linesOf(scene, checked.levelId)
+  const blockers = others.filter((other) => kind === 'dividers' || other.kind === 'walls')
+  const pieces = uncovered(checked, blockers)
+  const changes = pieces.flatMap((piece, i) =>
+    addEntity(scene, kind, { ...checked, ...piece, id: i === 0 ? checked.id : createId() } as unknown as NewEntity<K>))
+  if (kind === 'walls') {
+    for (const divider of others) {
+      if (divider.kind !== 'dividers') continue
+      const rest = uncovered(divider, pieces)
+      if (rest.length === 1 && rest[0]!.start === divider.start && rest[0]!.end === divider.end) continue
+      changes.push(...removeEntity(scene, 'dividers', divider.id))
+      for (const span of rest) changes.push(...addEntity(scene, 'dividers', { levelId: checked.levelId, ...span }))
+    }
+  }
+  return changes
+}
+
+/**
+ * 선의 끝 p가 벽의 두께 안에 있으면 그 벽의 중심선으로 옮긴다. 눈에는 닿아 보이는데 이어지지 않는 일을 막는다.
+ * from(선의 반대쪽 끝)이 있으면 선의 방향을 지키며 중심선까지 늘이거나 줄인다. ignore의 벽은 보지 않는다.
+ */
+export function joinPoint(
+  scene: Scene, levelId: string, p: Point, from: Point | null = null, ignore: readonly string[] = [],
+): Point {
+  const walls = Object.values(scene.walls).filter((w) => w.levelId === levelId && !ignore.includes(w.id))
+  if (linesOf(scene, levelId).some((l) => !ignore.includes(l.id) && distanceToSegment(p, l) <= TOLERANCE)) return p
+  let best: Point | null = null
+  for (const wall of walls) {
+    if (distanceToSegment(p, wall) > wall.thickness / 2) continue
+    const straight = from && crossing({ start: from, end: p }, wall)
+    const usable = straight && distance(straight, p) <= wall.thickness && !near(straight, from)
+    const point = usable ? straight : nearestOn(p, wall)
+    if (from && near(point, from)) continue
+    if (!best || distance(point, p) < distance(best, p)) best = point
+  }
+  return best ?? p
 }
