@@ -1,0 +1,38 @@
+{
+  "name": "@home-renderer/app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:lan": "vite build && vite preview --host",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run --dir test",
+    "test:browser": "vite build && playwright test",
+    "typecheck": "tsc -p . && tsc -p tsconfig.node.json"
+  },
+  "dependencies": {
+    "@home-renderer/editor-2d": "workspace:*",
+    "@home-renderer/floorplan": "workspace:*",
+    "@home-renderer/platform": "workspace:*",
+    "@home-renderer/renderer-3d": "workspace:*",
+    "@home-renderer/scene-core": "workspace:*",
+    "@react-three/fiber": "9.8.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.0",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "0.187.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^7.0.2",
+    "vite": "8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

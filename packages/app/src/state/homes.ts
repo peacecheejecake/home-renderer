@@ -1,0 +1,92 @@
+import {
+  addEntity, applyChanges, createId, emptyScene, parseScene, type Scene,
+} from '@home-renderer/scene-core'
+import { PlatformError, type DocumentStore } from '@home-renderer/platform'
+import { UserError, isUnreadable } from './errors.ts'
+
+/** 저장소에 넣는 집 하나. 이름은 장면이 아니라 집의 것이라 장면 밖에 둔다. */
+export interface Home {
+  title: string
+  scene: Scene
+}
+
+export interface HomeSummary {
+  id: string
+  updatedAt: number
+  /** 내용을 읽을 수 없으면 null이다. 지울 수는 있어야 하므로 목록에는 남긴다. */
+  home: { title: string; rooms: number } | null
+}
+
+export const MAX_TITLE = 60
+const FORMAT = 1
+const PREFIX = 'home:'
+export const documentName = (id: string) => PREFIX + id
+
+export const cleanTitle = (title: string) => title.trim().slice(0, MAX_TITLE) || '이름 없는 집'
+
+const COPY = ' (사본)'
+/** 긴 이름도 사본인지 구분되게 앞부분을 줄인다. */
+export const copyTitle = (title: string) => title.slice(0, MAX_TITLE - COPY.length) + COPY
+
+export const toDocument = ({ title, scene }: Home) => ({ format: FORMAT, title, scene })
+
+/** 저장소나 파일에서 읽은 값을 검사한다. 편집 화면에는 층이 반드시 있어야 한다. */
+export function parseHome(data: unknown): Home {
+  const { format, title, scene } = (data ?? {}) as Record<string, unknown>
+  if (typeof format === 'number' && format > FORMAT) throw new UserError('더 새로운 버전의 앱에서 만든 집이라 열 수 없습니다.')
+  if (format !== FORMAT || typeof title !== 'string') throw new UserError('저장된 내용이 손상되어 열 수 없습니다.')
+  let parsed: Scene
+  try {
+    parsed = parseScene(scene)
+  } catch (cause) {
+    throw new UserError('저장된 내용이 손상되어 열 수 없습니다.', { cause })
+  }
+  if (Object.keys(parsed.levels).length === 0) throw new UserError('층이 없는 집이라 열 수 없습니다.')
+  return { title: cleanTitle(title), scene: parsed }
+}
+
+/** 국내 아파트에서 흔한 천장고 */
+const CEILING = 2300
+
+/** 층 하나만 있는 집 */
+export function blankScene(): Scene {
+  const scene = emptyScene()
+  return applyChanges(scene, addEntity(scene, 'levels', {
+    id: createId(), name: '1층', elevation: 0, ceilingHeight: CEILING,
+  }))
+}
+
+/** 이미 쓰는 이름이면 뒤에 번호를 붙인다. */
+export function uniqueTitle(wanted: string, used: readonly string[]): string {
+  const base = cleanTitle(wanted)
+  if (!used.includes(base)) return base
+  let number = 2
+  while (used.includes(`${base} ${number}`)) number += 1
+  return `${base} ${number}`
+}
+
+export async function listHomes(documents: DocumentStore): Promise<HomeSummary[]> {
+  const infos = (await documents.list()).filter(({ name }) => name.startsWith(PREFIX))
+  const homes = await Promise.all(infos.map(async ({ name, updatedAt }): Promise<HomeSummary | null> => {
+    const id = name.slice(PREFIX.length)
+    try {
+      const stored = await documents.load(name)
+      // 목록을 읽은 뒤에 다른 탭에서 지웠다.
+      if (!stored) return null
+      const { title, scene } = parseHome(stored.data)
+      return { id, updatedAt, home: { title, rooms: Object.keys(scene.rooms).length } }
+    } catch (error) {
+      // 저장소를 잠시 읽지 못한 것이면 멀쩡한 집을 손상된 것처럼 보여 지우게 만들 수 있다.
+      if (error instanceof PlatformError && !isUnreadable(error)) throw error
+      return { id, updatedAt, home: null }
+    }
+  }))
+  return homes.filter((home) => home !== null)
+}
+
+export async function renameHome(documents: DocumentStore, id: string, title: string): Promise<void> {
+  const stored = await documents.load(documentName(id))
+  if (!stored) throw new UserError('이미 지워진 집입니다.')
+  const home = parseHome(stored.data)
+  await documents.save(documentName(id), toDocument({ ...home, title: cleanTitle(title) }), stored.revision)
+}

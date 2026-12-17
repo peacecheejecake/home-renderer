@@ -35,6 +35,10 @@ export function validateScene(scene: Scene): Issue[] {
     }
   }
 
+  for (const photo of Object.values(scene.photos)) {
+    if (!findEntity(scene, 'rooms', photo.roomId)) report('MISSING_REFERENCE', 'error', ['photos', photo.id])
+  }
+
   const openings = Object.values(scene.openings)
   openings.forEach((opening, i) => {
     const { wallId } = opening.position

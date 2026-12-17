@@ -4,6 +4,9 @@
   "type": "module",
   "engines": { "node": ">=24" },
   "scripts": {
+    "dev": "pnpm --filter @home-renderer/app dev",
+    "dev:lan": "pnpm --filter @home-renderer/app dev:lan",
+    "build": "pnpm --filter @home-renderer/app build",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"
   }

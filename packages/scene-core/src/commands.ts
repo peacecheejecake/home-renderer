@@ -55,6 +55,7 @@ function check<K extends Kind>(kind: K, value: unknown): EntityOf<K> {
 function checkReferences(scene: Scene, entity: EntityOf<Kind>) {
   if ('levelId' in entity) getEntity(scene, 'levels', entity.levelId)
   if ('sillHeight' in entity) getEntity(scene, 'walls', entity.position.wallId)
+  if ('roomId' in entity) getEntity(scene, 'rooms', entity.roomId)
 }
 
 export function addEntity<K extends Kind>(scene: Scene, kind: K, input: NewEntity<K>): Change[] {
@@ -117,13 +118,18 @@ function patchFields(
   return [change]
 }
 
-/** 벽을 지우면 그 벽의 문·창도, 층을 지우면 그 층의 모든 요소도 함께 지운다. */
+/** 벽을 지우면 그 벽의 문·창도, 방을 지우면 그 방의 사진도, 층을 지우면 그 층의 모든 요소도 함께 지운다. */
 export function removeEntity(scene: Scene, kind: Kind, id: string): Change[] {
   getEntity(scene, kind, id)
   const changes: Change[] = []
   if (kind === 'walls') {
     for (const opening of Object.values(scene.openings)) {
       if (opening.position.wallId === id) changes.push({ type: 'remove', kind: 'openings', id: opening.id })
+    }
+  }
+  if (kind === 'rooms') {
+    for (const photo of Object.values(scene.photos)) {
+      if (photo.roomId === id) changes.push({ type: 'remove', kind: 'photos', id: photo.id })
     }
   }
   if (kind === 'levels') {

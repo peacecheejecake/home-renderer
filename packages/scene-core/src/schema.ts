@@ -150,6 +150,19 @@ export const placementSchema = z.strictObject({
   ]),
 })
 
+/**
+ * 방에 붙인 공간 사진. 여러 사람이 같은 방에 동시에 붙여도 서로 지우지 않도록 방의 필드가 아니라 요소로 둔다.
+ * 이미지 자체는 장면에 넣지 않고 id로 가리킨다.
+ */
+export const photoSchema = z.strictObject({
+  ...base,
+  roomId: id,
+  imageId: id,
+  /** 이미지의 픽셀 크기 */
+  width: z.int().positive(),
+  height: z.int().positive(),
+})
+
 export const entitySchemas = {
   levels: levelSchema,
   walls: wallSchema,
@@ -158,6 +171,7 @@ export const entitySchemas = {
   rooms: roomSchema,
   fixtures: fixtureSchema,
   placements: placementSchema,
+  photos: photoSchema,
 } as const
 
 export const sceneSchema = z.strictObject({
@@ -169,6 +183,8 @@ export const sceneSchema = z.strictObject({
   rooms: z.record(id, roomSchema),
   fixtures: z.record(id, fixtureSchema),
   placements: z.record(id, placementSchema),
+  /** 나중에 더한 자리다. 이 필드가 없는 이전 장면은 사진이 없는 것으로 읽는다. */
+  photos: z.record(id, photoSchema).default(() => ({})),
 })
 
 export type Point = z.infer<typeof pointSchema>
@@ -181,6 +197,7 @@ export type Divider = z.infer<typeof dividerSchema>
 export type Room = z.infer<typeof roomSchema>
 export type Fixture = z.infer<typeof fixtureSchema>
 export type Placement = z.infer<typeof placementSchema>
+export type Photo = z.infer<typeof photoSchema>
 export type Scene = z.infer<typeof sceneSchema>
 export type Provenance = z.infer<typeof provenance>
 
@@ -191,7 +208,7 @@ export const kinds = Object.keys(entitySchemas) as Kind[]
 export function emptyScene(): Scene {
   return {
     schemaVersion: SCHEMA_VERSION,
-    levels: {}, walls: {}, openings: {}, dividers: {}, rooms: {}, fixtures: {}, placements: {},
+    levels: {}, walls: {}, openings: {}, dividers: {}, rooms: {}, fixtures: {}, placements: {}, photos: {},
   }
 }
 
@@ -207,7 +224,8 @@ export function parseScene(input: unknown): Scene {
   const seen = new Set<string>()
   for (const kind of kinds) {
     // zod는 '__proto__' 키를 조용히 버린다.
-    if (Object.hasOwn((input as Scene)[kind], '__proto__')) throw new Error(`${kind}: 쓸 수 없는 id입니다`)
+    const table = (input as Partial<Scene>)[kind]
+    if (table && Object.hasOwn(table, '__proto__')) throw new Error(`${kind}: 쓸 수 없는 id입니다`)
     for (const [key, entity] of Object.entries(scene[kind])) {
       if (key !== entity.id) throw new Error(`${kind}.${key}: 키와 id(${entity.id})가 다릅니다`)
       if (seen.has(key)) throw new Error(`id ${key}가 여러 요소에 쓰였습니다`)

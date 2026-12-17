@@ -1,0 +1,425 @@
+import { PlanEditor, type EditorTool, type PlanEditorHandle } from '@home-renderer/editor-2d'
+import type { Platform } from '@home-renderer/platform'
+import { findEntity, updateEntity, validateScene, type Selection } from '@home-renderer/scene-core'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import type { OpenHome } from '../state/desk.ts'
+import { errorMessage } from '../state/errors.ts'
+import { guideSteps, placeUnderlay, type GuideStep } from '../state/guide.ts'
+import { MAX_TITLE } from '../state/homes.ts'
+import type { ImageUrls } from '../state/images.ts'
+import { elementName, issueText } from '../state/names.ts'
+import { addPhotos, photosOf, removeElement } from '../state/properties.ts'
+import type { HomeSession, SaveState } from '../state/session.ts'
+import { changeSettings, settings } from '../state/settings.ts'
+import { Store, useStore } from '../state/store.ts'
+import { walkStart } from '../state/walk.ts'
+import { surfaceName, type Surface } from './ColorSection.tsx'
+import { NumberField } from './fields.tsx'
+import { DialogGuard } from './DialogGuard.tsx'
+import { Guard } from './Guard.tsx'
+import { Guide, type GuideActions } from './Guide.tsx'
+import { Icon } from './icons.tsx'
+import { LazyPart, lazyPart } from './LazyPart.tsx'
+import { LicensesDialog } from './Licenses.tsx'
+import { Menu } from './Menu.tsx'
+import { PhotoColorPicker, PhotoViewer, pickPhotos, storePhotos, useImages } from './Photos.tsx'
+import { LevelFields, Properties, type Apply } from './Properties.tsx'
+import { SaveNotice } from './SaveNotice.tsx'
+import type { ThreeState } from './ThreePane.tsx'
+import { Toolbar } from './Toolbar.tsx'
+import type { PlanImage } from './Upload.tsx'
+import { UploadDialog, pickPlan } from './UploadDialog.tsx'
+import { notify, notifyError } from './toasts.tsx'
+
+const ThreePane = lazyPart(() => import('./ThreePane.tsx'))
+
+type View = 'plan' | '3d' | 'split'
+type Dialog =
+  | { type: 'upload'; file: File }
+  | { type: 'photo'; roomId: string; photoId: string }
+  | { type: 'color'; roomId: string; surface: Surface }
+  | { type: 'licenses' }
+  | null
+
+/** 나란히 보려면 두 화면이 모두 쓸 만한 폭이어야 한다. CSS의 경계와 같다. */
+const WIDE = '(min-width: 1100px)'
+const MAX_ISSUES = 100
+
+function useMatch(query: string) {
+  const list = useMemo(() => matchMedia(query), [query])
+  return useSyncExternalStore(
+    useCallback((notify) => {
+      list.addEventListener('change', notify)
+      return () => list.removeEventListener('change', notify)
+    }, [list]),
+    () => list.matches,
+  )
+}
+
+/** 글자를 고치는 곳에서는 실행 취소와 삭제 키가 글자에 먼저 쓰여야 한다. */
+const isTextInput = (target: EventTarget | null) =>
+  target instanceof HTMLTextAreaElement
+  || (target instanceof HTMLInputElement && !['checkbox', 'range', 'color', 'button'].includes(target.type))
+
+const saveText: Record<SaveState['type'], string> = { saved: '저장됨', saving: '저장 중', failed: '저장 안 됨', conflict: '저장 멈춤' }
+
+export function Editor({ home: { session, images, tool: firstTool }, platform, onExport, onReload, onLeave, onMoved }: {
+  home: OpenHome
+  platform: Platform
+  onExport(): Promise<void>
+  onReload(): Promise<void>
+  onLeave(): void
+  onMoved(id: string): void
+}) {
+  const { title, scene, selection, undo, redo, save } = useSyncExternalStore(session.subscribe, session.getSnapshot)
+  const { snap, underlayOpacity, guide, walked } = useStore(settings)
+  const getImage = useImages(images)
+  const wide = useMatch(WIDE)
+
+  const levels = Object.values(scene.levels)
+  const [chosenLevel, setChosenLevel] = useState(levels[0]!.id)
+  const levelId = findEntity(scene, 'levels', chosenLevel) ? chosenLevel : levels[0]!.id
+  const underlay = scene.levels[levelId]!.underlay
+
+  const [tool, setTool] = useState<EditorTool>({ type: firstTool })
+  const [thickness, setThickness] = useState(100)
+  const [chosenView, setView] = useState<View>('plan')
+  const view = chosenView === 'split' && !wide ? 'plan' : chosenView
+  const [three] = useState(() => new Store<ThreeState>({ mode: 'orbit', viewpoint: null }))
+  const [sheet, setSheet] = useState(false)
+  const [dialog, setDialog] = useState<Dialog>(null)
+  const [skipped, setSkipped] = useState<readonly GuideStep[]>([])
+  const [photoProgress, setPhotoProgress] = useState<string | null>(null)
+  const plan = useRef<PlanEditorHandle>(null)
+
+  useEffect(() => { document.title = `${title} - 우리 집 3D` }, [title])
+
+  // ── 편집 ──
+  const apply: Apply = (make, label) => {
+    const result = make(session.getSnapshot().scene)
+    if ('problem' in result) return result.problem
+    session.edit(result.changes, label)
+    return null
+  }
+  const select = (next: Selection) => {
+    session.select(next)
+    if (!next) setSheet(false)
+  }
+  const chooseTool = (next: EditorTool) => {
+    setTool(next)
+    setSheet(false)
+    if (view === '3d') setView('plan')
+  }
+  /** 알림의 실행 취소. 알림이 떠 있는 동안 다른 편집을 했으면 엉뚱한 것을 되돌리지 않는다. */
+  const undoAction = () => {
+    const after = session.getSnapshot().scene
+    return {
+      label: '실행 취소',
+      run: () => {
+        if (session.closed) notify('이미 나온 집이라 되돌리지 못했습니다.', { error: true })
+        else if (session.getSnapshot().scene === after) session.undo()
+        else notify('그 뒤에 다른 편집을 했습니다. 위쪽의 실행 취소 버튼으로 차례로 되돌려 주세요.')
+      },
+    }
+  }
+  const deleteSelection = () => {
+    if (!selection) return
+    const name = elementName(scene, selection)
+    const before = Object.keys(scene.openings).length
+    session.edit(removeElement(scene, selection), `${name} 삭제`)
+    const openings = before - Object.keys(session.getSnapshot().scene.openings).length - (selection.kind === 'openings' ? 1 : 0)
+    notify(openings > 0 ? `${name}과 딸린 문·창 ${openings}개를 지웠습니다.` : `${name}: 지웠습니다.`, { action: undoAction() })
+    setSheet(false)
+  }
+
+  // 배경을 깔거나 크기를 맞추면 그림의 크기가 크게 달라져 화면 밖으로 나갈 수 있다. 그때만 전체 보기로 맞춘다.
+  const fitKey = underlay && `${underlay.imageId}/${underlay.mmPerPixel}`
+  const fitted = useRef(fitKey)
+  useEffect(() => {
+    if (fitted.current === fitKey) return
+    fitted.current = fitKey
+    if (fitKey) plan.current?.fitAll()
+  }, [fitKey])
+
+  // 나란히 보면 평면도의 폭이 절반이 된다. 3D에 다녀온 것만으로는 확대해 둔 곳을 잃지 않는다.
+  const planView = useRef(view)
+  useEffect(() => {
+    if (view === '3d' || planView.current === view) return
+    planView.current = view
+    const frame = requestAnimationFrame(() => plan.current?.fitAll())
+    return () => cancelAnimationFrame(frame)
+  }, [view])
+
+  // ── 평면도 그림 ──
+  const choosePlan = async () => {
+    try {
+      const file = await pickPlan(platform.files)
+      if (file) setDialog({ type: 'upload', file })
+    } catch (error) {
+      notifyError(error)
+    }
+  }
+  const placePlan = async ({ blob, width, height }: PlanImage) => {
+    try {
+      const imageId = await session.hold(() => images.add(blob))
+      if (session.closed) return notify('집에서 나와 평면도를 올리지 못했습니다. 다시 올려 주세요.', { error: true })
+      session.edit(placeUnderlay(session.getSnapshot().scene, levelId, { imageId, width, height }), '평면도 올리기')
+      setDialog(null)
+      chooseTool({ type: 'scale' })
+    } catch (error) {
+      notifyError(error)
+    }
+  }
+
+  // ── 사진 ──
+  const choosePhotos = async (roomId: string) => {
+    let list: File[]
+    try {
+      list = await pickPhotos(platform.files)
+    } catch (error) {
+      return notifyError(error)
+    }
+    if (list.length === 0) return
+    const lost = () => notify('집에서 나와 사진을 붙이지 못했습니다. 집을 열고 다시 올려 주세요.', { error: true })
+    if (session.closed) return lost()
+    try {
+      const stored = await session.hold(() => storePhotos(list, images, {
+        stopped: () => session.closed,
+        progress: (done) => setPhotoProgress(`올리는 중 ${done + 1}/${list.length}`),
+        failed: (file, error) => notify(`${file.name}: ${errorMessage(error)}`, { error: true }),
+      }))
+      if (session.closed) return lost()
+      if (stored.length === 0) return
+      // 올리는 동안 다른 편집을 했을 수 있으므로 지금 장면에 붙인다.
+      const now = session.getSnapshot().scene
+      if (!findEntity(now, 'rooms', roomId)) return notify('사진을 올리는 동안 방이 지워져 붙이지 못했습니다.', { error: true })
+      session.edit(addPhotos(now, roomId, stored), `사진 ${stored.length}장 올리기`)
+    } catch (error) {
+      notifyError(error)
+    } finally {
+      setPhotoProgress(null)
+    }
+  }
+
+  // ── 3D ──
+  const entered = useRef(false)
+  const setMode = (mode: ThreeState['mode']) => {
+    if (three.get().mode !== mode) {
+      const start = mode === 'first-person' && !entered.current ? walkStart(scene, levelId, selection) : null
+      three.set({ viewpoint: start ?? three.get().viewpoint, mode })
+    }
+    if (mode === 'first-person') entered.current = true
+    if (mode === 'first-person' && !settings.get().walked) changeSettings({ walked: true })
+  }
+  const showThree = () => {
+    setSheet(false)
+    setView(wide ? 'split' : '3d')
+  }
+
+  // ── 단축키 ──
+  const onKey = useEffectEvent((event: KeyboardEvent) => {
+    if (event.defaultPrevented || isTextInput(event.target) || document.querySelector('dialog[open]')) return
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      // 한글 입력 상태에서도 통하도록 글자가 아니라 키의 위치를 본다.
+      if (event.code === 'KeyZ') (event.shiftKey ? session.redo : session.undo)()
+      else if (event.code === 'KeyY' && !event.shiftKey) session.redo()
+      else return
+      event.preventDefault()
+    } else if ((event.key === 'Delete' || event.key === 'Backspace') && selection
+      && event.target instanceof Element && (event.target === document.body || event.target.closest('.three'))) {
+      event.preventDefault()
+      deleteSelection()
+    }
+  })
+  useEffect(() => {
+    const listen = (event: KeyboardEvent) => onKey(event)
+    window.addEventListener('keydown', listen)
+    return () => window.removeEventListener('keydown', listen)
+  }, [])
+
+  // ── 안내와 문제 ──
+  const issues = useMemo(() => validateScene(scene).map((issue) => issueText(scene, issue))
+    .sort((a, b) => Number(b.severity === 'error') - Number(a.severity === 'error')), [scene])
+  const steps = guideSteps(scene, levelId, walked)
+  const current = steps.find(({ step, done }) => !done && !skipped.includes(step))?.step
+  const guideActions: GuideActions = {
+    upload: () => void choosePlan(),
+    tool: chooseTool,
+    pickRoom: () => {
+      const room = Object.values(scene.rooms).find((r) => r.levelId === levelId)
+      chooseTool({ type: 'select' })
+      if (room) select({ kind: 'rooms', id: room.id })
+      setSheet(true)
+    },
+    walk: () => {
+      setMode('first-person')
+      showThree()
+    },
+    skip: (step) => setSkipped([...skipped, step]),
+    hide: () => changeSettings({ guide: false }),
+  }
+  const guideCard = guide && current && <Guide list={steps} current={current} actions={guideActions} />
+
+  const underlayUrl = underlay ? getImage(underlay.imageId) : null
+  const name = selection && elementName(scene, selection)
+  const wallOptions = tool.type === 'wall' && view !== '3d' && (
+    <NumberField label="새 벽 두께" value={thickness} min={10} max={2000} commit={(value) => { setThickness(value); return null }} />
+  )
+
+  return (
+    <div className="editor" data-view={view} data-sheet={sheet || undefined} data-drawing={(tool.type !== 'select' && view !== '3d') || undefined}
+      // 손가락으로 다른 곳을 누르면 선택이 바뀐 뒤에야 포커스가 옮겨져, 적던 값이 확정되지 않고 사라진다.
+      onPointerDownCapture={(event) => {
+        const active = document.activeElement
+        if (active instanceof HTMLInputElement && isTextInput(active) && active !== event.target) active.blur()
+      }}>
+      <header className="top">
+        <button type="button" className="icon" aria-label="내 집 목록으로" title="내 집 목록으로" onClick={onLeave}><Icon name="back" /></button>
+        <TitleInput key={title} title={title} onRename={session.rename} />
+        <div className="segments views" role="group" aria-label="보기">
+          <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>평면도</button>
+          {wide && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
+          <button type="button" aria-pressed={view === '3d'} onClick={() => { setSheet(false); setView('3d') }}>3D</button>
+        </div>
+        <p className="save" role="status" data-state={save.type}>{saveText[save.type]}</p>
+        {issues.length > 0 && (
+          <Menu label={`확인할 곳 ${issues.length}개`} className="issues" button={<><Icon name="warning" size={18} />{issues.length}</>}>
+            {(close) => (
+              <>
+                <p className="menu-title">확인할 곳</p>
+                {issues.slice(0, MAX_ISSUES).map(({ title, detail, severity, target }, i) => (
+                    <button key={i} type="button" data-severity={severity} disabled={!target} onClick={() => {
+                      const level = target && findEntity(scene, target.kind, target.id)
+                      if (level && 'levelId' in level) setChosenLevel(level.levelId)
+                      setTool({ type: 'select' })
+                      select(target)
+                      close()
+                      // 확대해 둔 화면 밖에 있으면 선택해도 보이지 않는다.
+                      plan.current?.fitAll()
+                    }}><b>{title}</b><span>{detail}</span></button>
+                ))}
+                {issues.length > MAX_ISSUES && <p className="hint">이 밖에 {issues.length - MAX_ISSUES}개가 더 있습니다.</p>}
+              </>
+            )}
+          </Menu>
+        )}
+        <button type="button" className="icon undo" aria-label="실행 취소" title={undo ? `실행 취소: ${undo}` : '실행 취소'} disabled={!undo} onClick={session.undo}><Icon name="undo" /></button>
+        <button type="button" className="icon" aria-label="다시 실행" title={redo ? `다시 실행: ${redo}` : '다시 실행'} disabled={!redo} onClick={session.redo}><Icon name="redo" /></button>
+        <Menu label="메뉴" className="end" button={<Icon name="menu" />}>
+          {(close) => (
+            <>
+              <button type="button" onClick={() => { close(); void onExport() }}>백업 파일로 내보내기</button>
+              <button type="button" onClick={() => { close(); changeSettings({ guide: !guide }); setSkipped([]) }}>{guide ? '다음 할 일 안내 끄기' : '다음 할 일 안내 켜기'}</button>
+              <button type="button" onClick={() => { close(); setDialog({ type: 'licenses' }) }}>오픈소스 라이선스</button>
+            </>
+          )}
+        </Menu>
+      </header>
+
+      <SaveNotice session={session} save={save} onExport={onExport} onReload={onReload} onMoved={onMoved} onLeave={onLeave} />
+
+      <div className="stage">
+        <div className="pane plan" hidden={view === '3d'}>
+          <Guard what="평면도">
+          {underlay && underlayUrl === undefined ? <p className="part-message" role="status">평면도를 불러오는 중입니다…</p> : (
+            <PlanEditor ref={plan} scene={scene} levelId={levelId} selection={selection} onSelect={select}
+              tool={tool.type === 'wall' ? { type: 'wall', thickness } : tool} onExitTool={() => setTool({ type: 'select' })}
+              onChange={(changes, { label }) => session.edit(changes, label)}
+              snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity} />
+          )}
+          {underlay && underlayUrl === null && <p className="missing" role="alert">평면도 그림을 찾을 수 없습니다. ‘평면도’ 메뉴에서 다시 올려 주세요.</p>}
+          </Guard>
+        </div>
+        {view !== 'plan' && (
+          <div className="pane">
+            <LazyPart what="3D 화면" waiting="3D 화면을 준비하는 중입니다…">
+              <ThreePane scene={scene} levelId={levelId} selection={selection} onSelect={select} view={three} onMode={setMode}
+                onEmpty={() => chooseTool({ type: 'wall' })} />
+            </LazyPart>
+          </div>
+        )}
+      </div>
+
+      {view !== '3d' && (
+        <Toolbar tool={tool} onTool={chooseTool} hasUnderlay={underlay !== undefined} onUpload={() => void choosePlan()}
+          onRemoveUnderlay={() => {
+            apply((s) => ({ changes: updateEntity(s, 'levels', levelId, { underlay: undefined }) }), '평면도 그림 빼기')
+            if (tool.type === 'scale' || tool.type === 'underlay') setTool({ type: 'select' })
+          }} />
+      )}
+
+      <aside className="side" aria-label="속성과 안내">
+        {/* 좁은 화면에서는 이 줄만 보이고, 누르면 아래에서 펼쳐진다. */}
+        <button type="button" className="sheet-toggle" aria-expanded={sheet} onClick={() => setSheet(!sheet)}>
+          <b>{name ?? '층 설정'}</b><span>{sheet ? '닫기' : name ? '이름·크기·색 고치기' : '천장 높이'}</span>
+        </button>
+        {guideCard}
+        {wallOptions && <div className="wall-options">{wallOptions}</div>}
+        <div className="side-body">
+          {/* 다른 것을 고르면 새로 그린다. */}
+          <Guard key={selection ? `${selection.kind}:${selection.id}` : levelId} what="속성">
+          {selection ? (
+            <>
+              <h2>{name}</h2>
+              <Properties scene={scene} levelId={levelId} selection={selection} apply={apply} images={images} photoProgress={photoProgress}
+                onAddPhotos={(roomId) => void choosePhotos(roomId)} onDelete={deleteSelection}
+                onOpenPhoto={(roomId, photoId) => setDialog({ type: 'photo', roomId, photoId })}
+                onColorFromPhoto={(roomId, surface) => setDialog({ type: 'color', roomId, surface })} />
+            </>
+          ) : (
+            <>
+              <h2>층 설정</h2>
+              {levels.length > 1 && (
+                <div className="field">
+                  <label htmlFor="level">층</label>
+                  <select id="level" value={levelId} onChange={(e) => { select(null); setChosenLevel(e.target.value) }}>
+                    {levels.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+                  </select>
+                </div>
+              )}
+              <LevelFields key={levelId} scene={scene} levelId={levelId} apply={apply} />
+              <p className="hint">벽, 문, 방, 설비를 누르면 여기에서 크기와 이름을 고칠 수 있습니다.</p>
+            </>
+          )}
+          </Guard>
+        </div>
+      </aside>
+
+      <DialogGuard current={dialog} onClose={() => setDialog(null)}>
+        {dialog?.type === 'upload' && <UploadDialog file={dialog.file} onDone={placePlan} onCancel={() => setDialog(null)} />}
+        {dialog?.type === 'licenses' && <LicensesDialog onClose={() => setDialog(null)} />}
+        {dialog?.type === 'photo' && findEntity(scene, 'rooms', dialog.roomId) && (
+          <PhotoViewer photos={photosOf(scene, dialog.roomId)} start={dialog.photoId} room={scene.rooms[dialog.roomId]!.name || '방'} images={images}
+            onClose={() => setDialog(null)} onDelete={(id) => {
+              session.edit([{ type: 'remove', kind: 'photos', id }], '사진 지우기')
+              notify('사진을 지웠습니다.', { action: undoAction() })
+              if (photosOf(session.getSnapshot().scene, dialog.roomId).length === 0) setDialog(null)
+            }} />
+        )}
+        {dialog?.type === 'color' && findEntity(scene, 'rooms', dialog.roomId) && (
+          <PhotoColorPicker scene={scene} roomId={dialog.roomId} surface={surfaceName(dialog.surface)} images={images}
+            onClose={() => setDialog(null)} onAdd={() => void choosePhotos(dialog.roomId)} onPick={(color) => {
+              apply((s) => ({ changes: updateEntity(s, 'rooms', dialog.roomId, { [dialog.surface]: color }) }), `${surfaceName(dialog.surface)} 색 바꾸기`)
+              setDialog(null)
+            }} />
+        )}
+      </DialogGuard>
+    </div>
+  )
+}
+
+function TitleInput({ title, onRename }: { title: string; onRename(title: string): void }) {
+  const [text, setText] = useState(title)
+  const commit = () => {
+    if (text.trim()) onRename(text)
+    else setText(title)
+  }
+  return (
+    <input className="title" aria-label="집 이름" value={text} maxLength={MAX_TITLE} onChange={(e) => setText(e.target.value)} onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return
+        if (e.key === 'Enter') e.currentTarget.blur()
+        else if (e.key === 'Escape') setText(title)
+      }} />
+  )
+}

@@ -7,7 +7,8 @@ import type { Kind, Point } from './schema.ts'
  */
 
 export interface ElementRef {
-  kind: Kind
+  /** 사진은 평면도와 3D에 그리지 않으므로 선택하지 않는다. */
+  kind: Exclude<Kind, 'photos'>
   id: string
 }
 

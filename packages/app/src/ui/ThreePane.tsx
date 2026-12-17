@@ -1,0 +1,66 @@
+import { Minimap } from '@home-renderer/editor-2d'
+import { DEFAULT_EYE_HEIGHT, SceneView, type SceneViewHandle, type ViewMode } from '@home-renderer/renderer-3d'
+import type { Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
+import { useRef, useState } from 'react'
+import { useStore, type Store } from '../state/store.ts'
+
+export interface ThreeState {
+  mode: ViewMode
+  viewpoint: Viewpoint | null
+}
+
+/**
+ * 3D 화면과 미니맵. 시점은 움직이는 동안 프레임마다 바뀌므로 이 컴포넌트만 다시 그리도록 store로 받는다.
+ * 화면을 닫았다 열어도 보던 곳에서 이어진다.
+ */
+export default function ThreePane({ scene, levelId, selection, onSelect, view, onMode, onEmpty }: {
+  scene: Scene
+  levelId: string
+  selection: Selection
+  onSelect(selection: Selection): void
+  view: Store<ThreeState>
+  onMode(mode: ViewMode): void
+  onEmpty(): void
+}) {
+  const { mode, viewpoint } = useStore(view)
+  const [fullscreen, setFullscreen] = useState(false)
+  const handle = useRef<SceneViewHandle>(null)
+  const empty = !Object.values(scene.walls).some((w) => w.levelId === levelId)
+  return (
+    <div className="three">
+      <SceneView ref={handle} scene={scene} levelId={levelId} mode={mode} viewpoint={viewpoint} selection={selection} onSelect={onSelect}
+        // 받은 값을 고치지 않고 돌려준다. 달라지면 새 시점으로 보고 다시 움직인다.
+        onViewpointChange={(next) => view.set({ ...view.get(), viewpoint: next })} />
+      <div className="three-bar" role="group" aria-label="3D 보기 방법">
+        <button type="button" aria-pressed={mode === 'orbit'} onClick={() => onMode('orbit')}>둘러보기</button>
+        <button type="button" aria-pressed={mode === 'first-person'} onClick={() => onMode('first-person')}>걷기</button>
+        <button type="button" onClick={() => handle.current?.resetView()}>처음 시점</button>
+      </div>
+      <p className="three-hint">
+        {mode === 'orbit'
+          ? <><span className="mouse">끌어서 돌리기, 휠로 확대, 오른쪽 버튼으로 이동</span><span className="touch">한 손가락으로 돌리기, 두 손가락으로 확대·이동</span></>
+          : <><span className="mouse">화살표나 WASD로 걷기, 끌어서 둘러보기. 벽은 지나갈 수 없습니다</span><span className="touch">왼쪽 아래 동그라미로 걷기, 화면을 끌어 둘러보기</span></>}
+      </p>
+      <div className="three-map">
+        <Minimap scene={scene} levelId={levelId} selection={selection} viewpoint={viewpoint} fullscreen={fullscreen} onFullscreenChange={setFullscreen}
+          onNavigate={({ levelId, position }) => {
+            const old = view.get()
+            // 위에서 보던 높이와 각도로는 방 안을 볼 수 없으므로 눈높이에서 앞을 보게 한다. 방향은 그대로 둔다.
+            const pitch = old.mode === 'first-person' ? old.viewpoint?.pitch ?? 0 : 0
+            view.set({
+              mode: 'first-person',
+              viewpoint: { levelId, position, eyeHeight: DEFAULT_EYE_HEIGHT, heading: old.viewpoint?.heading ?? 0, pitch },
+            })
+            onMode('first-person')
+            setFullscreen(false)
+          }} />
+      </div>
+      {empty && (
+        <div className="three-empty">
+          <p>아직 벽이 없습니다. 평면도에서 벽을 그리면 여기에 3D로 나타납니다.</p>
+          <button type="button" className="main" onClick={onEmpty}>벽 그리러 가기</button>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,196 @@
+import { fixtureCatalog, openingCatalog } from '@home-renderer/editor-2d'
+import {
+  distance, findEntity, openingSpan, roomRegions, type Fixture, type Opening, type Placement, type Scene, type Selection,
+} from '@home-renderer/scene-core'
+import { useMemo, type ReactNode } from 'react'
+import type { ImageUrls } from '../state/images.ts'
+import { roomTypeNames } from '../state/names.ts'
+import { editEntity, editOpening, photosOf, type OpeningShape, type Result } from '../state/properties.ts'
+import { ColorSection, surfaceName, type Surface } from './ColorSection.tsx'
+import { NumberField, SelectField, TextField } from './fields.tsx'
+import { PhotoGrid } from './Photos.tsx'
+
+/** 최신 장면에 적용한다. 적용하지 않았으면 이유를 돌려준다. */
+export type Apply = (make: (scene: Scene) => Result, label: string) => string | null
+
+const LENGTH = { min: 1, max: 100_000 }
+const entriesOf = <T extends string>(record: Record<T, string | { label: string }>) =>
+  (Object.entries(record) as [T, string | { label: string }][]).map(([key, v]) => [key, typeof v === 'string' ? v : v.label] as const)
+
+interface Props {
+  scene: Scene
+  levelId: string
+  selection: NonNullable<Selection>
+  apply: Apply
+  images: ImageUrls
+  photoProgress: string | null
+  onAddPhotos(roomId: string): void
+  onOpenPhoto(roomId: string, photoId: string): void
+  onColorFromPhoto(roomId: string, surface: Surface): void
+  onDelete(): void
+}
+
+const deletes: Partial<Record<string, string>> = {
+  walls: '벽 지우기', openings: '지우기', dividers: '경계선 지우기', rooms: '방 지우기', fixtures: '설비 지우기', placements: '지우기',
+}
+
+export function Properties(props: Props) {
+  const { scene, selection: { kind, id }, onDelete } = props
+  return (
+    // 다른 요소를 고르면 적던 값과 안내가 남지 않게 새로 만든다.
+    <div className="properties" key={`${kind}:${id}`}>
+      <Fields {...props} />
+      {kind !== 'levels' && <button type="button" className="danger delete" onClick={onDelete}>{deletes[kind]}</button>}
+      {kind === 'rooms' && photosOf(scene, id).length > 0 && <p className="hint">방을 지우면 붙인 사진도 함께 지워집니다.</p>}
+    </div>
+  )
+}
+
+function Fields({ scene, levelId, selection, apply, images, photoProgress, onAddPhotos, onOpenPhoto, onColorFromPhoto }: Props): ReactNode {
+  const { id } = selection
+  switch (selection.kind) {
+    case 'walls': {
+      const wall = findEntity(scene, 'walls', id)
+      if (!wall) return null
+      const ceiling = findEntity(scene, 'levels', wall.levelId)?.ceilingHeight
+      const set = (patch: { thickness?: number; height?: number | undefined }, label: string) => apply((s) => editEntity(s, 'walls', id, patch), label)
+      return (
+        <>
+          <Fact label="길이(벽 중심선)" value={`${Math.round(distance(wall.start, wall.end)).toLocaleString('ko-KR')}mm`} />
+          <NumberField label="두께" value={wall.thickness} min={10} max={2000} commit={(thickness) => set({ thickness }, '벽 두께 바꾸기')} />
+          <NumberField label="높이" value={wall.height} {...LENGTH} placeholder={ceiling ? `천장까지(${ceiling})` : undefined}
+            commit={(height) => set({ height }, '벽 높이 바꾸기')} onClear={() => set({ height: undefined }, '벽 높이 바꾸기')} />
+          <p className="hint">높이를 비우면 천장까지 올라갑니다. 길이와 위치는 평면도에서 벽 끝을 끌어 바꿉니다.</p>
+        </>
+      )
+    }
+    case 'openings': {
+      const opening = findEntity(scene, 'openings', id)
+      const wall = opening && findEntity(scene, 'walls', opening.position.wallId)
+      if (!opening) return null
+      const set = (shape: OpeningShape, label: string) => apply((s) => editOpening(s, id, shape), label)
+      return (
+        <>
+          <SelectField<Opening['kind']> label="종류" value={opening.kind} options={entriesOf(openingCatalog)} commit={(kind) => {
+            const { height, sillHeight } = openingCatalog[kind]
+            // 창과 문은 바닥에서의 높이가 달라 종류만 바꾸면 바닥에 붙은 창이 된다.
+            return set((kind === 'window') === (opening.kind === 'window') ? { kind } : { kind, height, sillHeight }, '종류 바꾸기')
+          }} />
+          <NumberField label="폭" value={opening.width} {...LENGTH} commit={(width) => set({ width }, '폭 바꾸기')} />
+          <NumberField label="높이" value={opening.height} {...LENGTH} commit={(height) => set({ height }, '높이 바꾸기')} />
+          <NumberField label="바닥에서의 높이" value={opening.sillHeight} min={0} max={LENGTH.max} commit={(sillHeight) => set({ sillHeight }, '바닥에서의 높이 바꾸기')} />
+          {wall && (
+            <NumberField label="벽의 시작점에서 거리" value={Math.round(openingSpan(wall, opening).offset)} min={0} max={LENGTH.max}
+              commit={(offset) => set({ offset }, '위치 바꾸기')} />
+          )}
+          {opening.kind === 'door' && opening.swing && (
+            <div className="row">
+              <button type="button" onClick={() => apply((s) => editEntity(s, 'openings', id, { swing: { ...opening.swing!, hinge: opening.swing!.hinge === 'start' ? 'end' : 'start' } }), '경첩 바꾸기')}>경첩 반대로</button>
+              <button type="button" onClick={() => apply((s) => editEntity(s, 'openings', id, { swing: { ...opening.swing!, side: opening.swing!.side === 'left' ? 'right' : 'left' } }), '여는 쪽 바꾸기')}>여는 쪽 반대로</button>
+            </div>
+          )}
+        </>
+      )
+    }
+    case 'rooms': {
+      const room = findEntity(scene, 'rooms', id)
+      if (!room) return null
+      const name = room.name || '방'
+      return (
+        <>
+          <RoomArea scene={scene} levelId={levelId} id={id} />
+          <TextField label="이름" value={room.name} commit={(text) => {
+            if (!text.trim()) return '이름을 적어 주세요.'
+            return apply((s) => editEntity(s, 'rooms', id, { name: text.trim() }), '방 이름 바꾸기')
+          }} />
+          <SelectField label="종류" value={room.type} options={entriesOf(roomTypeNames)} commit={(type) => apply((s) => {
+            // 자동으로 붙은 이름은 종류를 따라 바꾸고, 사용자가 지은 이름은 그대로 둔다.
+            const named = /^방 \d+$/.test(room.name) && type !== 'other'
+            return editEntity(s, 'rooms', id, { type, ...(named && { name: roomTypeNames[type] }) })
+          }, '방 종류 바꾸기')} />
+          <ColorSection room={room} onPhoto={(surface) => onColorFromPhoto(id, surface)}
+            onPick={(surface, color) => apply((s) => editEntity(s, 'rooms', id, { [surface]: color }), `${surfaceName(surface)} 색 바꾸기`)} />
+          <section aria-labelledby="photos">
+            <h3 id="photos">사진</h3>
+            <PhotoGrid photos={photosOf(scene, id)} room={name} images={images} progress={photoProgress}
+              onAdd={() => onAddPhotos(id)} onOpen={(photo) => onOpenPhoto(id, photo)} />
+          </section>
+        </>
+      )
+    }
+    case 'fixtures': {
+      const fixture = findEntity(scene, 'fixtures', id)
+      return fixture && (
+        <>
+          <BodyName entity={fixture} kind="fixtures" apply={apply} />
+          <SelectField<Fixture['kind']> label="종류" value={fixture.kind} options={entriesOf(fixtureCatalog)}
+            commit={(kind) => apply((s) => editEntity(s, 'fixtures', id, { kind }), '설비 종류 바꾸기')} />
+          <BodyFields entity={fixture} kind="fixtures" apply={apply} />
+        </>
+      )
+    }
+    case 'placements': {
+      const placement = findEntity(scene, 'placements', id)
+      return placement && (
+        <>
+          <BodyName entity={placement} kind="placements" apply={apply} />
+          <BodyFields entity={placement} kind="placements" apply={apply} />
+        </>
+      )
+    }
+    case 'dividers': {
+      const divider = findEntity(scene, 'dividers', id)
+      return divider && (
+        <>
+          <Fact label="길이" value={`${Math.round(distance(divider.start, divider.end)).toLocaleString('ko-KR')}mm`} />
+          <p className="hint">벽 없이 이어진 공간을 두 방으로 나누는 선입니다. 3D에는 보이지 않습니다.</p>
+        </>
+      )
+    }
+    case 'levels':
+      return <LevelFields scene={scene} levelId={id} apply={apply} />
+  }
+}
+
+const Fact = ({ label, value }: { label: string; value: string }) => <p className="fact"><span>{label}</span><b>{value}</b></p>
+
+function RoomArea({ scene, levelId, id }: { scene: Scene; levelId: string; id: string }) {
+  const face = useMemo(() => roomRegions(scene, levelId).regions.get(id), [scene, levelId, id])
+  // 1평은 400/121 m²다.
+  const meters = face ? face.area / 1e6 : 0
+  return <Fact label="바닥 면적" value={face ? `${meters.toFixed(1)}m² (${((meters * 121) / 400).toFixed(1)}평)` : '벽이 끊겨 계산할 수 없음'} />
+}
+
+type BodyProps = { apply: Apply } & ({ kind: 'fixtures'; entity: Fixture } | { kind: 'placements'; entity: Placement })
+
+const BodyName = ({ entity, kind, apply }: BodyProps) => (
+  <TextField label="이름" value={entity.name} commit={(name) => apply((s) => editEntity(s, kind, entity.id, { name: name.trim() }), '이름 바꾸기')} />
+)
+
+function BodyFields({ entity, kind, apply }: BodyProps) {
+  const { id, size, position, rotation } = entity
+  const set = (patch: object, label: string) => apply((s) => editEntity(s, kind, id, patch), label)
+  const resize = (field: keyof typeof size) => (value: number) => set({ size: { ...size, [field]: value } }, '크기 바꾸기')
+  const move = (field: keyof typeof position) => (value: number) => set({ position: { ...position, [field]: value } }, '위치 바꾸기')
+  return (
+    <>
+      <NumberField label="너비" value={size.width} {...LENGTH} commit={resize('width')} />
+      <NumberField label="깊이" value={size.depth} {...LENGTH} commit={resize('depth')} />
+      <NumberField label="높이" value={size.height} {...LENGTH} commit={resize('height')} />
+      <NumberField label="바닥에서의 높이" value={position.elevation} min={0} max={LENGTH.max} commit={move('elevation')} />
+      <NumberField label="돌린 각도" unit="도" value={rotation} min={0} max={359} commit={(value) => set({ rotation: value }, '돌리기')} />
+    </>
+  )
+}
+
+export function LevelFields({ scene, levelId, apply }: { scene: Scene; levelId: string; apply: Apply }) {
+  const level = findEntity(scene, 'levels', levelId)
+  if (!level) return null
+  const set = (patch: { name?: string; ceilingHeight?: number }, label: string) => apply((s) => editEntity(s, 'levels', levelId, patch), label)
+  return (
+    <>
+      <TextField label="층 이름" value={level.name} commit={(name) => (name.trim() ? set({ name: name.trim() }, '층 이름 바꾸기') : '이름을 적어 주세요.')} />
+      <NumberField label="천장 높이" value={level.ceilingHeight} min={500} max={20_000} commit={(ceilingHeight) => set({ ceilingHeight }, '천장 높이 바꾸기')} />
+    </>
+  )
+}
