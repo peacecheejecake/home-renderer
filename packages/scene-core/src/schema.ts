@@ -3,6 +3,13 @@ import { z } from 'zod'
 /**
  * 좌표계: 평면도 기준 x는 오른쪽, y는 아래쪽. 높이는 바닥에서 위로 잰다.
  * 길이는 mm 정수, 각도는 도(degree)이며 화면에서 시계 방향이 양수다.
+ *
+ * y가 위인 오른손 좌표계의 3D 공간(Three.js 등)으로는 다음과 같이 옮긴다. 1단위를 1m로 두는 것을 권한다.
+ *   X = x / 1000,  Y = (층의 elevation + 바닥에서의 높이) / 1000,  Z = y / 1000
+ * - 평면도의 위쪽이 -Z가 된다. 위에서 내려다본 모습이 평면도와 같고 좌우가 뒤집히지 않는다.
+ * - Y축의 양의 회전은 위에서 볼 때 반시계 방향이므로, 평면의 회전 r도는 rotation.y = -r * π / 180이다.
+ * - 평면에서 signedArea가 양수인 다각형은 위에서 볼 때 시계 방향이라, 그 순서 그대로 면을 만들면
+ *   아래를 본다. 위를 보는 면은 순서를 뒤집어 만든다.
  */
 export const SCHEMA_VERSION = 1
 
@@ -38,11 +45,29 @@ const provenance = z
 const base = { id, provenance: provenance.optional() }
 const onLevel = { ...base, levelId: id }
 
+/**
+ * 평면도 배경. 자르기·회전·원근 보정은 이미지에 이미 반영되어 있어 회전 값이 없다.
+ * 이미지, 위치, 축척은 함께 있어야 뜻이 있으므로 한 값으로 묶는다. 투명도는 사용자별 화면 설정이라 장면에 없다.
+ * 픽셀 좌표와는 underlayToPlan, planToUnderlay로 변환한다.
+ */
+export const underlaySchema = z.strictObject({
+  /** 보정이 끝난 이미지의 id. 이미지 자체는 장면에 넣지 않는다. */
+  imageId: id,
+  /** 이미지의 픽셀 크기 */
+  width: z.int().positive(),
+  height: z.int().positive(),
+  /** 이미지 왼쪽 위 모서리의 평면 좌표 */
+  position: pointSchema,
+  /** 픽셀 하나의 실제 길이. 비율이므로 정수가 아니다. */
+  mmPerPixel: z.number().min(0.001).max(10_000),
+})
+
 export const levelSchema = z.strictObject({
   ...base,
   name: z.string(),
   elevation: mm,
   ceilingHeight: length,
+  underlay: underlaySchema.optional(),
 })
 
 /** start와 end는 벽 중심선의 양 끝이다. height가 없으면 층의 천장고를 따른다. */
@@ -148,6 +173,7 @@ export const sceneSchema = z.strictObject({
 
 export type Point = z.infer<typeof pointSchema>
 export type Size = z.infer<typeof sizeSchema>
+export type Underlay = z.infer<typeof underlaySchema>
 export type Level = z.infer<typeof levelSchema>
 export type Wall = z.infer<typeof wallSchema>
 export type Opening = z.infer<typeof openingSchema>

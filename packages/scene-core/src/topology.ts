@@ -41,6 +41,17 @@ export interface Topology {
   openEnds: { id: string; point: Point }[]
   /** 서로 겹쳐 놓인 선의 id 쌍 */
   overlaps: [string, string][]
+  corners: WallCorner[]
+}
+
+/**
+ * 벽들이 꺾여 만나는 곳에서 벽의 사각형(wallOutline)만으로는 비는 조각.
+ * 벽을 그릴 때 wallId 벽의 일부로 함께 그려야 모서리가 파이지 않는다.
+ */
+export interface WallCorner {
+  wallId: string
+  /** signedArea가 양수인 다각형. 좌표는 정수가 아닐 수 있다. */
+  outline: Point[]
 }
 
 interface Edge {
@@ -163,7 +174,8 @@ export function computeTopology(input: readonly Segment[]): Topology {
     add(adjacent, edge.to, edge)
   }
   const ends = [...adjacent].filter(([, list]) => list.length === 1)
-  const bodies = wallBodies(nodes, adjacent)
+  const { strips, corners } = wallBodies(nodes, adjacent)
+  const bodies = [...strips, ...corners.map((c) => c.outline)]
   const openEnds = ends.map(([node, list]) => ({
     id: list[0]!.segment.id,
     point: nodes.get(node)!,
@@ -242,15 +254,16 @@ export function computeTopology(input: readonly Segment[]): Topology {
       area: inner.reduce((sum, piece) => sum + pieceArea(piece), 0),
     }
   })
-  return { faces, openEnds, overlaps: [...overlaps.values()] }
+  return { faces, openEnds, overlaps: [...overlaps.values()], corners }
 }
 
 /**
  * 벽이 차지하는 자리를 다각형들로 나타낸다. 벽마다 중심선을 두께만큼 넓힌 사각형이고,
  * 벽들이 꺾여 만나는 점에서 사각형 사이에 남는 빈틈은 두 벽의 면을 연장해 메운다.
  */
-function wallBodies(nodes: Map<string, Point>, adjacent: Map<string, Edge[]>): Point[][] {
-  const bodies: Point[][] = []
+function wallBodies(nodes: Map<string, Point>, adjacent: Map<string, Edge[]>) {
+  const strips: Point[][] = []
+  const corners: WallCorner[] = []
   for (const [node, edges] of adjacent) {
     const p = nodes.get(node)!
     const arms = edges
@@ -261,16 +274,22 @@ function wallBodies(nodes: Map<string, Point>, adjacent: Map<string, Edge[]>): P
         const d = e.segment.thickness / 2
         const x = (q.x - p.x) / length
         const y = (q.y - p.y) / length
-        return { q, x, y, d, length, first: e.from === node, angle: Math.atan2(y, x) }
+        return { wallId: e.segment.id, q, x, y, d, length, first: e.from === node, angle: Math.atan2(y, x) }
       })
       .sort((a, b) => a.angle - b.angle)
+    // 교점이 사각형의 모서리와 사실상 같으면 빈틈이 없으므로 넓이가 없는 조각은 버린다.
+    const addCorner = (wallId: string, outline: Point[]) => {
+      if (signedArea(outline) > 1e-6) corners.push({ wallId, outline })
+    }
     arms.forEach((a, i) => {
       const side = (c: Point, sign: number) => ({ x: c.x - sign * a.y * a.d, y: c.y + sign * a.x * a.d })
-      if (a.first) bodies.push([side(p, -1), side(a.q, -1), side(a.q, 1), side(p, 1)])
+      if (a.first) strips.push([side(p, -1), side(a.q, -1), side(a.q, 1), side(p, 1)])
 
       const b = arms[(i + 1) % arms.length]!
+      // 일직선인지는 정수 좌표로 정확하게 판정한다. 단위 벡터로 계산하면 오차 때문에 엉뚱한 교점이 나온다.
+      const straight = (a.q.x - p.x) * (b.q.y - p.y) === (a.q.y - p.y) * (b.q.x - p.x)
+      if (a === b || straight) return
       const cross = a.x * b.y - a.y * b.x
-      if (a === b || cross === 0) return
       const fromA = side(p, 1)
       const fromB = { x: p.x + b.y * b.d, y: p.y - b.x * b.d }
       const t = ((fromB.x - fromA.x) * b.y - (fromB.y - fromA.y) * b.x) / cross
@@ -281,12 +300,12 @@ function wallBodies(nodes: Map<string, Point>, adjacent: Map<string, Edge[]>): P
         distance(miter, p) <= 4 * Math.max(a.d, b.d) && along(a) <= a.length && along(b) <= b.length
       if (reaches) {
         // 교점이 벽이 뻗는 반대쪽에 있을 때만 그 벽의 사각형 끝과 교점 사이가 비어 있다.
-        if (along(a) < 0) bodies.push([p, fromA, miter])
-        if (along(b) < 0) bodies.push([p, miter, fromB])
-      } else if (cross < 0) bodies.push([p, fromA, fromB])
+        if (along(a) < 0) addCorner(a.wallId, [p, fromA, miter])
+        if (along(b) < 0) addCorner(b.wallId, [p, miter, fromB])
+      } else if (cross < 0) addCorner(a.wallId, [p, fromA, fromB])
     })
   }
-  return bodies
+  return { strips, corners }
 }
 
 /** 겹치는 다각형 계산의 좌표 정밀도. 소수점 아래 자릿수(mm) */

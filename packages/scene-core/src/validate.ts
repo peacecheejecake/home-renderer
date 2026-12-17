@@ -1,3 +1,4 @@
+import { wallHeight } from './geometry.ts'
 import { findEntity, type Kind, type Scene } from './schema.ts'
 import { TOLERANCE, distance, levelTopology, openingSpan, roomRegions } from './topology.ts'
 
@@ -41,8 +42,8 @@ export function validateScene(scene: Scene): Issue[] {
     if (offset < -TOLERANCE || offset + width > distance(wall.start, wall.end) + TOLERANCE) {
       report('OPENING_OUTSIDE_WALL', 'error', ['openings', opening.id])
     }
-    const wallHeight = wall.height ?? findEntity(scene, 'levels', wall.levelId)?.ceilingHeight ?? Infinity
-    if (opening.sillHeight + opening.height > wallHeight) {
+    const limit = wallHeight(scene, wall) ?? Infinity
+    if (opening.sillHeight + opening.height > limit) {
       report('OPENING_TOO_TALL', 'error', ['openings', opening.id])
     }
     for (const other of openings.slice(i + 1)) {
