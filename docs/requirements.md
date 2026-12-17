@@ -262,7 +262,7 @@ P0에서는 상자 모델에 세 방식의 치수 규칙만 적용하고, 생성
 ```ts
 interface Scene {
   schemaVersion: 1
-  levels: Record<Id, Level>          // 천장고. 첫 버전은 1개
+  levels: Record<Id, Level>          // 천장고, 평면도 배경(이미지 id, 위치, 축척). 첫 버전은 1개
   walls: Record<Id, Wall>            // 중심선의 시작·끝점, 두께, 높이(없으면 천장고)
   openings: Record<Id, Opening>      // 문·창. 벽 id와 중심의 평면 좌표(한 값)
   dividers: Record<Id, Divider>      // 벽 없이 방을 나누는 가상 경계선
@@ -275,6 +275,8 @@ interface Scene {
 // 'user'는 사용자가 일부러 비운 필드에만 남긴다.
 type Provenance = Record<FieldName, { source: 'user' | 'document' | 'ai'; confidence?: number }>
 ```
+
+선택, 시점, 스냅 켜기, 평면도 배경의 투명도는 사용자별 화면 상태이므로 장면에 저장하지 않는다.
 
 배열 대신 ID별로 저장해 동시 편집과 비교·병합이 순서에 영향받지 않게 한다.
 
