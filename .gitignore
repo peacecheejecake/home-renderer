@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+.DS_Store
+*.tsbuildinfo
+.env*
+
+# 개인 사진과 스크린샷
+/samples/
