@@ -203,6 +203,43 @@ T3의 확장 지점 위에 만든다. 도구는 장면을 직접 바꾸지 않�
 7. 잘못된 입력은 어디가 왜 잘못됐고 어떻게 고치는지 알려준다. 집에 적힌 글(이름 등)은 자료로 구분해 돌려주고 안내 문구와 섞지 않는다. 이미지와 사진은 있다는 사실만 알린다.
 8. 무작위 입력과 악의적인 입력(큰 수, 긴 글, 없는 id, `__proto__`)에도 예외로 죽거나 장면이 잘못되지 않는다.
 
+### A3와 A4 사이의 약속
+
+A3가 `@home-renderer/mcp/link`로 앱 쪽 연결을 제공하고 A4가 쓴다. 두 task를 동시에 진행하기 위해 모양을 먼저 정한다. 바꿔야 하면 main thread에 올린다.
+
+```ts
+export type LinkState =
+  | { type: 'connecting' }
+  /** 연결 프로그램(pnpm mcp)이 켜져 있지 않다. 켜지면 저절로 붙는다. */
+  | { type: 'unreachable' }
+  /** 짝짓기 코드가 필요하다. 코드는 연결 프로그램을 켠 터미널에 나온다. */
+  | { type: 'pairing'; problem: null | 'wrong-code' | 'too-many-tries' | 'revoked' }
+  | { type: 'connected'; agents: string[] }
+  /** 다른 탭이나 브라우저가 이어받았다. 저절로 다시 붙지 않는다. */
+  | { type: 'replaced' }
+
+export interface AgentLink {
+  pair(code: string): void
+  /** 끊고 다시 붙지 않는다. 진행 중인 요청의 답은 보내지 않는다. */
+  close(): void
+}
+
+export function openAgentLink(options: {
+  /** 기본값 ws://127.0.0.1:5310/app */
+  url?: string
+  /** 앞서 짝지은 자격. 없으면 null */
+  credential: string | null
+  /** 짝지었거나(문자열) 더는 쓸 수 없게 됐을 때(null) 부른다. 저장은 앱이 한다. */
+  onCredential(credential: string | null): void
+  onState(state: LinkState): void
+  /** 에이전트의 도구 호출. 앱은 runTool로 실행한다. */
+  handle(call: ToolCall): Promise<ToolReply>
+}): AgentLink
+```
+
+- 연결은 브라우저 전체에서 하나다. 어느 탭이 맡을지는 앱(A4)이 정하고, 연결 프로그램(A3)은 나중에 붙은 쪽만 남긴다.
+- 앱이 허용하는 주소는 `http://localhost:5304`와 `http://127.0.0.1:5304`다. 시험에서는 다른 포트를 줄 수 있다.
+
 ### A3 완료 기준 (이 컴퓨터의 MCP 서버)
 
 1. 명령 하나(`pnpm mcp`)로 띄운다. `http://127.0.0.1:5310/mcp`에서 MCP를 제공하고 앱은 WebSocket으로 붙는다. 다른 컴퓨터에서는 접속할 수 없다.
