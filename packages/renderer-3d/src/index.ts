@@ -1,0 +1,4 @@
+export { SceneView, type SceneViewHandle, type SceneViewProps } from './SceneView.tsx'
+export type { ViewMode } from './view-math.ts'
+export { DEFAULT_EYE_HEIGHT } from './controller.ts'
+export { DEFAULT_COLORS } from './colors.ts'

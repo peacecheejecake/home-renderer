@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <link rel="icon" href="data:," />
+    <title>renderer-3d 데모</title>
+    <style>
+      html, body, #root { height: 100%; margin: 0 }
+      body { font: 14px system-ui, sans-serif; color: #1e293b }
+      .page { display: flex; flex-direction: column; height: 100dvh }
+      .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 8px 12px; background: white }
+      .bar button, .bar select { min-height: 36px; padding: 0 12px; font: inherit }
+      .bar button[aria-pressed=true] { background: #1f6feb; color: white; border-color: #1f6feb }
+      .bar output { font-variant-numeric: tabular-nums; color: #475569 }
+      .stage { flex: 1; min-height: 0 }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>

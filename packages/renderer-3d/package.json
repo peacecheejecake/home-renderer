@@ -1,0 +1,39 @@
+{
+  "name": "@home-renderer/renderer-3d",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "test:browser": "playwright test",
+    "typecheck": "tsc -p .",
+    "demo": "vite demo --config vite.config.ts"
+  },
+  "dependencies": {
+    "@home-renderer/scene-core": "workspace:*"
+  },
+  "peerDependencies": {
+    "@react-three/fiber": "9.8.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.0",
+    "@react-three/fiber": "9.8.2",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@types/three": "0.187.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.187.0",
+    "typescript": "^7.0.2",
+    "vite": "8.4.4",
+    "vitest": "^5.1.2"
+  }
+}
