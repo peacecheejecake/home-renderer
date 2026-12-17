@@ -1,0 +1,96 @@
+/**
+ * 실행 환경(브라우저, 네이티브 앱의 웹뷰)에 따라 구현이 바뀌는 기능의 공통 인터페이스.
+ * 구현은 이 파일을 참조하고, 이 파일은 구현을 참조하지 않는다. 웹 구현은 `@home-renderer/platform/web`에 있다.
+ */
+
+export interface Platform {
+  readonly files: FilePicker
+  readonly assets: AssetStore
+  readonly documents: DocumentStore
+}
+
+export interface PickFilesOptions {
+  /** MIME 타입이나 확장자. 예: `image/*`, `.heic`. 비우면 모든 파일을 받는다. */
+  accept: readonly string[]
+  /** 기본값은 한 개만 선택이다. */
+  multiple?: boolean
+}
+
+export interface FilePicker {
+  /**
+   * 취소하면 빈 배열로 끝난다. 사용자의 누르기 동작 안에서 불러야 하며, 아니면 `PICKER_BLOCKED`로 실패한다.
+   * 이전 선택이 끝나지 않았는데 다시 부르면 이전 선택은 취소한 것으로 끝낸다.
+   * 취소를 알리지 않는 옛 브라우저(Safari 16.4 미만 등)에서는 취소한 선택이 이때 끝난다.
+   *
+   * accept는 선택 창에 주는 힌트라서 다른 종류의 파일이 올 수 있다. 종류를 모르는 파일은 `type`이 비어 있다(HEIC 등).
+   */
+  pick(options: PickFilesOptions): Promise<File[]>
+}
+
+export interface AssetStore {
+  /**
+   * 내용의 SHA-256에서 만든 id를 돌려준다. 같은 내용은 한 번만 저장한다.
+   * 바이트가 같아도 미디어 타입이 다르면 id가 다르다. id의 형식에 의존하지 않는다.
+   */
+  put(data: Blob): Promise<string>
+  /** 없으면 undefined. 미디어 타입은 Blob의 `type`에 있다. */
+  get(id: string): Promise<Blob | undefined>
+}
+
+export interface DocumentInfo {
+  name: string
+  /** 저장할 때마다 바뀌는 값. 같은지만 비교할 수 있다. */
+  revision: string
+  /** 마지막으로 저장한 시각(epoch ms) */
+  updatedAt: number
+}
+
+export interface StoredDocument extends DocumentInfo {
+  /** 저장한 JSON. 내용은 검사하지 않으므로 쓰는 쪽에서 확인한다. */
+  data: unknown
+}
+
+export interface DocumentStore {
+  /** 없으면 undefined. 먼저 시작한 저장이 있으면 끝난 뒤의 값을 읽는다. */
+  load(name: string): Promise<StoredDocument | undefined>
+  /**
+   * 부른 시점의 data를 저장한다. 실패하면 이전 내용이 그대로 남는다.
+   *
+   * base는 이 편집의 바탕이 된 revision이다. 새 문서는 null이다. 저장된 문서가 그 뒤에 바뀌었거나
+   * 지워졌으면(다른 탭에서 저장한 경우 등) `CONFLICT`로 실패한다.
+   *
+   * 앞선 저장이 끝나기 전에 같은 base로 다시 불러도 된다. 부른 순서대로 저장하므로 마지막에 부른 내용이 남는다.
+   */
+  save(name: string, data: unknown, base: string | null): Promise<DocumentInfo>
+  /** 최근에 저장한 순서. 내용은 읽지 않는다. */
+  list(): Promise<DocumentInfo[]>
+  /** 없는 문서를 지워도 성공한다. 다른 탭의 변경 여부는 확인하지 않는다. */
+  delete(name: string): Promise<void>
+}
+
+export type PlatformErrorCode =
+  /** 저장 공간이 부족하다. */
+  | 'STORAGE_FULL'
+  /** 저장소를 쓸 수 없다. 비공개 창이나 브라우저 설정으로 막힌 경우가 많다. */
+  | 'STORAGE_UNAVAILABLE'
+  /** 다른 탭이 더 새로운 버전의 앱으로 저장소를 바꿨다. 새로 고쳐야 한다. */
+  | 'STORAGE_OUTDATED'
+  /** 그 밖의 읽기·쓰기 실패. WebKit은 디스크가 가득 차도 원인을 알려주지 않아 여기에 공간 부족이 섞일 수 있다. */
+  | 'STORAGE_FAILED'
+  /** 바탕이 된 문서가 그사이 바뀌었거나 지워졌다. */
+  | 'CONFLICT'
+  /** JSON으로 나타낼 수 없는 값을 저장하려 했다. */
+  | 'INVALID_DOCUMENT'
+  /** 선택한 파일의 내용을 읽지 못했다. 선택한 뒤 지워졌거나 바뀐 경우 등 */
+  | 'FILE_UNREADABLE'
+  /** 사용자의 동작 없이 불러 파일 선택 창을 열 수 없다. */
+  | 'PICKER_BLOCKED'
+
+export class PlatformError extends Error {
+  readonly code: PlatformErrorCode
+  constructor(code: PlatformErrorCode, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'PlatformError'
+    this.code = code
+  }
+}
