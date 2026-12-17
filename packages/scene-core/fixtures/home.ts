@@ -1,5 +1,6 @@
 import {
-  addEntity, applyChanges, emptyScene, type Kind, type NewEntity, type Point, type Provenance,
+  addEntity, applyChanges, emptyScene, type Kind, type NewEntity, type Opening, type Point,
+  type Provenance,
 } from '../src/index.ts'
 
 /**
@@ -52,10 +53,21 @@ wall('wall-shaft-step', [4605, 5130], [4770, 5130], hidden)
 wall('wall-shaft-lower', [4605, 5130], [4605, 6300], hidden)
 wall('wall-bath-utility', [3400, 5130], [4605, 5130], hidden)
 
-const size = { ...estimated(0.5, 'offset', 'width'), ...estimated(0.3, 'height', 'sillHeight') }
+/** 벽의 start에서 offset만큼 떨어진 곳에서 시작하는 문·창의 위치 */
+const onWall = (wallId: string, offset: number, width: number): Opening['position'] => {
+  const { start, end } = scene.walls[wallId]!
+  const middle = offset + Math.ceil(width / 2)
+  return {
+    wallId,
+    x: start.x + Math.sign(end.x - start.x) * middle,
+    y: start.y + Math.sign(end.y - start.y) * middle,
+  }
+}
+
+const size = { ...estimated(0.5, 'position', 'width'), ...estimated(0.3, 'height', 'sillHeight') }
 const window = (id: string, wallId: string, offset: number, width: number) =>
   put('openings', {
-    id, wallId, kind: 'window', offset, width, height: 1200, sillHeight: 900, provenance: size,
+    id, position: onWall(wallId, offset, width), kind: 'window', width, height: 1200, sillHeight: 900, provenance: size,
   })
 window('window-living', 'wall-left', 590, 2000)
 window('window-bedroom', 'wall-bottom', 820, 2000)
@@ -67,7 +79,7 @@ const door = (
   hinge: 'start' | 'end', side: 'left' | 'right',
 ) =>
   put('openings', {
-    id, wallId, kind: 'door', offset, width, height: 2100, sillHeight: 0,
+    id, position: onWall(wallId, offset, width), kind: 'door', width, height: 2100, sillHeight: 0,
     swing: { hinge, side }, provenance: size,
   })
 door('door-entrance', 'wall-entrance-right', 1105, 680, 'end', 'left')
@@ -75,8 +87,8 @@ door('door-bedroom', 'wall-middle', 2705, 645, 'end', 'right')
 door('door-bath', 'wall-middle', 3560, 665, 'start', 'right')
 door('door-room3', 'wall-room3-left', 90, 660, 'start', 'left')
 put('openings', {
-  id: 'door-hall', wallId: 'wall-entrance-left', kind: 'sliding-door',
-  offset: 975, width: 970, height: 2100, sillHeight: 0, provenance: size,
+  id: 'door-hall', position: onWall('wall-entrance-left', 975, 970), kind: 'sliding-door',
+  width: 970, height: 2100, sillHeight: 0, provenance: size,
 })
 
 put('dividers', {

@@ -1,5 +1,5 @@
-import type { Kind, Scene } from './schema.ts'
-import { distance, levelTopology, roomRegions } from './topology.ts'
+import { findEntity, type Kind, type Scene } from './schema.ts'
+import { TOLERANCE, distance, levelTopology, openingSpan, roomRegions } from './topology.ts'
 
 export type IssueCode =
   | 'MISSING_REFERENCE' | 'ZERO_LENGTH' | 'OPEN_END' | 'OVERLAPPING_LINES'
@@ -24,7 +24,7 @@ export function validateScene(scene: Scene): Issue[] {
 
   for (const kind of ['walls', 'dividers', 'rooms', 'fixtures', 'placements'] as const) {
     for (const entity of Object.values(scene[kind])) {
-      if (!scene.levels[entity.levelId]) report('MISSING_REFERENCE', 'error', [kind, entity.id])
+      if (!findEntity(scene, 'levels', entity.levelId)) report('MISSING_REFERENCE', 'error', [kind, entity.id])
       if ('start' in entity && distance(entity.start, entity.end) === 0) {
         report('ZERO_LENGTH', 'error', [kind, entity.id])
       }
@@ -33,28 +33,31 @@ export function validateScene(scene: Scene): Issue[] {
 
   const openings = Object.values(scene.openings)
   openings.forEach((opening, i) => {
-    const wall = scene.walls[opening.wallId]
+    const { wallId } = opening.position
+    const wall = findEntity(scene, 'walls', wallId)
     if (!wall) return report('MISSING_REFERENCE', 'error', ['openings', opening.id])
     // 좌표 반올림 때문에 생기는 1mm 차이는 허용한다.
-    if (opening.offset + opening.width > distance(wall.start, wall.end) + 1) {
+    const { offset, width } = openingSpan(wall, opening)
+    if (offset < -TOLERANCE || offset + width > distance(wall.start, wall.end) + TOLERANCE) {
       report('OPENING_OUTSIDE_WALL', 'error', ['openings', opening.id])
     }
-    const wallHeight = wall.height ?? scene.levels[wall.levelId]?.ceilingHeight ?? Infinity
+    const wallHeight = wall.height ?? findEntity(scene, 'levels', wall.levelId)?.ceilingHeight ?? Infinity
     if (opening.sillHeight + opening.height > wallHeight) {
       report('OPENING_TOO_TALL', 'error', ['openings', opening.id])
     }
     for (const other of openings.slice(i + 1)) {
+      if (other.position.wallId !== wallId) continue
+      const next = openingSpan(wall, other)
       const apart =
-        other.wallId !== opening.wallId ||
-        other.offset >= opening.offset + opening.width ||
-        opening.offset >= other.offset + other.width ||
+        next.offset >= offset + width - TOLERANCE ||
+        offset >= next.offset + next.width - TOLERANCE ||
         other.sillHeight >= opening.sillHeight + opening.height ||
         opening.sillHeight >= other.sillHeight + other.height
       if (!apart) report('OPENINGS_OVERLAP', 'error', ['openings', opening.id], ['openings', other.id])
     }
   })
 
-  const lineKind = (id: string): Kind => (scene.walls[id] ? 'walls' : 'dividers')
+  const lineKind = (id: string): Kind => (findEntity(scene, 'walls', id) ? 'walls' : 'dividers')
   for (const levelId of Object.keys(scene.levels)) {
     const { openEnds, overlaps } = levelTopology(scene, levelId)
     for (const { id } of openEnds) report('OPEN_END', 'warning', [lineKind(id), id])

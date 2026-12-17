@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { homeScene } from '../fixtures/home.ts'
 import {
   addEntity, applyChanges, computeTopology, createId, detectRooms, emptyScene, faceContains,
-  interiorPoint, invertChanges, moveCorner, moveWall, parseScene, removeEntity, roomRegions,
-  splitWall, updateEntity, validateScene, type Change, type Scene,
+  interiorPoint, invertChanges, moveCorner, moveLine, openingSpan, parseScene, removeEntity,
+  roomRegions, splitWall, updateEntity, validateScene, type Change, type Scene,
 } from '../src/index.ts'
 
 const line = (id: string, x1: number, y1: number, x2: number, y2: number, thickness = 100) => ({
@@ -96,19 +96,21 @@ describe('편집 명령', () => {
     const withRoom = applyChanges(base, addEntity(base, 'rooms', {
       id: 'left', levelId: 'L', name: '왼쪽', type: 'bedroom', anchor: { x: 1800, y: 1500 },
     }))
-    const next = run(withRoom, moveWall(withRoom, 'm', { x: -1000, y: 0 }))
+    const next = run(withRoom, moveLine(withRoom, 'walls', 'm', { x: -1000, y: 0 }))
     const face = roomRegions(next, 'L').regions.get('left')!
     expect(face.boundaryIds).toContain('al')
     expect(face.area).toBeCloseTo(900 * 2900)
   })
 
   it('벽을 나누면 뒤쪽 창이 새 벽으로 옮겨진다', () => {
-    const opening = { wallId: 'ab', kind: 'window' as const, width: 500, height: 1000, sillHeight: 900 }
-    let s = applyChanges(base, addEntity(base, 'openings', { ...opening, id: 'w1', offset: 100 }))
-    s = applyChanges(s, addEntity(s, 'openings', { ...opening, id: 'w2', offset: 3000 }))
+    const opening = { kind: 'window' as const, width: 500, height: 1000, sillHeight: 900 }
+    let s = applyChanges(base, addEntity(base, 'openings', { ...opening, id: 'w1', position: { wallId: 'ab', x: 3650, y: 3000 } }))
+    s = applyChanges(s, addEntity(s, 'openings', { ...opening, id: 'w2', position: { wallId: 'ab', x: 750, y: 3000 } }))
     const next = run(s, splitWall(s, 'ab', 2000, 'new'))
-    expect(next.openings.w1).toMatchObject({ wallId: 'ab', offset: 100 })
-    expect(next.openings.w2).toMatchObject({ wallId: 'new', offset: 1000 })
+    expect(next.openings.w1!.position).toEqual({ wallId: 'ab', x: 3650, y: 3000 })
+    expect(next.openings.w2!.position).toEqual({ wallId: 'new', x: 750, y: 3000 })
+    expect(openingSpan(next.walls.ab!, next.openings.w1!).offset).toBe(100)
+    expect(openingSpan(next.walls.new!, next.openings.w2!).offset).toBe(1000)
     expect(codes(next)).toEqual([])
     expect(() => splitWall(s, 'ab', 3200)).toThrow('나눌 수 없습니다')
   })
@@ -131,7 +133,7 @@ describe('편집 명령', () => {
 
   it('잘못된 입력을 거부한다', () => {
     expect(() => updateEntity(base, 'walls', 'at', { thickness: 0 })).toThrow()
-    expect(() => updateEntity(base, 'walls', 'at', { end: { x: 0, y: 0 } })).toThrow('길이가 0')
+    expect(() => moveCorner(base, 'L', { x: 4000, y: 0 }, { x: 0, y: 0 })).toThrow('길이가 0')
     expect(() => updateEntity(base, 'walls', 'nope', { thickness: 1 })).toThrow('없습니다')
     expect(() => addEntity(base, 'walls', { ...line('at', 0, 0, 1, 1), levelId: 'L' })).toThrow('이미')
     expect(() => addEntity(base, 'walls', { ...line('z', 0, 0, 1, 1), levelId: 'X' })).toThrow('없습니다')

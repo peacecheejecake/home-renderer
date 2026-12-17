@@ -1,7 +1,8 @@
-import type { Point, Scene } from './schema.ts'
+import { ClipType, FillRule, PolyTreeD, booleanOpDWithPolyTree, type PolyPathD } from 'clipper2-ts'
+import type { Opening, Point, Scene, Wall } from './schema.ts'
 
 /** 이 거리(mm) 안에 있으면 벽 끝이 다른 벽에 닿은 것으로 본다. */
-const TOLERANCE = 1
+export const TOLERANCE = 1
 
 export interface Segment {
   id: string
@@ -13,14 +14,25 @@ export interface Segment {
 export interface Face {
   /** 영역을 둘러싼 벽과 가상 경계선의 id */
   boundaryIds: string[]
+  /** 그중 바깥 테두리를 이루는 것 */
+  outlineIds: string[]
   /** 벽 중심선 기준 외곽 */
   outline: Point[]
   holes: Point[][]
-  /** 벽 안쪽 면 기준 외곽. 바닥을 그리거나 실면적을 잴 때 쓴다. */
-  innerOutline: Point[]
-  innerHoles: Point[][]
-  /** 벽 안쪽 면 기준 면적(mm²) */
+  /**
+   * 영역에서 벽이 차지하는 자리를 뺀 나머지. 바닥을 그리거나 실면적을 잴 때 쓴다.
+   * 벽 두께보다 좁은 곳이 있으면 여러 조각으로 나뉘거나 하나도 없을 수 있다.
+   * 영역을 닫지 않는 벽(가벽, 독립 벽)의 자리도 뺀다. 좌표는 정수가 아닐 수 있다.
+   */
+  inner: Piece[]
+  /** inner의 넓이(mm²) */
   area: number
+}
+
+/** 구멍이 있을 수 있는 다각형. outline은 signedArea가 양수, holes는 음수인 방향으로 돈다. */
+export interface Piece {
+  outline: Point[]
+  holes: Point[][]
 }
 
 export interface Topology {
@@ -39,6 +51,8 @@ interface Edge {
 
 const key = (p: Point) => `${p.x},${p.y}`
 export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y)
+
+export const roundPoint = (p: Point): Point => ({ x: Math.round(p.x) + 0, y: Math.round(p.y) + 0 })
 
 export function signedArea(points: readonly Point[]): number {
   let sum = 0
@@ -60,7 +74,7 @@ export function containsPoint(polygon: readonly Point[], p: Point): boolean {
   return inside
 }
 
-function distanceToSegment(p: Point, s: Segment): number {
+export function distanceToSegment(p: Point, s: Pick<Segment, 'start' | 'end'>): number {
   const dx = s.end.x - s.start.x
   const dy = s.end.y - s.start.y
   const t = ((p.x - s.start.x) * dx + (p.y - s.start.y) * dy) / (dx * dx + dy * dy)
@@ -86,7 +100,7 @@ function meetingPoints(a: Segment, b: Segment): Point[] {
   const t = (ox * by - oy * bx) / cross
   const u = (ox * ay - oy * ax) / cross
   if (t <= 0 || t >= 1 || u <= 0 || u >= 1) return []
-  return [{ x: Math.round(a.start.x + t * ax), y: Math.round(a.start.y + t * ay) }]
+  return [roundPoint({ x: a.start.x + t * ax, y: a.start.y + t * ay })]
 }
 
 function add<K, V>(map: Map<K, V[]>, k: K, value: V) {
@@ -149,6 +163,7 @@ export function computeTopology(input: readonly Segment[]): Topology {
     add(adjacent, edge.to, edge)
   }
   const ends = [...adjacent].filter(([, list]) => list.length === 1)
+  const bodies = wallBodies(nodes, adjacent)
   const openEnds = ends.map(([node, list]) => ({
     id: list[0]!.segment.id,
     point: nodes.get(node)!,
@@ -209,57 +224,131 @@ export function computeTopology(input: readonly Segment[]): Topology {
     // 떨어져 있는 벽 묶음의 바깥 고리는, 그것을 감싸는 가장 작은 영역의 구멍이다.
     const probe = hole.points[0]!
     const owner = outers.find(
-      (o) => o.area > -hole.area && !onBoundary(o.points, probe) && containsPoint(o.points, probe),
+      (o) => o.area > -hole.area && containsPoint(o.points, probe),
     )
     if (owner) add(holesOf, owner, hole)
   }
 
   const faces = outers.map((outer): Face => {
     const holes = holesOf.get(outer) ?? []
-    const innerOutline = insetLoop(outer.points, outer.segments)
-    const innerHoles = holes.map((h) => insetLoop(h.points, h.segments))
     const all = [outer, ...holes]
+    const inner = subtract(all.map((l) => l.points), bodies)
     return {
       boundaryIds: [...new Set(all.flatMap((l) => l.segments.map((s) => s.id)))],
+      outlineIds: [...new Set(outer.segments.map((s) => s.id))],
       outline: outer.points,
       holes: holes.map((h) => h.points),
-      innerOutline,
-      innerHoles,
-      area: Math.max(
-        0,
-        [innerOutline, ...innerHoles].reduce((sum, p) => sum + signedArea(p), 0),
-      ),
+      inner,
+      area: inner.reduce((sum, piece) => sum + pieceArea(piece), 0),
     }
   })
   return { faces, openEnds, overlaps: [...overlaps.values()] }
 }
 
-function onBoundary(polygon: readonly Point[], p: Point): boolean {
-  return polygon.some((a) => a.x === p.x && a.y === p.y)
+/**
+ * 벽이 차지하는 자리를 다각형들로 나타낸다. 벽마다 중심선을 두께만큼 넓힌 사각형이고,
+ * 벽들이 꺾여 만나는 점에서 사각형 사이에 남는 빈틈은 두 벽의 면을 연장해 메운다.
+ */
+function wallBodies(nodes: Map<string, Point>, adjacent: Map<string, Edge[]>): Point[][] {
+  const bodies: Point[][] = []
+  for (const [node, edges] of adjacent) {
+    const p = nodes.get(node)!
+    const arms = edges
+      .filter((e) => e.segment.thickness > 0)
+      .map((e) => {
+        const q = nodes.get(e.from === node ? e.to : e.from)!
+        const length = distance(p, q)
+        const d = e.segment.thickness / 2
+        const x = (q.x - p.x) / length
+        const y = (q.y - p.y) / length
+        return { q, x, y, d, length, first: e.from === node, angle: Math.atan2(y, x) }
+      })
+      .sort((a, b) => a.angle - b.angle)
+    arms.forEach((a, i) => {
+      const side = (c: Point, sign: number) => ({ x: c.x - sign * a.y * a.d, y: c.y + sign * a.x * a.d })
+      if (a.first) bodies.push([side(p, -1), side(a.q, -1), side(a.q, 1), side(p, 1)])
+
+      const b = arms[(i + 1) % arms.length]!
+      const cross = a.x * b.y - a.y * b.x
+      if (a === b || cross === 0) return
+      const fromA = side(p, 1)
+      const fromB = { x: p.x + b.y * b.d, y: p.y - b.x * b.d }
+      const t = ((fromB.x - fromA.x) * b.y - (fromB.y - fromA.y) * b.x) / cross
+      const miter = { x: fromA.x + t * a.x, y: fromA.y + t * a.y }
+      const along = (arm: typeof a) => (miter.x - p.x) * arm.x + (miter.y - p.y) * arm.y
+      // 뾰족하거나 두께가 다른 채 거의 일직선이면 교점이 멀리 튀고, 짧은 벽이면 벽을 지나친다.
+      const reaches =
+        distance(miter, p) <= 4 * Math.max(a.d, b.d) && along(a) <= a.length && along(b) <= b.length
+      if (reaches) {
+        // 교점이 벽이 뻗는 반대쪽에 있을 때만 그 벽의 사각형 끝과 교점 사이가 비어 있다.
+        if (along(a) < 0) bodies.push([p, fromA, miter])
+        if (along(b) < 0) bodies.push([p, miter, fromB])
+      } else if (cross < 0) bodies.push([p, fromA, fromB])
+    })
+  }
+  return bodies
 }
 
-/** 고리의 각 변을 벽 두께의 절반만큼 안쪽으로 민다. */
-function insetLoop(points: readonly Point[], segments: readonly Segment[]): Point[] {
-  const lines = points.map((a, i) => {
-    const b = points[(i + 1) % points.length]!
-    const len = distance(a, b)
-    const dx = (b.x - a.x) / len
-    const dy = (b.y - a.y) / len
-    const d = segments[i]!.thickness / 2
-    return { x: a.x - dy * d, y: a.y + dx * d, dx, dy, d }
-  })
-  return lines.flatMap((line, i) => {
-    const prev = lines[(i - 1 + lines.length) % lines.length]!
-    const corner = points[i]!
-    const cross = prev.dx * line.dy - prev.dy * line.dx
-    if (Math.abs(cross) < 1e-3) {
-      const before = { x: corner.x - prev.dy * prev.d, y: corner.y + prev.dx * prev.d }
-      const after = { x: line.x, y: line.y }
-      return distance(before, after) < 1e-6 ? [after] : [before, after]
+/** 겹치는 다각형 계산의 좌표 정밀도. 소수점 아래 자릿수(mm) */
+const PRECISION = 3
+
+/**
+ * 고리들이 둘러싼 영역에서 bodies를 뺀다. bodies는 모두 signedArea가 양수여야 한다.
+ * 방향이 섞이면 겹친 곳이 서로 상쇄되어 벽이 아닌 것으로 계산된다.
+ */
+function subtract(loops: Point[][], bodies: Point[][]): Piece[] {
+  const tree = new PolyTreeD()
+  booleanOpDWithPolyTree(ClipType.Difference, loops, bodies, tree, FillRule.NonZero, PRECISION)
+  const pieces: Piece[] = []
+  const points = (path: PolyPathD) => path.poly!.map(({ x, y }) => ({ x, y }))
+  const children = (path: PolyPathD) => Array.from({ length: path.count }, (_, i) => path.child(i))
+  const collect = (parent: PolyPathD) => {
+    for (const path of children(parent)) {
+      const holes = children(path)
+      pieces.push({ outline: points(path), holes: holes.map(points) })
+      holes.forEach(collect)
     }
-    const t = ((line.x - prev.x) * line.dy - (line.y - prev.y) * line.dx) / cross
-    return [{ x: prev.x + t * prev.dx, y: prev.y + t * prev.dy }]
-  })
+  }
+  collect(tree)
+  return pieces.filter(isVisible)
+}
+
+const pieceArea = ({ outline, holes }: Piece) =>
+  [outline, ...holes].reduce((sum, loop) => sum + signedArea(loop), 0)
+
+/** 기울어진 벽의 좌표를 반올림하면서 생긴, 폭이 0.1mm도 안 되는 틈은 버린다. */
+function isVisible(piece: Piece): boolean {
+  const { outline } = piece
+  const perimeter = outline.reduce((sum, p, i) => sum + distance(p, outline[(i + 1) % outline.length]!), 0)
+  return pieceArea(piece) > perimeter * 0.05
+}
+
+export interface OpeningSpan {
+  /** 벽의 start에서 개구부가 시작되는 곳까지의 거리. 벽을 벗어나면 음수일 수 있다. */
+  offset: number
+  width: number
+  /** 벽 중심선 위의 시작점, 중심, 끝점. start와 end의 방향은 벽과 같다. */
+  start: Point
+  center: Point
+  end: Point
+}
+
+/**
+ * 개구부가 벽에서 차지하는 구간. 저장된 좌표를 벽 중심선(을 늘인 선)에 투영해 구한다.
+ * 저장된 좌표는 정수이므로 폭이 홀수면 남는 1mm를 벽의 start 쪽에 둔다.
+ * 거리는 정수가 아닐 수 있고, 벽을 벗어나도 잘라내지 않는다.
+ */
+export function openingSpan(
+  wall: Pick<Wall, 'start' | 'end'>, opening: Pick<Opening, 'position' | 'width'>,
+): OpeningSpan {
+  const { position, width } = opening
+  const length = distance(wall.start, wall.end) || 1
+  const x = (wall.end.x - wall.start.x) / length
+  const y = (wall.end.y - wall.start.y) / length
+  const at = (t: number): Point => ({ x: wall.start.x + t * x, y: wall.start.y + t * y })
+  const middle = (position.x - wall.start.x) * x + (position.y - wall.start.y) * y
+  const offset = middle - Math.ceil(width / 2)
+  return { offset, width, start: at(offset), center: at(middle), end: at(offset + width) }
 }
 
 export function levelTopology(scene: Scene, levelId: string): Topology {
@@ -290,7 +379,7 @@ export function interiorPoint(face: Face): Point | null {
       )
       .sort((a, b) => a - b)
     for (let j = 1; j < xs.length; j += 2) {
-      const point = { x: Math.round((xs[j - 1]! + xs[j]!) / 2), y }
+      const point = roundPoint({ x: (xs[j - 1]! + xs[j]!) / 2, y })
       const score = Math.min(xs[j]! - xs[j - 1]!, ys[i]! - ys[i - 1]!)
       if (faceContains(face, point) && (!best || score > best.score)) best = { point, score }
     }

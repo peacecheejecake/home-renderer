@@ -6,25 +6,35 @@ import { z } from 'zod'
  */
 export const SCHEMA_VERSION = 1
 
-const mm = z.int()
-const length = z.int().positive()
-const height = z.int().nonnegative()
-const id = z.string().min(1)
+/** -0은 JSON을 거치면 0이 되어 같은 장면이 달라 보이므로 저장하지 않는다. */
+const noNegativeZero = (n: number) => n + 0
+/** 좌표와 길이의 상한(10km). 이보다 훨씬 큰 값은 영역 계산이 정확하지 않고 실패할 수도 있다. */
+const LIMIT = 10_000_000
+const mm = z.int().min(-LIMIT).max(LIMIT).overwrite(noNegativeZero)
+const length = z.int().positive().max(LIMIT)
+const height = z.int().nonnegative().max(LIMIT).overwrite(noNegativeZero)
+// '__proto__'는 객체의 키로 저장할 수 없다.
+const id = z.string().min(1).refine((s) => s !== '__proto__', '쓸 수 없는 id입니다')
 const color = z.string().regex(/^#[0-9a-f]{6}$/i)
-const degrees = z.number().min(0).lt(360)
+const degrees = z.number().min(0).lt(360).overwrite(noNegativeZero)
 
 export const pointSchema = z.strictObject({ x: mm, y: mm })
 export const positionSchema = z.strictObject({ x: mm, y: mm, elevation: height })
 export const sizeSchema = z.strictObject({ width: length, depth: length, height: length })
 
-/** 필드별 출처. 기록이 없는 필드는 사용자가 정한 값이다. */
-const provenance = z.record(
-  z.string(),
-  z.strictObject({
-    source: z.enum(['document', 'ai']),
-    confidence: z.number().min(0).max(1).optional(),
-  }),
-)
+/**
+ * 필드별 출처. 값이 있는데 기록이 없으면 사용자가 정한 값이다.
+ * 'user'는 사용자가 일부러 비운 필드에만 남긴다.
+ */
+const provenance = z
+  .record(
+    z.string(),
+    z.strictObject({
+      source: z.enum(['user', 'document', 'ai']),
+      confidence: z.number().min(0).max(1).optional(),
+    }),
+  )
+  .refine((p) => Object.keys(p).length > 0, '빈 출처 기록은 저장하지 않습니다')
 const base = { id, provenance: provenance.optional() }
 const onLevel = { ...base, levelId: id }
 
@@ -50,12 +60,15 @@ export const swingSchema = z.strictObject({
   side: z.enum(['left', 'right']),
 })
 
-/** offset은 벽의 start에서 개구부가 시작되는 곳까지의 거리다. */
+/**
+ * position의 x, y는 개구부 중심의 평면 좌표다. 벽 위의 위치는 이 점을 중심선에 투영해 구하므로
+ * 벽 끝을 옮겨도 고칠 필요가 없고, 벽이 옆으로 이동하면 중심선에서 떨어져 있을 수 있다.
+ * 반드시 openingSpan으로 읽는다. 동시 편집에서 섞이지 않도록 wallId와 한 값으로 묶는다.
+ */
 export const openingSchema = z.strictObject({
   ...base,
-  wallId: id,
+  position: z.strictObject({ wallId: id, x: mm, y: mm }),
   kind: z.enum(['door', 'sliding-door', 'window', 'passage']),
-  offset: height,
   width: length,
   height: length,
   sillHeight: height,
@@ -156,12 +169,23 @@ export function emptyScene(): Scene {
   }
 }
 
+/** 'constructor' 같은 id가 객체의 기본 속성을 가리키지 않도록 직접 가진 값만 찾는다. */
+export function findEntity<K extends Kind>(scene: Scene, kind: K, id: string): EntityOf<K> | undefined {
+  const table = scene[kind] as Record<string, EntityOf<K>>
+  return Object.hasOwn(table, id) ? table[id] : undefined
+}
+
 /** 외부에서 받은 JSON을 검사한다. 형식이 맞지 않으면 예외를 던진다. */
 export function parseScene(input: unknown): Scene {
   const scene = sceneSchema.parse(input)
+  const seen = new Set<string>()
   for (const kind of kinds) {
+    // zod는 '__proto__' 키를 조용히 버린다.
+    if (Object.hasOwn((input as Scene)[kind], '__proto__')) throw new Error(`${kind}: 쓸 수 없는 id입니다`)
     for (const [key, entity] of Object.entries(scene[kind])) {
       if (key !== entity.id) throw new Error(`${kind}.${key}: 키와 id(${entity.id})가 다릅니다`)
+      if (seen.has(key)) throw new Error(`id ${key}가 여러 요소에 쓰였습니다`)
+      seen.add(key)
     }
   }
   return scene
