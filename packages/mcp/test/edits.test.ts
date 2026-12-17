@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { agent, clone, sound, type Json } from './helpers.ts'
+import { rid, agent, clone, sound, type Json } from './helpers.ts'
 
 /** 집 하나를 만들고 첫 편집까지 한다. */
 async function start(...edits: object[]) {
   const a = agent()
-  const { home } = await a.call('create_home', { request_id: 'create', name: '집' })
+  const { home } = await a.call('create_home', { request_id: rid('create'), name: '집' })
   const id = home.id as string
   const edit = async (more: object[], allow: object = {}) => {
     const body = await a.edit(id, more, allow)
@@ -42,7 +42,7 @@ describe('두 방 합치기', () => {
     const scene = clone(h.scene())
     for (const d of Object.values(scene.dividers) as Json[]) delete d.provenance
     const id = h.connection.add('사용자의 집', scene)
-    const send = (request_id: string, edits: object[], allow: object = {}) => h.call('edit_home', { request_id, home_id: id, label: 'l', edits, ...allow })
+    const send = (request_id: string, edits: object[], allow: object = {}) => h.call('edit_home', { request_id: rid(request_id), home_id: id, label: 'l', edits, ...allow })
     const dividers = () => Object.values((h.connection.state(id).scene as Json).dividers) as Json[]
     const join = [{ action: 'join_rooms', rooms: ['주방', '거실'], keep: '거실' }]
     const asked = await send('1', join)
@@ -69,7 +69,7 @@ describe('두 방 합치기', () => {
     const scene = clone(h.scene())
     for (const d of Object.values(scene.dividers) as Json[]) delete d.provenance
     const id = h.connection.add('사용자의 집', scene)
-    const send = (request_id: string, edits: object[], allow: object = {}) => h.call('edit_home', { request_id, home_id: id, label: 'l', edits, ...allow })
+    const send = (request_id: string, edits: object[], allow: object = {}) => h.call('edit_home', { request_id: rid(request_id), home_id: id, label: 'l', edits, ...allow })
     const join = { action: 'join_rooms', rooms: ['주방', '거실'], keep: '거실' }
     const { needs } = await send('1', [join])
     const { skipped, ...body } = await send('2', [join, next], needs)
@@ -247,7 +247,7 @@ describe('결과', () => {
       const scene = clone(h.scene())
       scene.walls = Object.fromEntries((Object.values(scene.walls) as Json[]).map((w, i) => [`${text}${i}`, { ...w, id: `${text}${i}` }]))
       const id = h.connection.add('받은 집', scene)
-      const body = await h.call('edit_home', { request_id: text.slice(0, 5), home_id: id, label: 'l', edits: [{ action: 'resize_room', room: '방', side: 'up', by: -2500 }] })
+      const body = await h.call('edit_home', { request_id: rid(text.slice(0, 5)), home_id: id, label: 'l', edits: [{ action: 'resize_room', room: '방', side: 'up', by: -2500 }] })
       expect(body).toMatchObject({ isError: true, reason: expect.stringContaining('지나칩니다'), elements: [expect.stringContaining(text.slice(0, 20))] })
       expect(`${body.message}${body.reason}${body.next}`).not.toContain(text.slice(0, 10))
       expect(JSON.stringify(body).length).toBeLessThan(2000)
@@ -266,7 +266,7 @@ describe('문의 방향', () => {
             if (flip) for (const w of Object.values(scene.walls) as Json[]) [w.start, w.end] = [w.end, w.start]
             const id = h.connection.add('b', scene)
             const body = await h.call('edit_home', {
-              request_id: 'd', home_id: id, label: 'l',
+              request_id: rid('d'), home_id: id, label: 'l',
               edits: [{ action: 'add_opening', kind: 'door', wall: { room: '가', side }, at: { from: hinge, distance: 300 }, opens_to: opens, hinge }],
             })
             const door = (h.connection.state(id).scene as Json).openings[body.created[0].id]

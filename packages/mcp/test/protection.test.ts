@@ -3,7 +3,7 @@ import { beforeAll, expect, it } from 'vitest'
 import { homeScene } from '../../scene-core/fixtures/home.ts'
 import { compile, execute, newContext } from '../src/edits.ts'
 import type { ToolEdit } from '../src/input.ts'
-import { agent, clone, type Json } from './helpers.ts'
+import { rid, agent, clone, type Json } from './helpers.ts'
 
 /**
  * 편집 여러 개를 한 요청에 무작위로 섞어, 허용하지 않은 사용자 값이 바뀌지 않는지 본다.
@@ -163,7 +163,7 @@ function makeAllow(scene: Json, { next }: Random): Allow {
 const homes: Json[] = [homeScene]
 beforeAll(async () => {
   const a = agent()
-  const { home } = await a.call('create_home', { request_id: 'c', name: '집' })
+  const { home } = await a.call('create_home', { request_id: rid('c'), name: '집' })
   const built = await a.edit(home.id, [
     { action: 'add_room', name: '거실', width: 9000, depth: 5000 },
     { action: 'split_room', room: '거실', with: 'divider', from: 'up', size: 2000, name: '주방' },

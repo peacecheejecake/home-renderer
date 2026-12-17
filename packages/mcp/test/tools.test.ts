@@ -1,7 +1,8 @@
+import { createId } from '@home-renderer/scene-core'
 import { describe, expect, it } from 'vitest'
 import { z } from 'zod'
 import { ConnectionError, MemoryConnection, RequestLedger, checkInput, runTool, toCallResult, tools } from '../src/index.ts'
-import { agent, clone, homeOwnedBy, patch, sound, twoRooms, type Json } from './helpers.ts'
+import { rid, agent, clone, homeOwnedBy, patch, sound, twoRooms, type Json } from './helpers.ts'
 
 describe('도구 정의', () => {
   it('이름, 설명, JSON Schema가 있고 집을 지우거나 통째로 덮어쓰는 도구는 없다', () => {
@@ -20,7 +21,7 @@ describe('도구 정의', () => {
 
   it('설명에 적은 편집 예가 실제로 된다', async () => {
     const { call, edit } = agent()
-    const { home } = await call('create_home', { request_id: 'c', name: '집' })
+    const { home } = await call('create_home', { request_id: rid('c'), name: '집' })
     const examples = tools.find((t) => t.name === 'edit_home')!.description.split('\n').filter((l) => l.startsWith('{"action"')).map((l) => JSON.parse(l))
     expect(examples.length).toBeGreaterThan(5)
     await edit(home.id, [examples[0], { action: 'add_room', name: '주방', depth: 2500, attach: { room: '거실', side: 'up' } }])
@@ -72,7 +73,7 @@ describe('사용자가 정한 값', () => {
 describe('같은 요청', () => {
   it('다시 보내면 적용하지 않고 그때의 결과를 돌려준다. 동시에 보내도 한 번만 적용한다', async () => {
     const { connection, id, call, scene } = await twoRooms()
-    const input = { request_id: 'same', home_id: id, label: 'l', edits: [{ action: 'resize_room', room: '거실', side: 'left', by: 100 }] }
+    const input = { request_id: rid('same'), home_id: id, label: 'l', edits: [{ action: 'resize_room', room: '거실', side: 'left', by: 100 }] }
     const [a, b] = await Promise.all([call('edit_home', input), call('edit_home', input)])
     const after = scene()
     const c = await call('edit_home', { ...input, edits: [{ by: 100, side: 'left', room: '거실', action: 'resize_room' }] })
@@ -85,11 +86,11 @@ describe('같은 요청', () => {
 
   it('집을 두 번 만들지 않고, 실패한 요청은 고쳐서 같은 id로 다시 보낼 수 있다', async () => {
     const { call, id } = await twoRooms()
-    const first = await call('create_home', { request_id: 'n', name: '우리집' })
+    const first = await call('create_home', { request_id: rid('n'), name: '우리집' })
     expect(first.home.name).toBe('우리집 2')
-    expect((await call('create_home', { request_id: 'n', name: '우리집' })).home.id).toBe(first.home.id)
+    expect((await call('create_home', { request_id: rid('n'), name: '우리집' })).home.id).toBe(first.home.id)
     expect((await call('list_homes', {})).homes).toHaveLength(2)
-    const bad = { request_id: 'f', home_id: id, label: 'l', edits: [{ action: 'remove', target: '없는 방' }] }
+    const bad = { request_id: rid('f'), home_id: id, label: 'l', edits: [{ action: 'remove', target: '없는 방' }] }
     expect((await call('edit_home', bad)).isError).toBe(true)
     expect(await call('edit_home', { ...bad, edits: [{ action: 'remove', target: '침실' }] })).toMatchObject({ applied: true })
   })
@@ -124,13 +125,13 @@ describe('미리보기, 되돌리기, 이름', () => {
     connection.editAsUser(id, () => patch('rooms', room, { name: '응접실' }))
     expect((await home()).last_batch).toBeNull()
     const before = scene()
-    expect(await call('undo_edit', { request_id: 'u', home_id: id, batch_id: built.batch_id })).toMatchObject({ isError: true, code: 'NOT_LAST_BATCH' })
+    expect(await call('undo_edit', { request_id: rid('u'), home_id: id, batch_id: built.batch_id })).toMatchObject({ isError: true, code: 'NOT_LAST_BATCH' })
     expect(scene()).toBe(before)
   })
 
   it('집의 이름을 바꾼다', async () => {
     const { id, call } = await twoRooms()
-    expect(await call('rename_home', { request_id: 'n', home_id: id, name: '새 집' })).toMatchObject({ home: { name: '새 집' } })
+    expect(await call('rename_home', { request_id: rid('n'), home_id: id, name: '새 집' })).toMatchObject({ home: { name: '새 집' } })
     expect((await call('list_homes', {})).homes[0].name).toBe('새 집')
   })
 
@@ -154,7 +155,7 @@ describe('미리보기, 되돌리기, 이름', () => {
 describe('잘못된 입력', () => {
   it('어디가 왜 잘못됐고 어떻게 고치는지 알린다', () => {
     const problems = (edits: unknown) => {
-      const checked = checkInput('edit_home', { request_id: 'r', home_id: 'h', label: 'l', edits })
+      const checked = checkInput('edit_home', { request_id: rid('r'), home_id: 'h', label: 'l', edits })
       return checked.ok ? [] : (checked.reply.body.problems as { path: string; problem: string }[])
     }
     expect(problems([{ action: 'add_room', width: 3.5, depth: '3000' }])).toEqual([
@@ -277,5 +278,25 @@ describe('무작위 편집', () => {
       }
       expect(applied).toBeGreaterThan(80)
     }
+  })
+})
+
+describe('요청 id', () => {
+  const problem = (request_id: unknown) => {
+    const checked = checkInput('create_home', { request_id, name: '집' })
+    return checked.ok ? null : (checked.reply.body.problems as { path: string; problem: string }[])[0]
+  }
+
+  it('짧거나 번호뿐인 id는 무엇을 보낼지 알리고 거절한다', () => {
+    for (const bad of ['', '1', 'req-1', 'abc1234', 'request-1', 'request-0001', 'request_12', 'create-home', 'edit home 3', '12345678', '1734400000000', 'edit-2026-12-17', '--------', '요청번호-일곱-7', 'bedroom-7k2m9qxd']) {
+      expect(problem(bad), bad).toMatchObject({ path: 'request_id', problem: expect.stringMatching(/무작위.*8자 이상.*UUID/) })
+    }
+    expect(problem('a1b2'.repeat(30))).toMatchObject({ problem: '100자까지 쓸 수 있습니다' })
+    expect(problem(undefined)).toMatchObject({ problem: '꼭 적어야 합니다' })
+  })
+
+  it('무작위 값이 들어 있으면 받는다', () => {
+    for (const good of ['x7k2m9qd', 'kitchen-k3f9x2ab', '침실-9f3kq7zp', '01jf8z6m3k9q']) expect(problem(good), good).toBeNull()
+    for (let i = 0; i < 1000; i++) expect(problem(createId())).toBeNull()
   })
 })

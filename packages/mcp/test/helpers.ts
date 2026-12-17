@@ -6,6 +6,9 @@ import { MemoryConnection, runTool } from '../src/index.ts'
 // 결과는 에이전트가 읽는 JSON이므로 시험에서도 그대로 읽는다.
 export type Json = any
 
+/** 시험에서 알아보기 쉬운 이름으로 요청 id를 만든다. 짧은 이름만으로는 받지 않는다. */
+export const rid = (name: string) => `${name}-7k2m9qxd`
+
 /** 에이전트처럼 도구의 입력과 결과만으로 집을 다룬다. */
 export function agent(connection = new MemoryConnection(), name = '시험 에이전트') {
   let count = 0
@@ -16,13 +19,13 @@ export function agent(connection = new MemoryConnection(), name = '시험 에이
     return { ...JSON.parse(JSON.stringify(reply.body)), isError: reply.isError }
   }
   const edit = (homeId: string, edits: unknown[], more: object = {}) =>
-    call('edit_home', { request_id: `r${++count}`, home_id: homeId, label: '시험', edits, ...more })
+    call('edit_home', { request_id: rid(`r${++count}`), home_id: homeId, label: '시험', edits, ...more })
   return { connection, call, edit }
 }
 
 export async function twoRooms() {
   const a = agent()
-  const { home } = await a.call('create_home', { request_id: 'create', name: '우리집' })
+  const { home } = await a.call('create_home', { request_id: rid('create'), name: '우리집' })
   const id = home.id as string
   const built = await a.edit(id, [
     { action: 'add_room', name: '거실', type: 'living', width: 5000, depth: 4000 },

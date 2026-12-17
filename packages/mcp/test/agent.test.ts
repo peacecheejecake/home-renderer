@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sound, twoRooms, type Json } from './helpers.ts'
+import { rid, sound, twoRooms, type Json } from './helpers.ts'
 
 const room = (body: Json, name: string) => body.rooms.find((r: Json) => r.name === name)
 
@@ -57,7 +57,7 @@ describe('좌표를 모르는 사람의 부탁', () => {
     // 10. 화장실은 필요 없으니 없애 줘. 아니다, 되돌려 줘
     const removed = await ok({ action: 'remove', target: '화장실', with_walls: true })
     expect(room(await home(), '화장실')).toBeUndefined()
-    expect(await call('undo_edit', { request_id: 'undo', home_id: id, batch_id: removed.batch_id })).toMatchObject({ isError: false, undone: true })
+    expect(await call('undo_edit', { request_id: rid('undo'), home_id: id, batch_id: removed.batch_id })).toMatchObject({ isError: false, undone: true })
 
     const last = await home()
     expect(last.rooms.map((r: Json) => r.name).toSorted()).toEqual(['거실', '안방', '주방', '화장실'])

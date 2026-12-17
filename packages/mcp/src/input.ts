@@ -153,8 +153,13 @@ export const editFields: Record<string, string[]> = Object.fromEntries(
 
 const permissionKind = z.enum(kinds as [Kind, ...Kind[]])
 const homeId = id.describe('list_homes가 알려준 집 id')
-const requestId = z.string().min(1).max(100)
-  .describe('요청마다 새로 짓는, 다시 쓰이지 않을 id. 답을 받지 못해 똑같은 요청을 다시 보낼 때만 같은 값을 쓴다. 이미 적용됐으면 다시 적용하지 않고 그때의 결과를 돌려준다')
+const REQUEST_ID_EXAMPLE = 'bedroom-7k2m9qxd'
+/** "1", "req-1", "edit_home-12"처럼 낱말과 번호로만 된 id. 이름이 같은 다른 에이전트(창 두 개)도 같은 것을 고르기 쉽다. */
+const isCounter = (text: string) => /^\d*$/.test(text) || text.split(/[^\p{L}\p{N}]+/u).every((word) => /^\p{L}*\d{0,4}$/u.test(word))
+const requestId = z.string().max(100)
+  .refine((text) => text.length >= 8 && !isCounter(text) && text !== REQUEST_ID_EXAMPLE,
+    `다른 요청과 겹치지 않을 무작위 글자를 넣어 8자 이상으로 새로 짓습니다. UUID나 ${REQUEST_ID_EXAMPLE} 같은 모양입니다. 이 예를 그대로 쓰거나 "req-1"처럼 번호만 붙이지 않습니다`)
+  .describe(`요청마다 무작위로 새로 짓는 id(8자 이상). UUID나 "${REQUEST_ID_EXAMPLE}" 같은 모양이며 "req-1" 같은 번호는 받지 않는다. 연결 오류 등으로 답을 받지 못했으면 같은 값으로 똑같은 요청을 다시 보내도 안전하다. 이미 적용됐으면 다시 적용하지 않고 그때의 결과를 돌려준다`)
 /** 허용 목록의 field에 쓸 수 있는 이름. 편집의 입력(sill_height)과 달리 저장된 이름(sillHeight)이다. */
 const fieldsOf = (kind: Kind) => Object.keys(entitySchemas[kind].shape).filter((f) => f !== 'id' && f !== 'provenance')
 const overwriteItem = z.strictObject({ kind: permissionKind, id, field: z.string().min(1).max(60).describe('결과의 needs에 나온 이름 그대로. 예: sillHeight, floorColor') })
