@@ -1,0 +1,41 @@
+import type { IssueCode, Kind, Skip } from '@home-renderer/scene-core'
+import type { ConnectionProblem } from './connection.ts'
+
+/** 안내 문구. 집에 적힌 글(이름 등)은 여기에 섞지 않고 결과의 다른 필드에 둔다. 남이 적은 이름이 지시처럼 읽히지 않게 하기 위해서다. */
+
+/** 집에 적힌 글을 결과에 넣을 길이로 자른다. scene-core는 이름의 길이를 제한하지 않는다. */
+export const cut = (value: string, max = 60) => (value.length > max ? `${value.slice(0, max)}…` : value)
+
+export const issueTexts: Record<IssueCode, string> = {
+  MISSING_REFERENCE: '딸려 있던 벽, 방, 층이 없어졌습니다. remove로 지웁니다.',
+  ZERO_LENGTH: '길이가 0입니다. remove로 지웁니다.',
+  OPEN_END: '벽의 끝이 다른 벽에 닿지 않았습니다. 방을 만들려는 벽이면 draw_line이나 move_corner로 잇습니다. 일부러 둔 가벽이면 그대로 둡니다.',
+  OVERLAPPING_LINES: '같은 자리에 선이 겹쳐 있습니다. 하나를 remove로 지웁니다.',
+  OPENING_OUTSIDE_WALL: '문·창이 벽 밖으로 나갔습니다. move_opening으로 옮기거나 update_opening으로 폭을 줄입니다.',
+  OPENING_TOO_TALL: '문·창이 벽보다 높습니다. update_opening으로 height나 sill_height를 줄입니다.',
+  OPENINGS_OVERLAP: '문·창이 서로 겹칩니다. move_opening으로 하나를 옮깁니다.',
+  OPENING_BLOCKED: '다른 벽이 문·창을 가로막습니다. move_opening으로 옮깁니다.',
+  ROOM_NOT_ENCLOSED: '방을 둘러싼 벽이 끊겨 있습니다. draw_line으로 벽을 잇거나, 없앨 방이면 remove로 지웁니다.',
+  ROOMS_SHARE_REGION: '한 공간에 방이 둘 이상 있습니다. split_room이나 draw_line으로 나누거나, 하나를 remove로 지웁니다.',
+}
+
+export const skipTexts: Record<Skip['reason'], string> = {
+  PROTECTED: '사용자가 정한 것이라 바꾸지 않았습니다.',
+  ALREADY_DRAWN: '그 자리에 이미 벽이나 경계선이 있어 새로 그리지 않았습니다.',
+  MOVES_TOGETHER: '한 직선으로 이어진 벽이 있어 함께 움직여야 합니다. needs에 함께 움직일 벽이 들어 있습니다. 집의 다른 쪽도 달라지므로 사용자에게 확인합니다.',
+}
+
+export const connectionTexts: Record<ConnectionProblem, string> = {
+  HOME_NOT_FOUND: '그런 집이 없습니다. list_homes로 집 id를 다시 확인합니다.',
+  HOME_UNREADABLE: '이 집은 저장된 내용이 손상되어 열 수 없습니다. 사용자에게 알립니다.',
+  READ_ONLY: '사용자가 읽기 전용으로 연결했습니다. 바꾸지 않았습니다. 고치려면 사용자가 앱의 에이전트 연결 설정에서 쓰기를 켜야 합니다.',
+  UNAVAILABLE: '앱과 연결되어 있지 않습니다. 사용자에게 home-renderer 앱을 열고 에이전트 연결을 켜 달라고 합니다.',
+  NOT_SAVED: '바꾸었지만 저장하지 못했습니다. 저장됐다고 알리지 말고, 사용자에게 앱의 저장 상태를 확인해 달라고 합니다. 같은 request_id로 같은 요청을 다시 보내면 저장됐는지 확인합니다.',
+  UNKNOWN_OUTCOME: '답을 받지 못해 적용됐는지 알 수 없습니다. 같은 request_id로 똑같은 요청을 다시 보냅니다. 이미 적용됐으면 두 번 적용하지 않고 그때의 결과를 돌려줍니다.',
+  NOT_LAST_BATCH: '되돌릴 수 없습니다. 이미 되돌렸거나, 그 뒤에 다른 변경이 있습니다. get_home의 last_batch가 지금 되돌릴 수 있는 변경입니다. 사용자의 편집은 사용자가 앱에서 되돌립니다.',
+  REQUEST_REUSED: '이 request_id는 앞서 다른 내용의 요청에 썼습니다. 적용하지 않았습니다. 새 request_id로 다시 보냅니다.',
+}
+
+export const kindNames: Record<Kind, string> = {
+  levels: '층', walls: '벽', openings: '문·창', dividers: '경계선', rooms: '방', fixtures: '설비', placements: '가구', photos: '사진',
+}

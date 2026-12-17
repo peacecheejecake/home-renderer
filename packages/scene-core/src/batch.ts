@@ -1,8 +1,8 @@
 import { applyChanges, isUserOwned, type Change } from './changes.ts'
 import {
-  SceneError, addEntity, detectRooms, drawLine, getEntity, joinOpenEnds, moveCorner, moveLine, removeEntity,
-  settleRooms, splitWall, updateEntity,
-  type EditOrigin, type EntityPatch, type LineKind, type NewEntity, type Permissions, type Skip,
+  SceneError, addEntity, detectRooms, drawLine, getEntity, joinOpenEnds, moveCorner, moveLine, pushWalls, removeEntity,
+  settleRooms, splitLine, splitWall, updateEntity,
+  type EditOrigin, type EntityPatch, type LineKind, type LineRef, type NewEntity, type Permissions, type Skip,
 } from './commands.ts'
 import { createId } from './ids.ts'
 import { SCENE_LIMITS, checkSceneSize } from './limits.ts'
@@ -201,6 +201,15 @@ class BatchEditor {
     this.#settle(levelId, moveLine(this.#scene, kind, id, checkPoint(delta), this.#origin))
   }
 
+  /** 한 직선 위의 벽들을 직각 방향으로 민다. 만나는 벽은 늘거나 줄기만 하고 어떤 벽도 기울지 않는다. */
+  pushWalls(named: readonly LineRef[], delta: Point) {
+    this.#begin()
+    const [first] = named
+    if (!first) throw new SceneError('INVALID', '밀 벽이 없습니다')
+    const { levelId } = getEntity(this.#scene, first.kind, first.id)
+    this.#settle(levelId, pushWalls(this.#scene, named, checkPoint(delta), this.#origin))
+  }
+
   /** from에서 만나는 선의 끝을 모두 옮긴다. only를 주면 그 종류만 옮긴다. */
   moveCorner(levelId: string, from: Point, to: Point, only?: LineKind) {
     this.#begin()
@@ -217,6 +226,12 @@ class BatchEditor {
   splitWall(id: string, offset: number, newId?: string) {
     this.#begin(newId)
     this.#run(splitWall(this.#scene, id, offset, newId, this.#origin))
+  }
+
+  /** 벽이나 경계선을 나눈다. 뒷부분이 newId를 가지며 출처도 이어받는다. */
+  splitLine(kind: LineKind, id: string, offset: number, newId?: string) {
+    this.#begin(newId)
+    this.#run(splitLine(this.#scene, kind, id, offset, newId, this.#origin))
   }
 
   /** 방이 없는 닫힌 영역마다 방을 만든다. */

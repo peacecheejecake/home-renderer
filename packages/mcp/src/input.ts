@@ -1,0 +1,263 @@
+import { entitySchemas, kinds, roomTypes, type Kind } from '@home-renderer/scene-core'
+import { z } from 'zod'
+
+/** 도구 하나가 받는 크기의 한도. scene-core는 이름의 길이를 제한하지 않으므로 여기서 막는다. */
+export const INPUT_LIMITS = { name: 60, label: 80, id: 200, ref: 40, edits: 50, permissions: 300, ids: 30 } as const
+
+/** 사람이 사는 집에서 나올 수 있는 길이의 넉넉한 상한(mm). m나 cm로 잘못 적은 값과 엉뚱한 값을 일찍 잡는다. */
+const MAX_LENGTH = 100_000
+/** scene-core 좌표의 상한 */
+export const MAX_COORDINATE = 10_000_000
+
+export const SIDES = ['left', 'right', 'up', 'down'] as const
+export type Side = (typeof SIDES)[number]
+
+const length = (min: number, max = MAX_LENGTH) => z.int().min(min).max(max)
+const signed = z.int().min(-MAX_LENGTH).max(MAX_LENGTH)
+const coordinate = z.int().min(-MAX_COORDINATE).max(MAX_COORDINATE)
+const point = z.strictObject({ x: coordinate, y: coordinate })
+// 줄 바꿈과 제어 문자는 이름에 필요 없고, 결과를 읽는 쪽에서 안내 문구처럼 보이게 하는 데 쓰일 수 있다.
+const text = (max: number) => z.string().trim().min(1).max(max).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, '줄 바꿈이나 제어 문자는 쓸 수 없습니다')
+const name = text(INPUT_LIMITS.name)
+const id = z.string().min(1).max(INPUT_LIMITS.id)
+const side = z.enum(SIDES)
+const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, '색은 #RRGGBB로 적습니다').describe('#RRGGBB')
+const colorOrNone = color.nullable().describe('#RRGGBB. null이면 지운다')
+
+const roomRef = id.describe('방의 id, 이 요청에서 붙인 ref, 또는 집에 하나뿐인 방 이름')
+const ref = z.string().regex(/^[\p{L}\p{N}_-]+$/u, '글자, 숫자, _, -만 쓸 수 있습니다').max(INPUT_LIMITS.ref).optional()
+  .describe('뒤의 편집에서 이 요소를 가리킬 별명. 이 요청 안에서만 통한다')
+const level = id.optional().describe('층 id. 층이 하나면 적지 않는다')
+const thickness = length(10, 2000)
+
+const wallFilter = z.strictObject({
+  id: id.optional(),
+  between: z.tuple([roomRef, roomRef]).optional().describe('두 방 사이의 벽. 집 바깥은 "outside"'),
+  room: roomRef.optional(),
+  side: side.optional().describe('room에서 본 방향'),
+}).refine((w) => w.id !== undefined || w.between !== undefined || (w.room !== undefined && w.side !== undefined), '{id}, {between:[방, 방]}, {room, side} 가운데 하나로 적습니다')
+const wallRef = z.union([id, wallFilter])
+  .describe('벽 id, 또는 {between:[방, 방]}(집 바깥은 "outside"), 또는 {room, side}. 하나로 정해지지 않으면 {room, side, id}처럼 좁힌다')
+
+const place = z.union([z.literal('center'), z.strictObject({ from: side, distance: length(0) })])
+  .describe('"center" 또는 {from, distance}: 벽의 from 쪽 끝(안쪽 면)에서 이 요소의 가까운 모서리까지의 거리. 안 적으면 가운데에 가장 가까운 빈자리')
+const sizes = { width: length(50), depth: length(5), height: length(10) }
+const size = z.strictObject(sizes).partial().describe('width는 앞에서 본 폭, depth는 앞뒤 깊이, height는 높이. 안 적은 값은 흔한 크기')
+const opensTo = roomRef.describe('문이 열려 들어가는 쪽의 방. 여닫이문만. 집 바깥이면 "outside"')
+const hinge = side.describe('경첩이 있는 쪽. 여닫이문만')
+
+export const openingKinds = ['door', 'sliding-door', 'window', 'passage'] as const
+export const fixtureKinds = [
+  'kitchen-counter', 'tall-cabinet', 'toilet', 'washbasin', 'bathtub', 'shower-partition', 'built-in-storage', 'other',
+] as const
+const openingShape = { width: length(100), height: length(100), sill_height: length(0, 10_000).describe('바닥에서 아랫면까지') }
+const against = { against: side.optional().describe('뒷면을 붙일 방의 벽'), wall: wallRef.optional(), at: place.optional(), gap: length(0).optional().describe('벽에서 띄울 거리') }
+
+/** 편집 하나의 형식. 사람이 말하는 수준의 편집이 앞에, 좌표로 하는 편집이 뒤에 있다. */
+const editSchemas = [
+  z.strictObject({
+    action: z.literal('add_room'), ref, name: name.optional(), type: z.enum(roomTypes).optional(),
+    width: length(300).optional().describe('좌우 크기(mm)'), depth: length(300).optional().describe('상하 크기(mm)'),
+    size_basis: z.enum(['inner', 'center']).optional().describe('inner(기본)는 벽 안쪽 면 사이의 안목치수, center는 벽 중심선 사이'),
+    attach: z.strictObject({
+      room: roomRef, side: side.describe('그 방의 어느 쪽에 붙일지'),
+      align: z.enum(['start', 'center', 'end']).optional().describe('start(기본)는 위쪽·왼쪽 끝, end는 아래쪽·오른쪽 끝을 맞춘다'),
+      offset: signed.optional().describe('맞춘 자리에서 오른쪽·아래쪽(+)으로 더 옮길 거리'),
+      wall: id.optional().describe('그쪽에 벽이 여럿일 때 고른 벽 id'),
+    }).optional().describe('이미 있는 방에 벽을 함께 쓰며 붙인다. 붙는 변의 크기를 안 적으면 그 변에 맞춘다'),
+    at: point.optional().describe('붙이지 않을 때 방 안쪽의 왼쪽 위 모서리. 빈 집이면 적지 않아도 된다'),
+    wall_thickness: thickness.optional(), level,
+  }).describe('사각형 방과 벽을 만든다'),
+  z.strictObject({
+    action: z.literal('resize_room'), room: roomRef, side: side.describe('움직일 벽이 있는 쪽'),
+    to: length(300).optional().describe('바뀐 뒤의 안목치수(side가 left/right면 폭, up/down이면 깊이)'),
+    by: signed.optional().describe('늘일 거리. 줄이면 음수'),
+    wall: id.optional().describe('그쪽에 벽이 여럿일 때 고른 벽 id'),
+  }).refine((e) => (e.to === undefined) !== (e.by === undefined), 'to와 by 가운데 하나만 적습니다').describe('방의 한쪽 벽을 밀어 넓히거나 좁힌다'),
+  z.strictObject({
+    action: z.literal('split_room'), room: roomRef, with: z.enum(['wall', 'divider']).describe('divider는 벽 없이 나누는 선'),
+    from: side, size: length(100).describe('from 쪽에 생길 부분의 안목치수'),
+    name: name.optional().describe('from 쪽 부분에 붙일 이름. 나머지는 원래 방으로 남는다'), type: z.enum(roomTypes).optional(),
+    wall_thickness: thickness.optional(), ref,
+  }).describe('방을 둘로 나눈다'),
+  z.strictObject({
+    action: z.literal('join_rooms'), rooms: z.tuple([roomRef, roomRef]),
+    keep: roomRef.optional().describe('적으면 이 방 하나로 합치고 다른 방의 이름은 없앤다. 안 적으면 벽만 트고 두 방의 구분은 남긴다'),
+  }).describe('두 방 사이의 벽을 튼다. 그 벽의 문·창도 없어진다'),
+  z.strictObject({
+    action: z.literal('update_room'), room: roomRef, name: name.optional(), type: z.enum(roomTypes).optional(),
+    floor_color: colorOrNone.optional(), wall_color: colorOrNone.optional(), ceiling_color: colorOrNone.optional(),
+  }),
+  z.strictObject({
+    action: z.literal('move_wall'), wall: wallRef, toward: side, distance: length(1),
+  }).describe('벽이나 경계선을 민다. 만나는 벽은 늘거나 준다'),
+  z.strictObject({
+    action: z.literal('update_wall'), wall: wallRef, thickness: thickness.optional(),
+    height: length(10, 20_000).nullable().optional().describe('null이면 천장까지'),
+  }),
+  z.strictObject({
+    action: z.literal('add_opening'), ref, kind: z.enum(openingKinds), wall: wallRef, at: place.optional(),
+    width: openingShape.width.optional(), height: openingShape.height.optional(), sill_height: openingShape.sill_height.optional(),
+    opens_to: opensTo.optional(), hinge: hinge.optional(),
+  }).describe('벽에 문·창·개구부(passage)를 낸다'),
+  z.strictObject({
+    action: z.literal('move_opening'), opening: id, toward: side.optional(), distance: length(1).optional(),
+    wall: wallRef.optional(), at: place.optional(),
+  }).refine((e) => (e.toward !== undefined && e.distance !== undefined) !== (e.wall !== undefined || e.at !== undefined) && (e.toward === undefined) === (e.distance === undefined),
+    'toward와 distance로 옮기거나, at(다른 벽이면 wall도)으로 자리를 정합니다').describe('toward+distance만큼 옮기거나, at으로 자리를 정한다'),
+  z.strictObject({
+    action: z.literal('update_opening'), opening: id, kind: z.enum(openingKinds).optional(),
+    width: openingShape.width.optional(), height: openingShape.height.optional(), sill_height: openingShape.sill_height.optional(),
+    opens_to: opensTo.optional(), hinge: hinge.optional(),
+  }),
+  z.strictObject({
+    action: z.literal('add_fixture'), ref, kind: z.enum(fixtureKinds), name: name.optional(), room: roomRef.optional(), ...against,
+    size: size.optional(), center: point.optional().describe('벽에 붙이지 않을 때 바닥면 중심의 좌표'),
+    rotation: z.number().min(0).lt(360).optional().describe('center일 때만. 0이면 앞면이 아래쪽, 시계 방향'), elevation: length(0, 20_000).optional().describe('바닥에서 띄운 높이'),
+  }).refine((e) => (e.center !== undefined) !== (e.against !== undefined || e.wall !== undefined), '{room, against}로 벽에 붙이거나 center로 자리를 정합니다')
+    .refine((e) => e.against === undefined || e.room !== undefined, 'against를 쓰려면 room도 적습니다')
+    .describe('고정 설비를 {room, against}로 벽에 붙여 놓는다. 앞면은 방 안쪽을 본다'),
+  z.strictObject({
+    action: z.literal('move_fixture'), fixture: id, toward: side.optional(), distance: length(1).optional(), room: roomRef.optional(), ...against,
+    center: point.optional(), rotation: z.number().min(0).lt(360).optional(),
+  }).refine((e) => (e.toward === undefined) === (e.distance === undefined)
+    && [e.toward !== undefined, e.against !== undefined || e.wall !== undefined, e.center !== undefined || e.rotation !== undefined].filter(Boolean).length === 1,
+  'toward와 distance, {against}, {center, rotation} 가운데 한 가지로 적습니다').describe('toward+distance만큼 옮기거나, 벽에 다시 붙이거나, 좌표로 옮긴다'),
+  z.strictObject({
+    action: z.literal('update_fixture'), fixture: id, name: name.optional(), kind: z.enum(fixtureKinds).optional(), size: size.optional(),
+    elevation: length(0, 20_000).optional(),
+  }).describe('깊이를 바꾸면 뒷면의 자리를 지킨다'),
+  z.strictObject({
+    action: z.literal('remove'), target: id.describe('방·벽·문·창·경계선·설비의 id, ref, 또는 방 이름'),
+    with_walls: z.boolean().optional().describe('방일 때: 이 방만 쓰는 벽과 그 문·창, 설비까지 없앤다. 안 적으면 방 이름만 없어지고 벽은 남는다'),
+  }).describe('벽을 지우면 그 벽의 문·창도 지워진다'),
+  z.strictObject({ action: z.literal('set_ceiling_height'), height: length(1000, 20_000), level }),
+  z.strictObject({
+    action: z.literal('draw_line'), kind: z.enum(['wall', 'divider']), start: point, end: point,
+    thickness: thickness.optional(), height: length(10, 20_000).optional(), ref, level,
+  }).describe('좌표로 벽이나 경계선을 그린다. 좌표는 벽 중심선의 양 끝'),
+  z.strictObject({ action: z.literal('move_corner'), from: point, to: point, level }).describe('from에서 만나는 벽의 끝을 모두 to로 옮긴다. 벽이 기울 수 있다'),
+  z.strictObject({ action: z.literal('split_wall'), wall: id, from: side, distance: length(1).describe('벽 중심선의 from 쪽 끝에서 나눌 곳까지') }).describe('벽 하나를 둘로 나눈다'),
+  z.strictObject({ action: z.literal('find_rooms'), level }).describe('닫혔는데 방이 없는 공간마다 방을 만든다'),
+] as const
+
+export const editSchema = z.discriminatedUnion('action', editSchemas)
+export type ToolEdit = z.infer<typeof editSchema>
+export type EditOf<A extends ToolEdit['action']> = Extract<ToolEdit, { action: A }>
+export type WallRef = z.infer<typeof wallRef>
+export type Place = z.infer<typeof place>
+
+/** 편집마다 쓸 수 있는 항목. 모르는 항목을 적었을 때 알려준다. */
+export const editFields: Record<string, string[]> = Object.fromEntries(
+  editSchemas.map((s) => [s.shape.action.value, Object.keys(s.shape).filter((k) => k !== 'action')]))
+
+const permissionKind = z.enum(kinds as [Kind, ...Kind[]])
+const homeId = id.describe('list_homes가 알려준 집 id')
+const requestId = z.string().min(1).max(100)
+  .describe('요청마다 새로 짓는, 다시 쓰이지 않을 id. 답을 받지 못해 똑같은 요청을 다시 보낼 때만 같은 값을 쓴다. 이미 적용됐으면 다시 적용하지 않고 그때의 결과를 돌려준다')
+/** 허용 목록의 field에 쓸 수 있는 이름. 편집의 입력(sill_height)과 달리 저장된 이름(sillHeight)이다. */
+const fieldsOf = (kind: Kind) => Object.keys(entitySchemas[kind].shape).filter((f) => f !== 'id' && f !== 'provenance')
+const overwriteItem = z.strictObject({ kind: permissionKind, id, field: z.string().min(1).max(60).describe('결과의 needs에 나온 이름 그대로. 예: sillHeight, floorColor') })
+  .superRefine(({ kind, field }, context) => {
+    const fields = fieldsOf(kind)
+    if (fields.includes(field)) return
+    const meant = field.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase())
+    context.addIssue({
+      code: 'custom', path: ['field'],
+      message: fields.includes(meant) ? `${meant}로 적습니다` : `${kind}에 없는 필드입니다. 다음 가운데 하나로 적습니다: ${fields.join(', ')}`,
+    })
+  })
+const permissions = {
+  allow_overwrite: z.array(overwriteItem).max(INPUT_LIMITS.permissions).optional()
+    .describe('사용자가 정한 값 가운데, 사용자가 이번에 직접 바꾸라고 시킨 항목만 적는다'),
+  allow_remove: z.array(z.strictObject({ kind: permissionKind, id })).max(INPUT_LIMITS.permissions).optional()
+    .describe('사용자가 만든 요소 가운데, 사용자가 이번에 직접 지우라고 시킨 것만 적는다'),
+}
+const edits = z.array(editSchema).min(1).max(INPUT_LIMITS.edits)
+
+export const detailKinds = ['rooms', 'walls', 'openings', 'dividers', 'fixtures', 'issues'] as const
+
+export const inputSchemas = {
+  list_homes: z.strictObject({}),
+  get_home: z.strictObject({ home_id: homeId }),
+  get_home_details: z.strictObject({
+    home_id: homeId,
+    kind: z.enum(detailKinds).optional().describe('이 종류를 모두 본다'),
+    room: roomRef.optional().describe('이 방과 그 벽·문·창·설비만 본다'),
+    ids: z.array(id).min(1).max(INPUT_LIMITS.ids).optional().describe('이 요소들만 본다'),
+    offset: z.int().min(0).max(100_000).optional().describe('앞의 결과가 알려준 next_offset'),
+  }).refine((i) => i.kind !== undefined || i.room !== undefined || i.ids !== undefined, 'kind, room, ids 가운데 하나는 적습니다'),
+  create_home: z.strictObject({
+    request_id: requestId, name: name.describe('집 이름'), ceiling_height: length(1000, 20_000).optional().describe('천장고(mm). 안 적으면 2300'),
+  }),
+  rename_home: z.strictObject({ request_id: requestId, home_id: homeId, name }),
+  edit_home: z.strictObject({
+    request_id: requestId, home_id: homeId,
+    label: text(INPUT_LIMITS.label).describe('앱의 실행 취소 목록에 보일 짧은 설명. 예: 거실 옆에 침실 추가'),
+    edits, ...permissions,
+  }),
+  preview_edits: z.strictObject({ home_id: homeId, edits, ...permissions }),
+  undo_edit: z.strictObject({ request_id: requestId, home_id: homeId, batch_id: id.describe('edit_home이 돌려준 batch_id, 또는 get_home의 last_batch') }),
+} as const
+export type ToolName = keyof typeof inputSchemas
+export type InputOf<T extends ToolName> = z.infer<(typeof inputSchemas)[T]>
+
+/** 값을 그대로 되돌려 줄 때 자른다. 잘못된 입력이 결과를 길게 만들지 않게 한다. */
+const brief = (value: string, max = 40) => (value.length > max ? `${value.slice(0, max)}…` : value)
+
+type Issue = z.core.$ZodIssue
+
+function explain(issue: Issue): string {
+  switch (issue.code) {
+    case 'invalid_type': {
+      const found = issue.input === undefined || /received undefined/.test(issue.message)
+      if (found) return '꼭 적어야 합니다'
+      const expected = issue.expected as string
+      if (expected === 'int') return '소수점 없는 mm 정수로 적습니다'
+      return `${{ string: '글자', number: '숫자(따옴표 없이)', array: '목록', object: '{ } 형식', boolean: 'true 또는 false', tuple: '두 개짜리 목록' }[expected] ?? expected}로 적습니다`
+    }
+    case 'invalid_value': return `다음 가운데 하나로 적습니다: ${issue.values.slice(0, 30).map(String).join(', ')}`
+    case 'too_small':
+      if (issue.origin === 'string') return '비워 둘 수 없습니다'
+      return issue.origin === 'array' ? `${issue.minimum}개 이상 적습니다` : `${issue.minimum} 이상이어야 합니다(길이는 mm)`
+    case 'too_big':
+      if (issue.origin === 'string') return `${issue.maximum}자까지 쓸 수 있습니다`
+      return issue.origin === 'array' ? `${issue.maximum}개까지 쓸 수 있습니다. 나눠서 보냅니다`
+        : `${issue.maximum}${issue.inclusive === false ? ' 미만' : ' 이하'}여야 합니다(길이는 mm)`
+    case 'unrecognized_keys': return `모르는 항목입니다: ${issue.keys.slice(0, 5).map((k) => brief(k)).join(', ')}`
+    case 'invalid_format': return /[가-힣]/.test(issue.message) ? issue.message : '형식이 맞지 않습니다'
+    case 'custom': return issue.message
+    default: return '쓸 수 없는 값입니다'
+  }
+}
+
+export interface InputProblem {
+  /** 예: edits[0].width */
+  path: string
+  problem: string
+}
+
+/** 무엇이 왜 잘못됐는지 사람이 쓰는 말로 바꾼다. */
+export function describeProblems(issues: readonly Issue[], input: unknown, base: readonly PropertyKey[] = []): InputProblem[] {
+  return issues.flatMap((issue): InputProblem[] => {
+    const full = [...base, ...issue.path]
+    const path = full.reduce<string>((s, key) => (typeof key === 'number' ? `${s}[${key}]` : `${s}${s && '.'}${brief(String(key))}`), '') || '(입력 전체)'
+    const value = full.reduce<unknown>((v, key) => (v !== null && typeof v === 'object' && Object.hasOwn(v, key) ? (v as Record<PropertyKey, unknown>)[key] : undefined), input)
+    if (issue.code === 'invalid_union') {
+      if (issue.errors.length === 0) return [{ path, problem: `다음 가운데 하나로 적습니다: ${Object.keys(editFields).join(', ')}` }]
+      // 글자와 { } 둘 다 되는 자리다. 적은 것과 같은 형태의 설명만 돌려준다.
+      const branch = issue.errors.find((list) => !list.some((i) => i.path.length === 0 && (i.code === 'invalid_type' || i.code === 'invalid_value')))
+      if (branch) return describeProblems(branch, input, full)
+      const isPlace = issue.errors.flat().some((i) => i.code === 'invalid_value')
+      return [{ path, problem: isPlace ? '"center" 또는 {from, distance}로 적습니다' : value === undefined ? '꼭 적어야 합니다' : 'id 또는 {between:[방, 방]} 또는 {room, side}로 적습니다' }]
+    }
+    let problem = explain(issue)
+    if (issue.code === 'invalid_type' && value !== undefined && problem === '꼭 적어야 합니다') problem = '쓸 수 없는 값입니다'
+    if (issue.code === 'unrecognized_keys') {
+      const action = value !== null && typeof value === 'object' && Object.hasOwn(value, 'action') ? (value as { action: unknown }).action : undefined
+      const fields = typeof action === 'string' && Object.hasOwn(editFields, action) ? editFields[action] : undefined
+      if (fields) problem += `. ${action as string}에는 ${fields.join(', ') || '다른 항목이 없'}${fields.length > 0 ? '을(를) 쓸 수 있습니다' : '습니다'}`
+    }
+    return [{ path, problem }]
+  })
+}

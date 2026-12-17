@@ -2,6 +2,7 @@ import { applyChanges, isUserOwned, type Change } from './changes.ts'
 import { SceneError } from './errors.ts'
 import { createId } from './ids.ts'
 import { checkSceneSize } from './limits.ts'
+import { planPush, straightRun, type PushLine } from './push.ts'
 import {
   entitySchemas, findEntity, kinds, type EntityOf, type Kind, type Point, type Scene,
 } from './schema.ts'
@@ -44,8 +45,9 @@ export interface Skip {
   /**
    * - PROTECTED: 사용자가 정한 것이라 needs의 항목을 시켜야 한다.
    * - ALREADY_DRAWN: 그 자리에 이미 선이 있다.
+   * - MOVES_TOGETHER: 시키지 않은 벽이 한 직선으로 이어져 있어 함께 움직여야 한다. 그 벽도 시켜야 하며 needs에 들어 있다.
    */
-  reason: 'PROTECTED' | 'ALREADY_DRAWN'
+  reason: 'PROTECTED' | 'ALREADY_DRAWN' | 'MOVES_TOGETHER'
   needs?: Required<Permissions>
 }
 
@@ -435,13 +437,96 @@ function moveNodes(
       return []
     }
   }
-  const changes = shifted.flatMap(({ original, current, patch }) => [
-    ...editFields(scene, original.kind, original.id, patch, origin,
-      (Object.keys(patch) as End[]).filter((end) => !isNamed(original, end))),
-    ...(original.kind === 'walls' ? followOpenings(scene, original, current, origin) : []),
-  ])
+  const changes = shifted.flatMap(({ original, current, patch }) => moveEnds(scene, original, current, patch, origin, (end) => isNamed(original, end)))
   const after = applyChanges(scene, changes)
   checkJoined(linesOf(scene, levelId), linesOf(after, levelId), origin)
+  checkSize(after, origin)
+  return [...changes, ...followRooms(scene, after, levelId, origin)]
+}
+
+/** 선의 끝을 옮기고 거기 붙은 문·창을 맞춘다. 시키지 않은 끝은 따라 움직인 것으로 알린다. */
+function moveEnds(
+  scene: Scene, before: Line, after: Line, patch: { start?: Point; end?: Point }, origin: EditOrigin, isNamed: (end: End) => boolean,
+): Change[] {
+  return [
+    ...editFields(scene, before.kind, before.id, patch, origin, (Object.keys(patch) as End[]).filter((end) => !isNamed(end))),
+    ...(before.kind === 'walls' ? followOpenings(scene, before, after, origin) : []),
+  ]
+}
+
+const pushLines = (scene: Scene, levelId: string): PushLine[] => linesOf(scene, levelId)
+  .filter((l) => distance(l.start, l.end) > TOLERANCE)
+  .map((l) => ({ ...l, thickness: l.kind === 'walls' ? getEntity(scene, 'walls', l.id).thickness : 0 }))
+
+export interface LineRef {
+  kind: LineKind
+  id: string
+}
+
+function findPushLines(scene: Scene, named: readonly LineRef[]) {
+  const [first] = named
+  if (!first) throw new SceneError('INVALID', '밀 벽이 없습니다')
+  const { levelId } = getEntity(scene, first.kind, first.id)
+  const lines = pushLines(scene, levelId)
+  const run = [...new Set(named.map(({ kind, id }) => {
+    getEntity(scene, kind, id)
+    const line = lines.find((l) => l.kind === kind && l.id === id)
+    if (!line) throw new SceneError('INVALID', `${id}: 같은 층에 있고 길이가 있는 벽만 함께 밀 수 있습니다`)
+    return line
+  }))]
+  return { levelId, lines, run }
+}
+
+/**
+ * pushWalls로 named를 밀 때 함께 밀어야 하는 선들. named도 들어 있다.
+ * 한 직선으로 이어진 벽은 그 사이에 가로지르는 벽이 없으면 따로 밀 수 없다. 하나만 밀면 다른 하나가 기운다.
+ */
+export const linesPushedTogether = (scene: Scene, named: readonly LineRef[]): LineRef[] => {
+  const { lines, run } = findPushLines(scene, named)
+  return straightRun(lines, run).map(({ kind, id }) => ({ kind, id }))
+}
+
+/**
+ * 한 직선 위의 벽이나 경계선을 직각 방향으로 민다. delta에서 벽과 나란한 성분은 버린다.
+ * moveLine과 달리 어떤 벽도 기울지 않는다. 만나는 벽은 제 선을 따라 늘거나 줄기만 하고,
+ * 한 직선으로 이어진 옆 벽은 가로지르는 벽이 있으면 제자리에 남는다. 대신 다음은 거절한다(SceneError INVALID).
+ * - 다른 벽에 걸리거나, 벽의 끝을 지나치거나, 남는 길이가 없는 이동
+ * - 경계선만 밀어서 벽이 떨어지는 이동
+ *
+ * linesPushedTogether의 선을 모두 시켜야 한다. 사용자의 편집이면 빠진 선이 있을 때 거절하므로, 화면에서는 그 목록을 넘긴다.
+ * origin이 사용자가 아니면 빠진 선을 onSkip(MOVES_TOGETHER)으로 알리고 아무것도 옮기지 않는다.
+ * 양 끝이 모두 허용된 선은 시킨 것으로 본다.
+ */
+export function pushWalls(
+  scene: Scene, named: readonly LineRef[], delta: Point, origin: EditOrigin = USER,
+): Change[] {
+  const { levelId, lines, run: asked } = findPushLines(scene, named)
+  const run = straightRun(lines, asked)
+  const granted = (line: PushLine, end: End) => isGranted(origin, line.kind, line.id, end)
+  const missing = run.filter((l) => !asked.includes(l) && !(granted(l, 'start') && granted(l, 'end')))
+  if (isUser(origin) && missing[0]) {
+    throw new SceneError('INVALID', `${missing[0].id}도 함께 밀어야 합니다`)
+  }
+  const needs = run.flatMap((line) => (['start', 'end'] as const)
+    .filter((end) => !isUser(origin) && !granted(line, end)
+      && (missing.includes(line) || isUserOwned(getEntity(scene, line.kind, line.id), end)))
+    .map((field) => ({ kind: line.kind, id: line.id, field })))
+
+  const { moved } = planPush(lines, run, delta)
+  if (moved.size === 0) return []
+  if (needs.length > 0) {
+    const [{ kind, id }] = asked as [PushLine]
+    origin.onSkip?.({
+      action: 'move', kind, id, reason: missing.length > 0 ? 'MOVES_TOGETHER' : 'PROTECTED', needs: { overwrite: needs, remove: [] },
+    })
+    return []
+  }
+  const changes = [...moved].flatMap(([line, to]) => {
+    const patch: { start?: Point; end?: Point } = {}
+    for (const end of ['start', 'end'] as const) if (distance(line[end], to[end]) > 0) patch[end] = to[end]
+    return moveEnds(scene, line, { ...line, ...to }, patch, origin, () => run.includes(line))
+  })
+  const after = applyChanges(scene, changes)
   checkSize(after, origin)
   return [...changes, ...followRooms(scene, after, levelId, origin)]
 }
@@ -521,43 +606,47 @@ function followRooms(before: Scene, after: Scene, levelId: string, origin: EditO
   return changes
 }
 
+/** 벽을 나눈다. splitLine과 같다. */
+export const splitWall = (scene: Scene, wallId: string, offset: number, newId?: string, origin?: EditOrigin): Change[] =>
+  splitLine(scene, 'walls', wallId, offset, newId, origin)
+
 /**
- * 벽을 start에서 offset만큼 떨어진 곳에서 나눈다. 앞부분이 기존 id를 유지한다.
- * origin이 사용자가 아니면 기존 벽의 end가 시킨 항목이다. 새 벽은 나머지 값과 그 출처를 이어받는다.
+ * 벽이나 경계선을 start에서 offset만큼 떨어진 곳에서 나눈다. 앞부분이 기존 id를 유지한다.
+ * origin이 사용자가 아니면 기존 선의 end가 시킨 항목이다. 새 선은 나머지 값과 그 출처를 이어받는다.
  */
-export function splitWall(
-  scene: Scene, wallId: string, offset: number, newId = createId(), origin: EditOrigin = USER,
+export function splitLine(
+  scene: Scene, kind: LineKind, id: string, offset: number, newId = createId(), origin: EditOrigin = USER,
 ): Change[] {
-  const wall = getEntity(scene, 'walls', wallId)
-  const total = distance(wall.start, wall.end)
+  const line = getEntity(scene, kind, id)
+  const total = distance(line.start, line.end)
   const point = roundPoint({
-    x: wall.start.x + ((wall.end.x - wall.start.x) * offset) / total,
-    y: wall.start.y + ((wall.end.y - wall.start.y) * offset) / total,
+    x: line.start.x + ((line.end.x - line.start.x) * offset) / total,
+    y: line.start.y + ((line.end.y - line.start.y) * offset) / total,
   })
-  if (!(offset > 0 && offset < total) || near(point, wall.start) || near(point, wall.end)) {
-    throw new SceneError('INVALID', '나눌 위치가 벽 끝이거나 벽 밖입니다')
+  if (!(offset > 0 && offset < total) || near(point, line.start) || near(point, line.end)) {
+    throw new SceneError('INVALID', kind === 'walls' ? '나눌 위치가 벽 끝이거나 벽 밖입니다' : '나눌 위치가 경계선 끝이거나 경계선 밖입니다')
   }
-  const granted = isGranted(origin, 'walls', wallId, 'end')
-  if (!isUser(origin) && !granted && isUserOwned(wall, 'end')) {
-    protect(origin, 'split', 'walls', wallId, { overwrite: [{ kind: 'walls', id: wallId, field: 'end' }] })
+  const granted = isGranted(origin, kind, id, 'end')
+  if (!isUser(origin) && !granted && isUserOwned(line, 'end')) {
+    protect(origin, 'split', kind, id, { overwrite: [{ kind, id, field: 'end' }] })
     return []
   }
-  const { start: _, ...inherited } = wall.provenance ?? {}
-  const { provenance: __, ...rest } = wall
+  const { start: _, ...inherited } = line.provenance ?? {}
+  const { provenance: __, ...rest } = line
   const provenance = isUser(origin) || granted ? inherited : { ...inherited, start: recordOf(origin) }
-  const changes = putNew(scene, 'walls', {
+  const changes = putNew(scene, kind, {
     ...rest, id: newId, start: point,
     ...(Object.keys(provenance).length > 0 && { provenance }),
   })
   const withNew = applyChanges(scene, changes)
-  changes.push(...editFields(withNew, 'walls', wallId, { end: point }, origin))
+  changes.push(...editFields(withNew, kind, id, { end: point }, origin))
 
-  const cut = distance(wall.start, point)
+  const cut = distance(line.start, point)
   for (const opening of Object.values(scene.openings)) {
     const { position } = opening
-    if (position.wallId !== wallId) continue
+    if (position.wallId !== id) continue
     // 기울어진 벽에서는 좌표 반올림만큼 어긋날 수 있다.
-    const span = openingSpan(wall, opening)
+    const span = openingSpan(line, opening)
     if (span.offset + span.width <= cut + TOLERANCE / 2) continue
     if (span.offset < cut - TOLERANCE / 2) {
       throw new SceneError('INVALID', '문이나 창이 있는 위치에서는 벽을 나눌 수 없습니다')
@@ -568,20 +657,20 @@ export function splitWall(
   }
 
   // 기울어진 벽은 나눈 점을 반올림하면서 살짝 꺾인다. 중간에 닿아 있던 벽이 떨어지면 다시 붙인다.
-  const halves = [{ start: wall.start, end: point }, { start: point, end: wall.end }]
-  for (const line of linesOf(scene, wall.levelId)) {
-    if (line.id === wallId) continue
+  const halves = [{ start: line.start, end: point }, { start: point, end: line.end }]
+  for (const other of linesOf(scene, line.levelId)) {
+    if (other.id === id) continue
     const patch: { start?: Point; end?: Point } = {}
     for (const end of ['start', 'end'] as const) {
-      const p = line[end]
-      if (distanceToSegment(p, wall) > TOLERANCE) continue
+      const p = other[end]
+      if (distanceToSegment(p, line) > TOLERANCE) continue
       const [closest] = halves.toSorted((a, b) => distanceToSegment(p, a) - distanceToSegment(p, b))
       if (distanceToSegment(p, closest!) > TOLERANCE) patch[end] = nearestOn(p, closest!)
     }
-    if (patch.start || patch.end) changes.push(...editFields(scene, line.kind, line.id, patch, origin, Object.keys(patch)))
+    if (patch.start || patch.end) changes.push(...editFields(scene, other.kind, other.id, patch, origin, Object.keys(patch)))
   }
-  const after = linesOf(applyChanges(scene, changes), wall.levelId)
-  checkJoined(linesOf(scene, wall.levelId), after, origin, { [wallId]: [wallId, newId] })
+  const after = linesOf(applyChanges(scene, changes), line.levelId)
+  checkJoined(linesOf(scene, line.levelId), after, origin, { [id]: [id, newId] })
   return changes
 }
 
