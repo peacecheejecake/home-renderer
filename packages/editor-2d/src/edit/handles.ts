@@ -21,6 +21,9 @@ const SPACING = 2 * HANDLE_REACH.touch
 /** 이보다 가까운 원래 자리까지 잡으면 마우스로도 가운데를 잡기 어렵다. */
 const EDGE_SPACING = 4 * HANDLE_REACH.mouse
 
+/** 손잡이가 화면 안에 다 보이려면 가장자리에서 떨어져야 하는 거리(px) */
+const EDGE = 12
+
 const along = (a: Point, b: Point, t: number): Point => ({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
 
 /** 두 끝의 손잡이. 가까우면 바깥쪽으로 벌려, 그 사이에 몸통을 잡을 자리를 손가락 하나만큼 남긴다. */
@@ -73,10 +76,13 @@ export function handlesOf(scene: Scene, levelId: string, selection: Selection, v
         ...(extra === 0 && half * 2 >= EDGE_SPACING && { edge: from }),
       }
     }
+    // 돌리기는 잡은 자리에서 움직인 각도만큼이라 어느 쪽에 두어도 같다. 앞쪽이 화면 밖이면 뒤쪽에 둔다.
+    const inside = ({ at }: { at: Point }) => at.x >= EDGE && at.x <= view.width - EDGE && at.y >= EDGE && at.y <= view.height - EDGE
+    const [front, back] = [out('front', SPACING), out('back', SPACING)]
     return [
       ...(['left', 'right', 'front', 'back'] as const).map((side): Handle => (
         { target: { type: 'fixture-side', id, side }, shape: 'side', ...out(side, 0) })),
-      { target: { type: 'fixture-rotate', id }, shape: 'rotate', ...out('front', SPACING) },
+      { target: { type: 'fixture-rotate', id }, shape: 'rotate', ...(inside(back) && !inside(front) ? back : front) },
     ]
   }
   return []

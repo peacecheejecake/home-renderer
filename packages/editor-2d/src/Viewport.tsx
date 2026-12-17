@@ -60,6 +60,11 @@ interface Props {
   compact?: boolean
   /** 전체 보기에서 비워 둘 위쪽 높이(px) */
   insetTop?: number
+  /**
+   * 주면 높이만 바뀔 때 가운데가 아니라 위쪽을 기준으로 그림을 제자리에 둔다. 아래에서 시트가 올라와도 보던 곳이 움직이지 않는다.
+   * 그 자리에서 꼭 보여야 할 것이 가려지면 그림을 위로 올릴 거리(px, 내리려면 음수)를 돌려준다.
+   */
+  settle?: ((view: PlanViewport) => number) | undefined
   controls?: ReactNode
   /** 화면 낭독기에 알릴 현재 상태 */
   status?: string
@@ -114,7 +119,7 @@ export function IconButton({ label, path, onClick }: { label: string; path: stri
 
 /** 확대·축소·이동과 포인터, 키보드 입력을 맡는 SVG 화면. 평면도와 미니맵이 함께 쓴다. */
 export function Viewport({
-  label, hint, resetKey, bounds, holdBounds, handler, compact = false, insetTop = 0, controls, status, ref, children,
+  label, hint, resetKey, bounds, holdBounds, handler, compact = false, insetTop = 0, settle, controls, status, ref, children,
 }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
@@ -137,9 +142,13 @@ export function Viewport({
   const view = camera && createViewport(camera, size)
 
   // 한 번 그리기 전에 입력이 여러 번 들어올 수 있으므로 최신 값은 ref로 이어서 계산한다.
-  const live = useRef({ camera, size, bounds, handler, resetKey, reserved, insetTop })
+  const live = useRef({ camera, size, bounds, handler, resetKey, reserved, insetTop, settle })
   const gesture = useRef<Gesture>({ mode: 'idle' })
   const pointers = useRef(new Map<number, Point>())
+  /** 화면 아래쪽 가장자리의 자리(페이지의 px) */
+  const lastEdge = useRef(0)
+  /** settle이 옮긴 결과와 거리. 그 뒤로 화면을 움직이지 않았으면 다음에 크기가 바뀔 때 되돌린다. */
+  const settled = useRef<{ camera: Camera; lift: number } | null>(null)
 
   // 조작 중에 도구가 바뀌거나 화면이 사라지면 하던 조작을 취소한다. live가 새 값으로 바뀌기 전에 실행된다.
   useLayoutEffect(
@@ -149,9 +158,30 @@ export function Viewport({
     },
     [handler.id, resetKey],
   )
+  /** 사용자가 화면이나 요소에 손을 대어 전체 보기를 벗어났는지 */
+  const held = useRef(false)
   useLayoutEffect(() => {
-    live.current = { camera, size, bounds, handler, resetKey, reserved, insetTop }
+    held.current = state.camera !== null
+    live.current = { camera, size, bounds, handler, resetKey, reserved, insetTop, settle }
   })
+
+  const holdTop = (next: ScreenSize) => {
+    const { size, camera, settle } = live.current
+    const edge = root.current!.getBoundingClientRect().bottom
+    // 위쪽에서 안내가 나타나거나 사라진 것이면 아래쪽 가장자리가 그대로다. 그때는 아래쪽을 기준으로 해야 그림이 제자리다.
+    const fromTop = Math.abs(edge - lastEdge.current) < 1
+    lastEdge.current = edge
+    // 손대기 전에는 전체 보기가 새 크기에 맞춘다.
+    if (!size || !camera || !settle || !held.current || size.width !== next.width || size.height === next.height) return
+    const back = settled.current?.camera === camera ? settled.current.lift : 0
+    const down = (px: number, from: Camera): Camera => ({ ...from, center: { x: from.center.x, y: from.center.y + px / from.scale } })
+    const anchored = down(((next.height - size.height) / 2) * (fromTop ? -1 : 1) - back, camera)
+    const lift = settle(createViewport(anchored, next))
+    const moved = down(lift, anchored)
+    settled.current = { camera: moved, lift }
+    live.current.size = next
+    setCamera(moved)
+  }
 
   useLayoutEffect(() => {
     const element = root.current!
@@ -159,6 +189,7 @@ export function Viewport({
       const { clientWidth: width, clientHeight: height } = element
       // 숨겨져 있는 동안에는 이전 크기를 그대로 둔다.
       if (width > 0 && height > 0) {
+        holdTop({ width, height })
         setSize((old) => (old?.width === width && old.height === height ? old : { width, height }))
       }
     }

@@ -27,7 +27,41 @@ const STYLE = `
 .hr2d-action[data-main] { background: #2563eb; border-color: #2563eb; color: #fff; }
 .hr2d-action[data-danger] { border-color: #b91c1c; color: #b91c1c; }
 .hr2d-icon { padding: 0; }
+.hr2d-arrows { flex-wrap: nowrap; }
 @media (max-width: 480px) { .hr2d-group input { width: 4.6em; } }
+/* 좁은 화면: 고르기 전부터 같은 높이의 띠를 차지한다. 고를 때 커지면 방금 누른 요소를 덮는다. */
+.hr2d-small { left: 8px; right: 8px; top: 4px; }
+.hr2d-small .hr2d-card { position: relative; width: 100%; min-height: 48px; gap: 4px; padding: 3px 4px; }
+.hr2d-small :is(.hr2d-tools, .hr2d-group:not(.hr2d-arrows)) { display: contents; }
+.hr2d-small .hr2d-text { display: block; flex: 1 1 0; min-width: 0; max-height: 42px; overflow-y: auto; padding: 1px 4px; box-sizing: border-box;
+  font-size: 12px; line-height: 13px; word-break: keep-all; overflow-wrap: anywhere; }
+.hr2d-small .hr2d-lengths { font-size: inherit; }
+/* 자리가 하나뿐이라 가장 급한 것만 보인다. 나머지도 화면 낭독기는 읽는다. */
+.hr2d-small .hr2d-unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hr2d-small .hr2d-action { flex: none; padding: 0 6px; font-size: 13px; line-height: 15px; word-break: keep-all; }
+.hr2d-small .hr2d-tools .hr2d-action { max-width: 64px; }
+.hr2d-small .hr2d-tools .hr2d-action:has(small) { max-width: none; }
+.hr2d-small .hr2d-action small { display: block; font-size: 11px; }
+.hr2d-small .hr2d-card > .hr2d-action { order: -1; }
+.hr2d-small label { gap: 4px; }
+.hr2d-small .hr2d-group input { width: 4.6em; }
+.hr2d-small select { flex: 1 1 96px; min-width: 0; }
+.hr2d-small[data-field] .hr2d-text { order: 1; flex-basis: 100px; }
+/* 속성 시트를 펼친 것처럼 낮은 화면: 입력도 한 줄에 담고, 알릴 것이 있을 때만 그 아래에 한 줄을 더한다. */
+.hr2d-short { top: 2px; }
+.hr2d-short .hr2d-card { min-height: 42px; padding: 1px 4px; gap: 0 3px; }
+.hr2d-short .hr2d-text { max-height: 40px; padding: 0 4px; }
+.hr2d-short[data-field] .hr2d-text { flex-basis: 100%; max-height: 15px; }
+.hr2d-short select { flex: 2 1 44px; min-width: 44px; padding: 0 1px; }
+.hr2d-short label { flex: 1 1 76px; min-width: 0; font-size: 13px; }
+.hr2d-short .hr2d-group input { flex: 1 1 48px; width: 48px; min-width: 0; max-width: 100px; padding: 0 4px; }
+.hr2d-short .hr2d-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.hr2d-short .hr2d-arrows { gap: 0; }
+/* 시트가 열려 있으면 그림 위에 남기는 것도 그 아래를 누르고 끌 수 있게 한다. */
+.hr2d-quiet { top: 2px; }
+.hr2d-quiet .hr2d-card { width: auto; min-height: 0; padding: 1px 4px; pointer-events: none; }
+.hr2d-quiet .hr2d-text { flex: 0 1 auto; }
+.hr2d-quiet[data-empty] .hr2d-card { padding: 0; background: none; box-shadow: none; }
 .hr2d-action:focus-visible, .hr2d-group input:focus-visible, .hr2d-group select:focus-visible { outline: 3px solid #2563eb; outline-offset: 1px; }
 `
 
@@ -41,6 +75,8 @@ export function parseLength(text: string): number | null {
 
 export interface PanelAction {
   label: string
+  /** 이름 뒤에 붙는 설명. 좁은 화면에서는 이름 아래에 작게 보인다. */
+  note?: string | undefined
   onPress(): void
   danger?: boolean
 }
@@ -75,7 +111,20 @@ const arrows: { label: string; direction: Point; path: string }[] = [
   { label: '오른쪽으로', direction: { x: 1, y: 0 }, path: 'M3 9h12M10 4l5 5-5 5' },
 ]
 
+/** 안내를 놓을 자리. small은 휴대폰 크기, short는 그중 속성 시트 등으로 낮아진 것이다. */
+export type PanelSize = 'wide' | 'small' | 'short'
+
+/**
+ * 휴대폰인지는 창의 크기로 본다. 넓은 화면에서 3D와 나란히 놓은 평면도도 휴대폰만큼 좁다.
+ * 평면도가 낮을 때 안내가 두 줄(96px)이면 3분의 1을 넘게 덮으므로 한 줄로 줄인다.
+ */
+export const panelSize = (height: number): PanelSize =>
+  !window.matchMedia('(max-width: 800px), (max-width: 1099px) and (max-height: 480px)').matches ? 'wide' : height >= 288 ? 'small' : 'short'
+
 interface Props {
+  size: PanelSize
+  /** 벽의 길이와 알림만 작게 보여준다. */
+  quiet: boolean
   guide: string
   caption: string
   /** 벽의 중심선과 안목 길이 */
@@ -90,7 +139,7 @@ interface Props {
 }
 
 /** 도구의 사용법, 지금 치수, 도구에 딸린 입력. 화면 위쪽에 얹는다. */
-export function Panel({ guide, caption, lengths, message, field, onDirection, actions, finish, onResize }: Props) {
+export function Panel({ size, quiet, guide, caption, lengths, message, field, onDirection, actions, finish, onResize }: Props) {
   const card = useRef<HTMLDivElement>(null)
   const messageId = useId()
   const invalid = field !== undefined && field.text !== '' && parseLength(field.text) === null
@@ -99,15 +148,18 @@ export function Panel({ guide, caption, lengths, message, field, onDirection, ac
     observer.observe(card.current!)
     return () => observer.disconnect()
   }, [])
+  const small = size !== 'wide'
+  const shown = message?.text ? 'message' : caption || lengths ? 'status' : 'guide'
+  const textClass = (part: typeof shown) => (!small ? '' : part === shown && !(part === 'guide' && (quiet || (size === 'short' && field))) ? ' hr2d-text' : ' hr2d-unseen')
   return (
-    <div className="hr2d-panel">
+    <div className={`hr2d-panel${small ? ' hr2d-small' : ''}${size === 'short' ? ' hr2d-short' : ''}${quiet ? ' hr2d-quiet' : ''}`} data-empty={quiet && shown === 'guide' ? '' : undefined} data-field={field ? '' : undefined}>
       <style href="home-renderer-editor-2d-panel" precedence="default">{STYLE}</style>
       <div ref={card} className="hr2d-card" role="group" aria-label="편집 도구">
-        <p>{guide}</p>
+        <p className={textClass('guide').trim() || undefined}>{guide}</p>
         {finish && <Action action={finish} main />}
         {/* 위아래로 쌓아도 버튼 한 줄의 높이라서, 안내가 평면도를 더 가리지 않는다. */}
         {(caption || lengths) && (
-          <div className="hr2d-status">
+          <div className={`hr2d-status${textClass('status')}`}>
             {caption && <p className="hr2d-caption" data-part="caption">{caption}</p>}
             {lengths && <p className="hr2d-lengths" data-part="lengths">{lengths}</p>}
           </div>
@@ -125,7 +177,7 @@ export function Panel({ guide, caption, lengths, message, field, onDirection, ac
                 {Object.entries(bases).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
               </select>
             )}
-            <label>{field.label}
+            <label><span className="hr2d-name">{field.label}</span>
               <input ref={field.ref} value={field.text} placeholder={field.placeholder} inputMode="decimal" autoComplete="off"
                 aria-invalid={invalid} aria-describedby={messageId} onChange={(e) => field.onChange(e.target.value)}
                 onKeyDown={(e) => {
@@ -139,21 +191,25 @@ export function Panel({ guide, caption, lengths, message, field, onDirection, ac
               mm
             </label>
             {field.submit && <Action action={{ label: field.submit, onPress: field.onSubmit }} main />}
-            {onDirection && arrows.map(({ label, direction, path }) => (
-              <button key={label} type="button" className="hr2d-action hr2d-icon" aria-label={`${label} 그리기`} title={`${label} 그리기`}
-                onClick={() => onDirection(direction)}>
-                <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2"
-                  strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>
-              </button>
-            ))}
+            {onDirection && (
+              <div className="hr2d-group hr2d-arrows">
+                {arrows.map(({ label, direction, path }) => (
+                  <button key={label} type="button" className="hr2d-action hr2d-icon" aria-label={`${label} 그리기`} title={`${label} 그리기`}
+                    onClick={() => onDirection(direction)}>
+                    <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2"
+                      strokeLinecap="round" strokeLinejoin="round"><path d={path} /></svg>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
         {actions.length > 0 && (
-          <div className="hr2d-group">
-            {actions.map((action) => <Action key={action.label} action={action} />)}
+          <div className="hr2d-group hr2d-tools">
+            {actions.map((action) => <Action key={action.label} action={action} stack={small} />)}
           </div>
         )}
-        <p id={messageId} role="status" className="hr2d-message" data-part="message" data-error={message?.error ? '' : undefined}>
+        <p id={messageId} role="status" className={`hr2d-message${textClass('message')}`} data-part="message" data-error={message?.error ? '' : undefined}>
           {message?.text}
         </p>
       </div>
@@ -161,7 +217,7 @@ export function Panel({ guide, caption, lengths, message, field, onDirection, ac
   )
 }
 
-const Action = ({ action: { label, onPress, danger }, main }: { action: PanelAction; main?: boolean }) => (
+const Action = ({ action: { label, note, onPress, danger }, main, stack }: { action: PanelAction; main?: boolean; stack?: boolean }) => (
   <button type="button" className="hr2d-action" data-main={main ? '' : undefined} data-danger={danger ? '' : undefined}
-    onClick={onPress}>{label}</button>
+    onClick={onPress}>{note && stack ? <>{label}<small>{` ${note}`}</small></> : note ? `${label} ${note}` : label}</button>
 )

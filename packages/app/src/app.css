@@ -264,8 +264,10 @@ input[role=switch]:checked::after { left: 18px; }
   .sheet-toggle b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sheet-toggle span { color: var(--accent-ink); white-space: nowrap; }
   .editor[data-view='3d'] .sheet-toggle { padding-bottom: env(safe-area-inset-bottom); }
-  .side-body { order: 6; display: none; flex: 0 1 auto; max-height: 52dvh; overflow-y: auto; border-top: 1px solid var(--line); }
+  .side-body { order: 6; display: none; flex: none; height: 44dvh; overflow-y: auto; border-top: 1px solid var(--line); }
+  /* 고른 것에 따라 시트의 높이가 달라지면 평면도가 움직이고, 시트를 여닫는 버튼이 평면도를 누른 손가락 아래로 올라온다. */
   .editor[data-sheet] .side-body { display: block; }
+  .editor[data-sheet] .wall-options + .side-body { height: calc(44dvh - 53px); }
   .side-body > h2 { display: none; }
   .toolbar { order: 7; flex-direction: row; width: auto; gap: 0; padding: 4px max(4px, env(safe-area-inset-right)) max(4px, env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left)); border-right: 0; border-top: 1px solid var(--line); }
   .toolbar > * { flex: 1 1 0; min-width: 0; }

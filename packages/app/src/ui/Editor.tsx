@@ -43,6 +43,8 @@ type Dialog =
 
 /** 나란히 보려면 두 화면이 모두 쓸 만한 폭이어야 한다. CSS의 경계와 같다. */
 const WIDE = '(min-width: 1100px)'
+/** 속성이 아래에서 펼쳐지는 화면. app.css의 '좁은 화면'과 같은 조건이다. 휴대폰을 눕히면 펼쳐 두었어도 속성이 옆으로 옮겨 간다. */
+const SHEET = '(max-width: 800px) and (min-height: 481px), (max-width: 560px)'
 const MAX_ISSUES = 100
 
 function useMatch(query: string) {
@@ -87,6 +89,7 @@ export function Editor({ home: { session, images, tool: firstTool }, platform, o
   const view = chosenView === 'split' && !wide ? 'plan' : chosenView
   const [three] = useState(() => new Store<ThreeState>({ mode: 'orbit', viewpoint: null }))
   const [sheet, setSheet] = useState(false)
+  const sheetLayout = useMatch(SHEET)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [skipped, setSkipped] = useState<readonly GuideStep[]>([])
   const [photoProgress, setPhotoProgress] = useState<string | null>(null)
@@ -323,7 +326,7 @@ export function Editor({ home: { session, images, tool: firstTool }, platform, o
           <Guard what="평면도">
           {underlay && underlayUrl === undefined ? <p className="part-message" role="status">평면도를 불러오는 중입니다…</p> : (
             <PlanEditor ref={plan} scene={scene} levelId={levelId} selection={selection} onSelect={select}
-              tool={tool.type === 'wall' ? { type: 'wall', thickness } : tool} onExitTool={() => setTool({ type: 'select' })}
+              tool={tool.type === 'wall' ? { type: 'wall', thickness } : tool} onExitTool={() => setTool({ type: 'select' })} detailsShown={sheet && sheetLayout}
               onChange={(changes, { label }) => session.edit(changes, label)}
               snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity} />
           )}

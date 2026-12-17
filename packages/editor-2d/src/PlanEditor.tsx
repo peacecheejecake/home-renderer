@@ -13,9 +13,10 @@ import {
 } from './edit/edits.ts'
 import { HANDLE_REACH, handleAt, handlesOf } from './edit/handles.ts'
 import { Overlay } from './edit/Overlay.tsx'
-import { Panel, parseLength, type LengthField, type PanelAction } from './edit/Panel.tsx'
+import { Panel, panelSize, parseLength, type LengthField, type PanelAction, type PanelSize } from './edit/Panel.tsx'
 import { elementName } from './plan.ts'
 import { PlanView, usePlanViewport, type PlanPointerEvent, type PlanTool, type PlanViewProps } from './PlanView.tsx'
+import type { PlanViewport } from './camera.ts'
 import type { ViewportHandle } from './Viewport.tsx'
 
 /** 지금 쓰는 도구. 앱의 도구 모음이 고른다. */
@@ -49,7 +50,7 @@ export interface PlanEditorHandle extends ViewportHandle {
   removeSelection(): void
 }
 
-export interface PlanEditorProps extends Omit<PlanViewProps, 'tool' | 'hint' | 'insetTop' | 'ref'> {
+export interface PlanEditorProps extends Omit<PlanViewProps, 'tool' | 'hint' | 'insetTop' | 'settle' | 'ref'> {
   tool: EditorTool
   /**
    * 끝난 동작 하나의 변경. 한 번에 적용하고 한 번에 취소한다. 벽은 한 구간이 한 동작이다.
@@ -60,6 +61,11 @@ export interface PlanEditorProps extends Omit<PlanViewProps, 'tool' | 'hint' | '
   snap?: Partial<EditorSnapSettings> | undefined
   /** 할 일이 없는 도구에서 Esc를 눌렀을 때. 보통 선택 도구로 바꾼다. */
   onExitTool?: (() => void) | undefined
+  /**
+   * 고른 요소의 이름, 크기, 삭제 버튼을 앱이 펼쳐 보여주고 있는지. 휴대폰에서는 그만큼 평면도가 낮아지므로,
+   * 선택 도구의 안내를 벽의 길이와 오류만 남기고 감춘다. 화면 낭독기는 그대로 읽는다.
+   */
+  detailsShown?: boolean | undefined
   ref?: Ref<PlanEditorHandle> | undefined
 }
 
@@ -68,8 +74,13 @@ const SNAP_DISTANCE = 10
 const TOUCH_REACH = 1.6
 const DEFAULT_THICKNESS = 100
 const DRAG_THRESHOLD = { mouse: 4, touch: 8 }
-/** 안내가 덮는 높이. 전체 보기에서 비워 둔다. 안내의 높이가 바뀔 때마다 화면이 움직이지 않도록 고정한다. */
-const PANEL_HEIGHT = 64
+/**
+ * 안내가 덮는 높이. 전체 보기에서 비워 둔다. 안내의 높이가 바뀔 때마다 화면이 움직이지 않도록 고정한다.
+ * 휴대폰에서는 맨 위 요소의 바깥으로 벌려 놓은 손잡이가 들어갈 자리도 둔다. 낮은 화면에는 그럴 여유가 없다.
+ */
+const PANEL_HEIGHT: Record<PanelSize, number> = { wide: 64, small: 80, short: 44 }
+/** 손잡이의 가운데에서 가장자리까지(px) */
+const HANDLE_SIZE = 12
 
 interface Pointer {
   point: Point
@@ -155,7 +166,7 @@ const sameRef = (a: ElementRef | null, b: ElementRef | null) => a?.kind === b?.k
  * 장면과 선택, 도구는 앱이 가진다. 하던 조작은 이 컴포넌트만 알고, 끝난 동작만 onChange로 알린다.
  */
 export function PlanEditor({
-  scene, levelId, selection, onSelect, tool, onChange, snap, onExitTool, children, ref, ...viewProps
+  scene, levelId, selection, onSelect, tool, onChange, snap, onExitTool, detailsShown = false, children, ref, ...viewProps
 }: PlanEditorProps) {
   const key = [levelId, tool.type, 'kind' in tool ? tool.kind : ''].join('/')
   const [stored, setStored] = useState(() => initialState(key))
@@ -177,6 +188,18 @@ export function PlanEditor({
   useLayoutEffect(() => {
     if (live.current.key !== key) live.current = state
   })
+  const [size, setSize] = useState<PanelSize>('wide')
+  useLayoutEffect(() => {
+    const measure = () => {
+      const { clientWidth, clientHeight } = root.current!
+      // 3D만 보는 동안에는 숨겨져 있어 크기가 0이다.
+      if (clientWidth > 0 && clientHeight > 0) setSize(panelSize(clientHeight))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(root.current!)
+    return () => observer.disconnect()
+  }, [])
   const update = (patch: Partial<State>) => {
     live.current = { ...live.current, ...patch }
     setStored(live.current)
@@ -556,6 +579,17 @@ export function PlanEditor({
     removeSelection,
   }))
 
+  const quiet = size !== 'wide' && detailsShown && tool.type === 'select'
+  /** 시트가 열리고 닫힐 때 고른 요소의 손잡이가 안내와 시트 사이에 보이게 한다. 다 들어가지 않으면 위쪽을 먼저 보인다. */
+  const settle = (next: PlanViewport): number => {
+    const ys = editing ? handlesOf(scene, levelId, selection, next).map((h) => h.at.y) : []
+    if (ys.length === 0) return 0
+    const above = Math.min(...ys) - HANDLE_SIZE - (!quiet ? 52 : selection?.kind === 'walls' ? 36 : 0)
+    const below = Math.max(...ys) + HANDLE_SIZE - next.height
+    if (below > 0) return Math.max(0, Math.min(below, above))
+    return above < 0 ? Math.max(above, below) : 0
+  }
+
   // ── 안내와 입력 ──
   const chain = liveChain(state.chain, scene)
   /** 손가락으로 자리를 맞추는 동안에는 입력을 감춰 화면을 넓게 쓴다. */
@@ -575,7 +609,7 @@ export function PlanEditor({
       run('벽에 붙이기', () => attachFixtureEdit(scene, id))
     }
     const count = kind === 'walls' ? openingsOn(scene, id) : 0
-    actions.push({ label: count > 0 ? `삭제 (딸린 문·창 ${count}개 포함)` : '삭제', onPress: removeSelection, danger: true })
+    actions.push({ label: '삭제', note: count > 0 ? `(딸린 문·창 ${count}개 포함)` : undefined, onPress: removeSelection, danger: true })
   }
   const textField = (rest: Pick<LengthField, 'label' | 'placeholder' | 'onSubmit'> & { submit?: string }): LengthField => ({
     ...rest, text, ref: input, onChange: (text) => update({ text, message: null }),
@@ -631,17 +665,17 @@ export function PlanEditor({
     <div ref={root} style={{ position: 'relative', width: '100%', height: '100%' }}
       onKeyUp={(event) => { if (steps[event.key]) applyNudge() }} onBlur={applyNudge}>
       <PlanView {...viewProps} ref={view} scene={preview} levelId={levelId} selection={selection} onSelect={onSelect}
-        tool={planTool} hint={hint} insetTop={PANEL_HEIGHT}>
+        tool={planTool} hint={hint} insetTop={PANEL_HEIGHT[size]} settle={size === 'wide' ? undefined : settle}>
         <EditorOverlay scene={scene} levelId={levelId} selection={editing && !drag && !nudge ? selection : null} edit={edit}
           chain={chain.map((n) => n.point)} marks={marks} markText={measuredNow > 0 ? `지금 축척으로 ${formatLength(measuredNow)}` : ''}
           finger={finger?.screen ?? null} focus={drawFocus} drawing={drawing !== null}
           face={edit?.problem ? null : drawEditNow?.face ?? null} />
         {children}
       </PlanView>
-      <Panel guide={guide} caption={edit?.problem ? '' : edit?.caption ?? ''}
+      <Panel size={size} quiet={quiet} guide={guide} caption={edit?.problem ? '' : edit?.caption ?? ''}
         lengths={edit?.problem ? null : lengths}
         message={problem ? { text: problem, error: true } : state.message} field={busy ? undefined : field}
-        onDirection={!busy && drawing && chain.length > 0 ? drawByLength : undefined} actions={busy ? [] : actions}
+        onDirection={!busy && drawing && chain.length > 0 ? drawByLength : undefined} actions={busy || quiet ? [] : actions}
         finish={!busy && drawing && chain.length > 0 ? { label: '완료', onPress: finish } : undefined}
         onResize={(height) => root.current?.style.setProperty('--hr2d-hint-top', `${height + 16}px`)} />
     </div>
