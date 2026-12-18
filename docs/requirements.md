@@ -278,13 +278,13 @@ Claude Code, Codex 등 MCP를 지원하는 도구에서 말로 집을 만들고 
 | `sharing` | 링크, 권한 판정 | 없음 |
 | `mcp` | MCP 도구 정의, 입력 검사, 읽기용 요약, 앱 또는 서버와의 연결 | scene-core |
 | `platform` | 파일 선택, 카메라, 저장소, 공유 시트 | 없음 |
-| `server` | 로그인, 공간·구성원·권한 저장, 실시간 방, 서버 이력, 이미지·가구 저장(M3부터) | scene-core, sharing, collab, history, memo |
+| `server` | 로그인, 공간·구성원·권한 저장, 실시간 방, 서버 이력, 이미지·가구 저장, 서버 MCP(M3부터) | scene-core, sharing, collab, history, memo, furniture, mcp, drawing |
 | `app` | 화면 조립 | 전체 |
 
 규칙:
 
 - `scene-core`는 UI, 3D 라이브러리, 네트워크에 의존하지 않는다.
-- 기능 모듈끼리는 직접 참조하지 않고 `app`에서 연결한다.
+- 기능 모듈끼리는 직접 참조하지 않고 `app`에서 연결한다. 서버 쪽은 `server`가 같은 역할로 기능 모듈을 조립한다(2026-12-18 사용자 확인).
 - 모든 장면 변경은 `scene-core`의 편집 명령을 거친다. `collab`은 이 명령을 공유 문서에 적용하며, 동기화 라이브러리는 `collab` 밖으로 드러나지 않는다.
 - 외부 AI는 교체 가능한 인터페이스 뒤에 둔다: `FloorplanRecognizer`, `PhotoAnalyzer`, `ModelGenerator`, `ProductImporter`. 각각 테스트용 가짜 구현을 둔다.
 - 웹뷰 전환 시 바뀌는 코드는 `platform`에만 있어야 한다.
