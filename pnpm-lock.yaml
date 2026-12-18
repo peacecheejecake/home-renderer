@@ -486,6 +486,9 @@ importers:
       '@home-renderer/furniture':
         specifier: workspace:*
         version: link:../furniture
+      '@home-renderer/scene-core':
+        specifier: workspace:*
+        version: link:../scene-core
       '@home-renderer/sharing':
         specifier: workspace:*
         version: link:../sharing

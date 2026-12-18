@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { WebSocket } from 'ws'
 import { checkAccess, type Access, type Route } from '../src/http/router.ts'
 import { createServerApp } from '../src/app.ts'
 import { createFakeLoginProvider } from '../src/auth/fake.ts'
@@ -149,11 +150,47 @@ const TABLE: Record<string, Case> = {
   'DELETE /api/library/item': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/library/item?id=a' }), expect: signedIn },
 }
 
+/**
+ * 실시간 경로의 기대: 처리기까지 가거나(ok), 받은 뒤 closed(FORBIDDEN)로 닫히거나(closed), 업그레이드를 그 상태로 거절한다.
+ * 로그인한 사람의 권한 없음은 브라우저가 이유를 알 수 있게 closed로 닫는다(M3-7). 없는 공간도 같다.
+ */
+type LiveExpect = 'ok' | 'closed' | 401 | 403 | 404
+const liveWriters: Record<Who, LiveExpect> = { anonymous: 404, outsider: 'closed', reader: 'closed', writer: 'ok', owner: 'ok' }
+
 /** 실시간 경로의 권한표. 읽기 권한자는 실시간 연결을 열 수 없다. */
-const LIVE_TABLE: Record<string, { access: Access; path(spaceId: string): string; expect: Record<Who, Expect> }> = {
+const LIVE_TABLE: Record<string, { access: Access; path(spaceId: string): string; expect: Record<Who, LiveExpect> }> = {
   '/api/spaces/:spaceId/branches/:branchId/live': {
-    access: { kind: 'space', action: 'edit' }, path: (s) => `/api/spaces/${s}/branches/main/live`, expect: writers,
+    access: { kind: 'space', action: 'edit' }, path: (s) => `/api/spaces/${s}/branches/main/live`, expect: liveWriters,
   },
+}
+
+/**
+ * 실시간 경로에 붙어 본 결과. 열렸으면 첫 메시지로 처리기(시험 처리기는 'welcome')와 closed를 가른다.
+ * 열리자마자 오는 메시지를 놓치지 않게 소켓을 만들 때 바로 받기 시작한다.
+ */
+function liveOutcome(browser: Browser, path: string): Promise<LiveExpect> {
+  const headers: Record<string, string> = { cookie: browser.cookieHeader }
+  if (browser.origin !== null) headers.origin = browser.origin
+  const socket = new WebSocket(`${browser.h.base.replace('http', 'ws')}${path}`, { headers })
+  const messages: string[] = []
+  return new Promise((resolve, reject) => {
+    socket.on('message', (data) => {
+      messages.push(String(data))
+      if (messages[0] === 'welcome') { socket.close(); resolve('ok') }
+    })
+    socket.once('close', (code) => {
+      const forbidden = code === 4403 && messages[0] === JSON.stringify({ type: 'closed', reason: 'FORBIDDEN' })
+      resolve(forbidden ? 'closed' : 403)
+    })
+    socket.once('unexpected-response', (_req, res) => {
+      resolve(res.statusCode as LiveExpect)
+      res.resume()
+      socket.terminate()
+    })
+    socket.once('error', (error) => {
+      if (socket.readyState !== WebSocket.CLOSED) reject(error)
+    })
+  })
 }
 
 const MISSING_SPACE = 'no-such-space-0000000'
@@ -245,15 +282,8 @@ describe('경로 권한표(M3-5 기준 4)', () => {
     it(`WebSocket ${path}: 역할별로 허용하거나 막는다`, async () => {
       const f = await fixture(h)
       for (const who of WHO) {
-        const result = await f[who].connect(c.path(f.spaceId))
-        const expected = c.expect[who]
-        if (expected === 'ok') {
-          expect('socket' in result, `${who}`).toBe(true)
-          if ('socket' in result) result.socket.close()
-        } else {
-          expect(result, who).toEqual({ status: expected })
-        }
-        expect(await f[who].connect(c.path(MISSING_SPACE)), `${who} 없는 공간`).toEqual({ status: 404 })
+        expect(await liveOutcome(f[who], c.path(f.spaceId)), who).toBe(c.expect[who])
+        expect(await liveOutcome(f[who], c.path(MISSING_SPACE)), `${who} 없는 공간`).toBe(who === 'anonymous' ? 404 : 'closed')
       }
     })
   }
@@ -332,13 +362,13 @@ describe('실시간 연결의 권한(RT-6의 바탕)', () => {
     const writerSocket = closed(await open(f.writer, f.spaceId))
     expect((await f.owner.request('PATCH', `/api/spaces/${f.spaceId}/members/${f.ids.writer}`, { json: { role: 'reader' } })).status).toBe(204)
     expect((await writerSocket).code).toBe(4403)
-    expect(await f.writer.connect(live(f.spaceId))).toEqual({ status: 403 })
+    expect(await liveOutcome(f.writer, live(f.spaceId))).toBe('closed')
 
     await f.owner.request('PATCH', `/api/spaces/${f.spaceId}/members/${f.ids.reader}`, { json: { role: 'writer' } })
     const readerSocket = closed(await open(f.reader, f.spaceId))
     expect((await f.owner.request('DELETE', `/api/spaces/${f.spaceId}/members/${f.ids.reader}`)).status).toBe(204)
     expect((await readerSocket).code).toBe(4403)
-    expect(await f.reader.connect(live(f.spaceId))).toEqual({ status: 404 })
+    expect(await liveOutcome(f.reader, live(f.spaceId))).toBe('closed')
   })
 
   it('편집 권한이 남는 역할 변경은 연결을 닫지 않는다', async () => {
@@ -358,7 +388,8 @@ describe('실시간 연결의 권한(RT-6의 바탕)', () => {
     const s = await startServer()
     try {
       const f = await fixture(s)
-      expect(await f.outsider.connect(live(f.spaceId))).toEqual({ status: 404 })
+      expect(await liveOutcome(f.outsider, live(f.spaceId))).toBe('closed')
+      expect(await f.anonymous.connect(live(f.spaceId))).toEqual({ status: 404 })
       expect(await f.writer.connect(live(f.spaceId))).toEqual({ status: 503 })
     } finally {
       await s.close()

@@ -1,3 +1,4 @@
+import type { Closed } from '@home-renderer/collab'
 import { allows } from '@home-renderer/sharing'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
@@ -8,7 +9,7 @@ import type { LoginProvider } from './auth/provider.ts'
 import type { ServerConfig } from './config.ts'
 import { clientAddress, parseCookies, RateLimiter, readForm, readJson } from './http/io.ts'
 import { checkAccess, HttpError, Router, type LiveRoute, type Reply, type RequestContext, type Route } from './http/router.ts'
-import { LiveConnections, type LiveContext, type LiveHandler } from './live.ts'
+import { CLOSE_FORBIDDEN, LiveConnections, type LiveContext, type LiveHandler } from './live.ts'
 import { authRoutes } from './routes/auth.ts'
 import { cookieNames, type AppDeps } from './routes/deps.ts'
 import { accountRoutes } from './routes/spaces.ts'
@@ -181,7 +182,19 @@ export function createServerApp(options: ServerOptions): ServerApp {
     const spaceId = found.params.spaceId!
     const action = found.value.access.action
     const decision = await authorize(store, auth.principal, spaceId, action)
-    if (!decision.ok) return refuse(socket, decision.status)
+    if (!decision.ok) {
+      // 로그인하지 않았으면(그리고 Origin이 틀리면, 위) 업그레이드를 거절한다. 세션 없는 요청에는 아무것도 열어 주지 않는다.
+      if (auth.principal.kind !== 'user') return refuse(socket, decision.status)
+      // 로그인한 사람의 권한 없음(회수, 읽기 역할, 없는 공간)은 연결을 받은 뒤 closed(FORBIDDEN)로 닫는다.
+      // 브라우저는 업그레이드 거절의 상태 코드를 볼 수 없어 단순 끊김으로 알고 계속 다시 연결하기 때문이다(M3-8).
+      // 없는 공간과 권한 없는 공간의 응답은 여전히 같다(M3-5 기준 4).
+      return wss.handleUpgrade(req, socket, head, (ws) => {
+        const message: Closed = { type: 'closed', reason: 'FORBIDDEN' }
+        ws.send(JSON.stringify(message))
+        ws.close(CLOSE_FORBIDDEN, 'FORBIDDEN')
+        setTimeout(() => ws.terminate(), 1000).unref()
+      })
+    }
     if (!options.live || auth.principal.kind !== 'user' || !auth.tokenHash) return refuse(socket, 503)
     const principal = auth.principal
     const tokenHash = auth.tokenHash

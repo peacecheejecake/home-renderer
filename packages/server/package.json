@@ -16,6 +16,7 @@
   "dependencies": {
     "@home-renderer/collab": "workspace:*",
     "@home-renderer/furniture": "workspace:*",
+    "@home-renderer/scene-core": "workspace:*",
     "@home-renderer/sharing": "workspace:*",
     "ws": "8.23.3",
     "zod": "^4.6.7"

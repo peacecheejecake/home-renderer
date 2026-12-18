@@ -130,10 +130,31 @@ export function dependents(scene: Scene, kind: Kind, id: string): { kind: Kind; 
     for (const p of Object.values(scene.photos)) if (p.roomId === id) found.push({ kind: 'photos', id: p.id })
   }
   if (kind === 'levels') {
+    // 층의 벽·방마다 문·창과 사진 전체를 다시 훑으면 벽 수 × 문·창 수가 되어, 층을 지우는 묶음 하나가 서버를 0.5초 넘게 붙잡는다(M3-7).
+    // 층의 요소를 먼저 모으고, 벽·방이 있을 때만 문·창과 사진을 한 번씩 훑는다. 층 하나를 지우는 비용은 요소 수에 비례한다.
+    const onLevel: { kind: Kind; id: string }[] = []
+    const walls = new Set<string>()
+    const rooms = new Set<string>()
     for (const child of ['walls', 'dividers', 'rooms', 'fixtures', 'placements'] as const) {
       for (const e of Object.values(scene[child])) {
-        if (e.levelId === id) found.push(...dependents(scene, child, e.id), { kind: child, id: e.id })
+        if (e.levelId !== id) continue
+        onLevel.push({ kind: child, id: e.id })
+        if (child === 'walls') walls.add(e.id)
+        if (child === 'rooms') rooms.add(e.id)
       }
+    }
+    const children = new Map<string, string[]>()
+    const add = (parent: string, child: string) => {
+      const list = children.get(parent)
+      if (list) list.push(child)
+      else children.set(parent, [child])
+    }
+    if (walls.size > 0) for (const o of Object.values(scene.openings)) if (walls.has(o.position.wallId)) add(`walls ${o.position.wallId}`, o.id)
+    if (rooms.size > 0) for (const p of Object.values(scene.photos)) if (rooms.has(p.roomId)) add(`rooms ${p.roomId}`, p.id)
+    for (const e of onLevel) {
+      const kind: Kind = e.kind === 'walls' ? 'openings' : 'photos'
+      for (const child of children.get(`${e.kind} ${e.id}`) ?? []) found.push({ kind, id: child })
+      found.push(e)
     }
   }
   return found

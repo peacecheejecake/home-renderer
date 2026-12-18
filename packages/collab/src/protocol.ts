@@ -26,6 +26,8 @@ export const COLLAB_LIMITS = {
   label: 200,
   /** 확정 번호의 빈틈을 이만큼 기다려도 채워지지 않으면 다시 hello를 보낸다(ms). 메시지를 잃은 경우에 대비한다. */
   gapTimeoutMs: 5000,
+  /** 방에 이만큼 확정이 없으면 서버가 tick을 보낸다(ms). */
+  tickMs: 10_000,
 } as const
 
 /** 묶음의 종류. 실행 취소 기록을 어디에 쌓을지 정한다. */
@@ -119,6 +121,11 @@ export interface Welcome {
   snapshot?: { seq: number; scene: Scene }
   /** 끊긴 사이 거절된 이 클라이언트의 묶음. 최근 COLLAB_LIMITS.recentRejects개까지 */
   rejects: Reject[]
+  /**
+   * hello의 세대가 지금보다 이전이고(끊긴 사이 되돌리기가 있었다) 마지막 되돌리기가 자동 커밋 브랜치를 만들었으면 그 id.
+   * reset.autoCommitBranch와 같은 뜻이다. 대기 묶음을 그 브랜치로 옮기거나 버리게 한다.
+   */
+  autoCommitBranch?: string
 }
 
 /**
@@ -149,7 +156,27 @@ export interface Closed {
     | 'RATE'
 }
 
-export type ServerMessage = Confirm | Reject | Welcome | Reset | Closed
+/**
+ * 방이 조용할 때 서버가 주기적으로(COLLAB_LIMITS.tickMs) 보내는 지금 번호. 마지막 확정 하나를 잃은 탭이
+ * 빈틈을 알 수 없는 경우에 대비한다. 클라이언트는 seq가 자기 것보다 크면(같은 세대) hello를 다시 보낸다.
+ */
+export interface Tick {
+  type: 'tick'
+  epoch: number
+  seq: number
+}
+
+/**
+ * 소유자가 이 공간의 사진을 완전히 지웠다(M3-6 기준 6). 장면은 그대로이며, 그 사진을 가리키는 요소는
+ * '삭제된 사진'으로 그리고 캐시한 사진을 버린다. hash는 이미지 id(`<해시>:<타입>` 또는 `<해시>`)의 해시 부분이다.
+ * 끊겨 있던 탭은 받지 못한다. 그 탭은 이미지를 불러올 때 410으로 알게 된다.
+ */
+export interface ImagePurged {
+  type: 'imagePurged'
+  hash: string
+}
+
+export type ServerMessage = Confirm | Reject | Welcome | Reset | Closed | Tick | ImagePurged
 
 const id = z.string().min(1).max(COLLAB_LIMITS.id)
 const count = z.int().nonnegative()

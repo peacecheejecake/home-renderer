@@ -145,6 +145,8 @@ export type CollabEvent =
   | { type: 'settled'; batches: BatchInfo[] }
   /** 다른 사람의 확정이 이 탭이 그사이 고친 요소와 겹쳤다. */
   | { type: 'conflict'; seq: number; by: string; conflicts: Conflict[] }
+  /** 소유자가 공간의 사진을 완전히 지웠다(protocol의 ImagePurged). */
+  | { type: 'imagePurged'; hash: string }
   /** 장면 전체를 받았다(오래 끊겨 기록이 지워졌거나 세대가 바뀌었다). */
   | { type: 'snapshot'; seq: number }
   /** 세대가 바뀌었다. 실행 취소 기록을 비웠다. */
@@ -749,6 +751,7 @@ export class CollabClient {
       case 'reject': if (message.clientId === this.clientId) this.#rejectedOwn(message); return
       case 'reset': return this.#reset(message)
       case 'closed': return this.#closedBy(message)
+      case 'imagePurged': this.#emit({ type: 'imagePurged', hash: message.hash }); return
     }
   }
 
