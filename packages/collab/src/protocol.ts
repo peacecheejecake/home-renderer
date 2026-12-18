@@ -176,7 +176,18 @@ export interface ImagePurged {
   hash: string
 }
 
-export type ServerMessage = Confirm | Reject | Welcome | Reset | Closed | Tick | ImagePurged
+/**
+ * 곧 이 브랜치의 작업본을 바꾸거나(reset: 되돌리기, 다른 브랜치의 커밋으로 바꾸기) 브랜치를 지운다(branchGone)는 예고(M3-10).
+ * 서버는 inMs쯤 기다린 뒤 처리한다. 그사이 확정된 편집은 되돌리기 전 자동 커밋에 들어간다.
+ * 클라이언트는 대기 변경을 서둘러 보내고 사용자에게 알린다. 처리한 결과는 reset이나 closed(BRANCH_GONE)로 온다.
+ */
+export interface Upcoming {
+  type: 'upcoming'
+  action: 'reset' | 'branchGone'
+  inMs: number
+}
+
+export type ServerMessage = Confirm | Reject | Welcome | Reset | Closed | Tick | ImagePurged | Upcoming
 
 const id = z.string().min(1).max(COLLAB_LIMITS.id)
 const count = z.int().nonnegative()

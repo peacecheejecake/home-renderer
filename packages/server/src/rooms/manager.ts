@@ -91,7 +91,9 @@ export class RoomManager {
   readonly imageReferences: ImageReferences = {
     space: async (spaceId) => {
       if (this.#hasRoom(spaceId)) return 'busy'
-      return this.stores.forSpace(spaceId).imageIds()
+      const ids = await this.stores.forSpace(spaceId).imageIds()
+      // 나눠 읽는 사이 방이 열렸으면 그 방의 실행 취소가 이미지를 다시 넣을 수 있다.
+      return this.#hasRoom(spaceId) ? 'busy' : ids
     },
   }
 
@@ -176,6 +178,20 @@ export class RoomManager {
     const entry = this.#rooms.get(key(spaceId, branchId))
     const room = entry ? await entry.ready.catch(() => null) : null
     await room?.close(reason)
+  }
+
+  /** 공간의 모든 방을 닫는다(공간 삭제, M3-10). 접속자는 reason으로 닫힌다. */
+  async closeSpace(spaceId: string, reason: Closed['reason'] = 'FORBIDDEN'): Promise<void> {
+    const entries = [...this.#rooms].filter(([k]) => k.startsWith(`${spaceId}\n`)).map(([, e]) => e)
+    const rooms = await Promise.all(entries.map((e) => e.ready.catch(() => null)))
+    await Promise.all(rooms.map((room) => room?.close(reason)))
+  }
+
+  /** 열려 있는 방이 있으면 그 방(여는 중이면 열릴 때까지 기다린다). 없으면 열지 않고 null */
+  async existing(spaceId: string, branchId: string): Promise<Room | null> {
+    const entry = this.#rooms.get(key(spaceId, branchId))
+    const room = entry ? await entry.ready.catch(() => null) : null
+    return room?.status === 'open' ? room : null
   }
 
   /** 서버를 끌 때. 남은 일을 저장한 뒤 모든 연결을 RESTART로 닫는다. */

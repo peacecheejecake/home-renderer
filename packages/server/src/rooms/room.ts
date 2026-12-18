@@ -1,7 +1,7 @@
 import {
   findConflicts, pickEntities, PROTOCOL_VERSION, touchedKeys,
   type BatchKind, type ClientMessage, type Closed, type Confirm, type Hello, type Reject, type Reset, type RoomState,
-  type ImagePurged, type Submit, type Tick, type Welcome,
+  type ImagePurged, type Submit, type Tick, type Upcoming, type Welcome,
 } from '@home-renderer/collab'
 import { checkBatch, type Actor, type BatchOutcome, type Change, type Rejection, type Scene, type WireChange } from '@home-renderer/scene-core'
 import { randomUUID } from 'node:crypto'
@@ -54,6 +54,15 @@ export interface ServerSubmit {
 export type ServerSubmitResult =
   | { ok: true; confirm: Confirm | null }
   | { ok: false; rejection: Rejection }
+
+/** Room.replace의 준비 결과. skip이면 바꾸지 않고 그 값을 돌려준다. */
+export type ReplaceStep<T> =
+  | { skip: T }
+  | {
+    scene: Scene
+    /** 작업본 교체와 같은 트랜잭션 안에서 부른다. 던지면 아무것도 바뀌지 않는다. */
+    write(): { result: T; autoCommitBranch?: string }
+  }
 
 /** 방의 지금 상태. 장면은 바꾸지 않는다(방이 다음 확정에서 새 객체로 바꾼다). */
 export interface RoomView {
@@ -220,21 +229,48 @@ export class Room {
    */
   reset(scene: Scene, options: { autoCommitBranch?: string } = {}): Promise<RoomView> {
     return this.#enqueue(async () => {
-      const epoch = this.#state.epoch + 1
-      const seq = this.#state.seq
-      const autoCommitBranch = options.autoCommitBranch ?? null
-      await this.#store.reset(this.branchId, { scene, seq, epoch, ...(autoCommitBranch !== null && { autoCommitBranch }) })
-      this.#autoCommitBranch = autoCommitBranch
-      this.#state = { ...this.#state, scene, epoch }
-      this.#logFloor = seq
-      this.#recent = []
-      this.#recentKeys = 0
-      for (const held of this.#held.values()) for (const h of held.values()) h.peer.queued -= 1
-      this.#held.clear()
-      const message: Reset = { type: 'reset', epoch, seq, scene, ...(options.autoCommitBranch !== undefined && { autoCommitBranch: options.autoCommitBranch }) }
-      this.#broadcast(message)
+      await this.#reset(scene, options.autoCommitBranch)
       return this.view
     })
+  }
+
+  /**
+   * 같은 차례 안에서 지금 장면을 보고 바꿀 장면을 정한 뒤 작업본을 바꾼다(M3-10 되돌리기).
+   * prepare가 skip을 돌려주면 아무것도 바꾸지 않는다. write는 작업본 교체와 같은 트랜잭션 안에서 부른다.
+   * 그래서 자동 커밋, 새 커밋, 작업본 교체가 함께 남거나 함께 남지 않는다. 그사이 다른 묶음은 처리되지 않는다.
+   */
+  replace<T>(prepare: (view: RoomView) => ReplaceStep<T> | Promise<ReplaceStep<T>>): Promise<T> {
+    return this.#enqueue(async () => {
+      const step = await prepare(this.view)
+      if ('skip' in step) return step.skip
+      let result!: T
+      await this.#reset(step.scene, undefined, () => {
+        const written = step.write()
+        result = written.result
+        return written.autoCommitBranch !== undefined ? { autoCommitBranch: written.autoCommitBranch } : {}
+      })
+      return result
+    })
+  }
+
+  async #reset(scene: Scene, given: string | undefined, within?: () => { autoCommitBranch?: string }) {
+    const epoch = this.#state.epoch + 1
+    const seq = this.#state.seq
+    let autoCommitBranch = given ?? null
+    await this.#store.reset(this.branchId, { scene, seq, epoch, ...(autoCommitBranch !== null && { autoCommitBranch }) }, within && (() => {
+      const extra = within()
+      if (extra.autoCommitBranch !== undefined) autoCommitBranch = extra.autoCommitBranch
+      return extra
+    }))
+    this.#autoCommitBranch = autoCommitBranch
+    this.#state = { ...this.#state, scene, epoch }
+    this.#logFloor = seq
+    this.#recent = []
+    this.#recentKeys = 0
+    for (const held of this.#held.values()) for (const h of held.values()) h.peer.queued -= 1
+    this.#held.clear()
+    const message: Reset = { type: 'reset', epoch, seq, scene, ...(autoCommitBranch !== null && { autoCommitBranch }) }
+    this.#broadcast(message)
   }
 
   /**
@@ -483,6 +519,16 @@ export class Room {
   notifyImagePurged(hash: string): void {
     if (this.#status !== 'open') return
     const data = JSON.stringify({ type: 'imagePurged', hash } satisfies ImagePurged)
+    for (const peer of this.#peers) if (peer.ready) peer.sendRaw(data)
+  }
+
+  /**
+   * 곧 작업본을 바꾸거나(되돌리기) 브랜치를 지운다고 접속자에게 미리 알린다(VC-4, 계획 1장 8번). 줄을 거치지 않고 바로 보낸다.
+   * 실제 처리는 부르는 쪽이 inMs쯤 기다린 뒤에 한다. 그사이 보낸 편집은 자동 커밋에 들어간다.
+   */
+  notifyUpcoming(action: Upcoming['action'], inMs: number): void {
+    if (this.#status !== 'open') return
+    const data = JSON.stringify({ type: 'upcoming', action, inMs } satisfies Upcoming)
     for (const peer of this.#peers) if (peer.ready) peer.sendRaw(data)
   }
 

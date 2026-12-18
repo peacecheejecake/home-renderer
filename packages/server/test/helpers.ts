@@ -3,6 +3,8 @@ import { createServerApp, type ServerApp, type ServerOptions } from '../src/app.
 import { createFakeLoginProvider, type FakeLoginProvider, type FakeUser } from '../src/auth/fake.ts'
 import { loadConfig, type ServerConfig } from '../src/config.ts'
 import type { LiveHandler } from '../src/live.ts'
+import type { Route } from '../src/http/router.ts'
+import type { AppDeps } from '../src/routes/deps.ts'
 import { createMemoryImageFiles } from '../src/images/files.ts'
 import { createSqliteStore, type SqliteStore } from '../src/sqlite-store.ts'
 import { createStorage, type Storage } from '../src/storage.ts'
@@ -28,6 +30,8 @@ export async function startServer(options: {
   env?: Record<string, string>
   live?: LiveHandler
   extra?: Partial<ServerOptions>
+  /** 저장소를 만든 뒤 더할 경로(M3-10 이력처럼 같은 DB를 쓰는 것) */
+  withRoutes?: (store: SqliteStore, now: () => number) => (deps: AppDeps) => Route[]
 } = {}): Promise<Harness> {
   const clock = { now: Date.UTC(2026, 11, 18) }
   const now = () => clock.now
@@ -42,9 +46,10 @@ export async function startServer(options: {
   const fake = createFakeLoginProvider({ publicOrigin: config.publicOrigin, now })
   const files = createMemoryImageFiles(now)
   const storage = createStorage({ db: store.db, files, now })
+  const extraRoutes = options.withRoutes?.(store, now)
   // 시험은 같은 주소에서 많이 로그인하므로 제한을 풀어 둔다. 제한 자체는 따로 시험한다.
   const app = createServerApp({
-    config, store, provider: fake, now, loginRatePerMinute: 100_000, routes: () => storage.routes(),
+    config, store, provider: fake, now, loginRatePerMinute: 100_000, routes: (deps) => [...storage.routes(), ...(extraRoutes?.(deps) ?? [])],
     ...(options.live ? { live: options.live } : {}), ...options.extra,
   })
   const address = await app.listen(0, '127.0.0.1')

@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import {
   HISTORY_LIMITS, HistoryError, MAIN_BRANCH, openCommit, type Author, type HistoryErrorCode, type HistoryStore,
   type NewCommit,
-} from '../src/index.ts'
+} from '../src/core.ts'
 
 /**
  * 가구 사본(부품, 반복, 원기둥, 대표 사진, 옵션, 추정 표시, 색), 사본을 가리키는 배치, 빈 공간, 공간 사진이 든 장면.

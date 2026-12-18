@@ -8,6 +8,11 @@ import { createSqliteLibraryStore } from '../src/library/store.ts'
 import { LIBRARY_IMAGE_LIMITS, SPACE_IMAGE_LIMITS } from '../src/images/format.ts'
 import { Browser, closed, fixture, ORIGIN, startServer, type Harness } from './helpers.ts'
 import { png } from './image-fixtures.ts'
+import { historyRoutes } from '../src/history/routes.ts'
+import { HistoryService, historyFirstScene } from '../src/history/service.ts'
+import { createHistoryStores } from '../src/history/store.ts'
+import { SpaceTrash } from '../src/history/trash.ts'
+import { RoomManager } from '../src/rooms/manager.ts'
 
 type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
 const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
@@ -148,6 +153,77 @@ const TABLE: Record<string, Case> = {
     expect: signedIn,
   },
   'DELETE /api/library/item': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/library/item?id=a' }), expect: signedIn },
+  'GET /api/spaces/:spaceId/branches': {
+    access: { kind: 'space', action: 'viewHistory' }, request: (s) => ({ path: `/api/spaces/${s}/branches` }), expect: viewers,
+  },
+  'POST /api/spaces/:spaceId/branches': {
+    access: { kind: 'space', action: 'createBranch' },
+    request: async (s, ids) => ({ path: `/api/spaces/${s}/branches`, json: { name: `안 ${++seed}`, from: await headCommit(s, ids), requestId: `request-${++seed}` } }),
+    expect: writers,
+  },
+  'DELETE /api/spaces/:spaceId/branches/:branchId': {
+    access: { kind: 'space', action: 'deleteBranch' },
+    request: async (s, ids) => ({ path: `/api/spaces/${s}/branches/${await someBranch(s, ids)}` }),
+    expect: owners,
+  },
+  'GET /api/spaces/:spaceId/commits': {
+    access: { kind: 'space', action: 'viewHistory' },
+    request: async (s, ids) => ({ path: `/api/spaces/${s}/commits?from=${await headCommit(s, ids)}` }),
+    expect: viewers,
+  },
+  'GET /api/spaces/:spaceId/commits/:commitId': {
+    access: { kind: 'space', action: 'viewHistory' },
+    request: async (s, ids) => ({ path: `/api/spaces/${s}/commits/${await headCommit(s, ids)}` }),
+    expect: viewers,
+  },
+  'POST /api/spaces/:spaceId/branches/:branchId/commits': {
+    access: { kind: 'space', action: 'commit' },
+    request: (s) => ({ path: `/api/spaces/${s}/branches/main/commits`, json: { message: '커밋', requestId: `request-${++seed}` } }),
+    expect: writers,
+  },
+  'POST /api/spaces/:spaceId/branches/:branchId/revert/preview': {
+    access: { kind: 'space', action: 'revert' },
+    request: async (s, ids) => ({ path: `/api/spaces/${s}/branches/main/revert/preview`, json: { target: { commitId: await headCommit(s, ids), branchId: 'main' } } }),
+    expect: writers,
+  },
+  'POST /api/spaces/:spaceId/branches/:branchId/revert': {
+    access: { kind: 'space', action: 'revert' },
+    async request(s, ids) {
+      const head = await headCommit(s, ids)
+      return { path: `/api/spaces/${s}/branches/main/revert`, json: { target: { commitId: head, branchId: 'main' }, expectedHead: head, requestId: `request-${++seed}` } }
+    },
+    expect: writers,
+  },
+  'DELETE /api/spaces/:spaceId': {
+    access: { kind: 'space', action: 'deleteSpace' }, request: (s) => ({ path: `/api/spaces/${s}` }), expect: owners,
+  },
+  'GET /api/trash': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/trash' }), expect: signedIn },
+  'POST /api/trash/:spaceId/restore': {
+    // 휴지통의 공간은 소유자만 되살린다. 아닌 사람에게는 없는 공간과 같다.
+    access: { kind: 'signedIn' },
+    request(s, ids) {
+      if (s !== MISSING_SPACE) trash.trash(s, ids.owner!)
+      return { path: `/api/trash/${s}/restore` }
+    },
+    expect: { anonymous: 401, outsider: 404, reader: 404, writer: 404, owner: 'ok' },
+  },
+}
+
+/** 공간의 main에 커밋을 하나 만들어 그 id를 돌려준다. 없는 공간이면 아무 id */
+async function headCommit(spaceId: string, ids: Record<string, string>): Promise<string> {
+  if (spaceId === MISSING_SPACE) return 'no-such-commit'
+  const head = (await history.stores.forSpace(spaceId).getBranch('main'))!.head
+  if (head) return head
+  const result = await history.commit(spaceId, 'main', { message: '처음', requestId: `request-${++seed}`, author: { userId: ids.owner!, name: 'owner' } })
+  if (result.status !== 'created') throw new Error('커밋을 만들지 못했다')
+  return result.commit.id
+}
+
+/** 지울 브랜치를 하나 만든다. 없는 공간이면 아무 id */
+async function someBranch(spaceId: string, ids: Record<string, string>): Promise<string> {
+  if (spaceId === MISSING_SPACE) return 'no-such-branch'
+  const from = await headCommit(spaceId, ids)
+  return (await history.createBranch(spaceId, { name: `지울 안 ${++seed}`, from, requestId: `request-${++seed}` }, { userId: ids.owner!, name: 'owner' })).id
 }
 
 /**
@@ -196,10 +272,24 @@ function liveOutcome(browser: Browser, path: string): Promise<LiveExpect> {
 const MISSING_SPACE = 'no-such-space-0000000'
 
 let h: Harness
+let rooms: RoomManager
+let history: HistoryService
+let trash: SpaceTrash
 beforeEach(async () => {
-  h = await startServer({ live: (socket) => socket.send('welcome') })
+  h = await startServer({
+    live: (socket) => socket.send('welcome'),
+    // 이력 경로(M3-10). 실시간 경로는 위의 시험 처리기가 받고, 이력이 여는 방은 이 관리자가 맡는다.
+    withRoutes: (store, now) => {
+      const stores = createHistoryStores(store.db, { now })
+      rooms = new RoomManager({ db: store.db, now, firstScene: historyFirstScene(stores) })
+      history = new HistoryService({ db: store.db, rooms, stores, now, noticeMs: 0 })
+      trash = new SpaceTrash({ db: store.db, now })
+      return historyRoutes({ history, trash, rooms })
+    },
+  })
 })
 afterEach(async () => {
+  await rooms.close()
   await h.close()
 })
 

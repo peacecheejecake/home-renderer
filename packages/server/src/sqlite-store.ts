@@ -73,10 +73,12 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
     deleteExpiredSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
 
     insertSpace: db.prepare('INSERT INTO spaces (id, name, created_by, created_at) VALUES (?, ?, ?, ?)'),
-    space: db.prepare('SELECT * FROM spaces WHERE id = ?'),
+    // 휴지통에 든 공간(space_trash, M3-10)은 없는 공간과 똑같이 보인다. 권한 함수가 memberRole을 쓰므로 모든 경로가 막힌다.
+    space: db.prepare('SELECT * FROM spaces WHERE id = ? AND NOT EXISTS (SELECT 1 FROM space_trash t WHERE t.space_id = spaces.id)'),
     spacesOf: db.prepare(`SELECT s.*, m.role FROM spaces s JOIN members m ON m.space_id = s.id
-      WHERE m.user_id = ? ORDER BY s.created_at, s.id`),
-    role: db.prepare('SELECT role FROM members WHERE space_id = ? AND user_id = ?'),
+      WHERE m.user_id = ? AND NOT EXISTS (SELECT 1 FROM space_trash t WHERE t.space_id = s.id) ORDER BY s.created_at, s.id`),
+    role: db.prepare(`SELECT role FROM members WHERE space_id = ? AND user_id = ?
+      AND NOT EXISTS (SELECT 1 FROM space_trash t WHERE t.space_id = members.space_id)`),
     members: db.prepare(`SELECT m.user_id, m.role, m.joined_at, u.name, u.email FROM members m JOIN users u ON u.id = m.user_id
       WHERE m.space_id = ?
       ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'writer' THEN 1 ELSE 2 END, m.joined_at, m.user_id`),

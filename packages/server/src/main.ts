@@ -5,15 +5,23 @@ import { createGoogleLoginProvider } from './auth/google.ts'
 import { ConfigError, loadConfig } from './config.ts'
 import { loadImageConfig } from './images/config.ts'
 import { createDiskImageFiles } from './images/files.ts'
+import { combineReferences } from './images/service.ts'
+import { loadHistoryConfig } from './history/config.ts'
+import { historyRoutes } from './history/routes.ts'
+import { HistoryService, historyFirstScene } from './history/service.ts'
+import { createHistoryStores } from './history/store.ts'
+import { SpaceTrash } from './history/trash.ts'
 import { createSqliteStore } from './sqlite-store.ts'
 import { createStorage } from './storage.ts'
 
 /** 서버 실행: `pnpm --filter @home-renderer/server start`(운영 설정) 또는 `dev`(가짜 로그인). 설정은 환경 변수로만 받는다. */
 let config
 let imageConfig
+let historyConfig
 try {
   config = loadConfig(process.env)
   imageConfig = loadImageConfig(process.env, config.env)
+  historyConfig = loadHistoryConfig(process.env)
 } catch (error) {
   if (!(error instanceof ConfigError)) throw error
   console.error(`설정 오류: ${error.message}`)
@@ -27,18 +35,32 @@ if (store.migrations.unknown.length > 0) log('db.newer', { unknown: store.migrat
 const provider = config.login.provider === 'google'
   ? createGoogleLoginProvider({ clientId: config.login.clientId, clientSecret: config.login.clientSecret })
   : createFakeLoginProvider({ publicOrigin: config.publicOrigin })
-const rooms = new RoomManager({ db: store.db, log })
+const historyStores = createHistoryStores(store.db)
+const rooms = new RoomManager({ db: store.db, log, firstScene: historyFirstScene(historyStores) })
+const history = new HistoryService({ db: store.db, rooms, stores: historyStores, noticeMs: historyConfig.noticeMs, log })
+const trash = new SpaceTrash({ db: store.db, graceMs: historyConfig.spaceGraceMs })
 const storage = createStorage({
   db: store.db, files: createDiskImageFiles(imageConfig.dir), signingKey: imageConfig.signingKey,
   onPurged: (spaceId, hash) => rooms.imagePurged(spaceId, hash),
 })
-const app = createServerApp({ config, store, provider, log, routes: () => storage.routes(), live: rooms.handler, liveMaxPayload: rooms.limits.maxMessageBytes })
-// 공간 참조는 실시간 방의 작업본과 변경 기록이다. 커밋의 이미지(M3-10)는 아직 없으므로 그때 combineReferences로 더한다.
-const cleanup = () => storage.cleanup(rooms.imageReferences).then(
+const app = createServerApp({ config, store, provider, log, routes: (deps) => [...storage.routes(), ...historyRoutes({ history, trash, rooms })(deps)], live: rooms.handler, liveMaxPayload: rooms.limits.maxMessageBytes })
+// 공간 참조는 실시간 방의 작업본과 변경 기록, 그리고 모든 커밋의 이미지다.
+const cleanup = () => storage.cleanup(combineReferences(rooms.imageReferences, history.imageReferences)).then(
   (result) => log('images.cleanup', { unlinked: result.unlinked, deleted: result.deleted.length, stray: result.strayFiles.length }),
   (error: unknown) => log('images.cleanup.error', { message: error instanceof Error ? error.message : String(error) }),
 )
 setInterval(cleanup, 6 * 60 * 60 * 1000).unref()
+// 유예 기간이 지난 공간을 완전히 지운다(M3-10 기준 7). 이미지 파일은 다음 이미지 정리가 지운다.
+const purgeSpaces = () => {
+  try {
+    const purged = trash.purgeExpired()
+    if (purged.length > 0) log('spaces.purged', { count: purged.length })
+  } catch (error) {
+    log('spaces.purge.error', { message: error instanceof Error ? error.message : String(error) })
+  }
+}
+purgeSpaces()
+setInterval(purgeSpaces, 60 * 60 * 1000).unref()
 const address = await app.listen()
 log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider })
 

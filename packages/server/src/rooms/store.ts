@@ -37,8 +37,10 @@ export interface SpaceRoomStore extends RoomStore {
   /**
    * 작업본을 통째로 바꾼다(RoomStore.reset). autoCommitBranch는 이 되돌리기가 만든 자동 커밋 브랜치이며,
    * 이전 세대로 다시 연결한 탭에 welcome.autoCommitBranch로 알린다.
+   * within은 같은 트랜잭션 안에서 먼저 부른다(이력 커밋, M3-10). 던지면 아무것도 바뀌지 않는다.
+   * within이 돌려준 autoCommitBranch가 있으면 state의 것 대신 쓴다.
    */
-  reset(branchId: string, state: { scene: Scene; seq: number; epoch: number; autoCommitBranch?: string }): Promise<void>
+  reset(branchId: string, state: { scene: Scene; seq: number; epoch: number; autoCommitBranch?: string }, within?: () => { autoCommitBranch?: string } | void): Promise<void>
   /**
    * 변경 기록의 범위(기록이 빠짐없는 시작 floor, 이 seq 뒤부터)와 끝(seq), 마지막 되돌리기의 자동 커밋 브랜치.
    * 작업본이 없으면 null
@@ -54,6 +56,11 @@ export interface RoomStores {
 export class RoomConflictError extends Error {
   override name = 'RoomConflictError'
 }
+
+/** 이미지 정리가 한 번에 읽는 작업본 요소 행 수와 변경 기록 행 수. 그 뒤 이벤트 루프에 양보한다. */
+const IMAGE_SCAN_ROWS = 2000
+const IMAGE_SCAN_LOG_ROWS = 50
+const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
 interface BranchRow { seq: number; epoch: number; log_floor: number; head: string; auto_commit_branch: string | null }
 interface ClientRow { client_id: string; user_id: string; last_op_no: number; rejects: string }
@@ -78,8 +85,12 @@ export function createRoomStores(db: DatabaseSync, options: { now?: () => number
     deleteBranch: db.prepare('DELETE FROM room_branches WHERE space_id = ? AND branch_id = ?'),
 
     entities: db.prepare('SELECT kind, id, data FROM room_entities WHERE space_id = ? AND branch_id = ?'),
-    spaceEntities: db.prepare('SELECT kind, data FROM room_entities WHERE space_id = ?'),
-    spaceLog: db.prepare('SELECT confirm, before FROM room_log WHERE space_id = ?'),
+    // 이미지 정리는 공간의 모든 행을 읽는다. 한 번에 다 읽으면 큰 기록(64MB)에서 수백 ms 동안 모든 방이 멈추므로
+    // 열쇠 순서로 조금씩 읽고 그 사이 양보한다(imageIds).
+    spaceEntitiesChunk: db.prepare(`SELECT branch_id, kind, id, data FROM room_entities WHERE space_id = ? AND (branch_id, kind, id) > (?, ?, ?)
+      ORDER BY branch_id, kind, id LIMIT ?`),
+    spaceLogChunk: db.prepare(`SELECT branch_id, seq, confirm, before FROM room_log WHERE space_id = ? AND (branch_id, seq) > (?, ?)
+      ORDER BY branch_id, seq LIMIT ?`),
     upsertEntity: db.prepare(`INSERT INTO room_entities (space_id, branch_id, kind, id, data) VALUES (?, ?, ?, ?, ?)
       ON CONFLICT (space_id, branch_id, kind, id) DO UPDATE SET data = excluded.data`),
     deleteEntity: db.prepare('DELETE FROM room_entities WHERE space_id = ? AND branch_id = ? AND kind = ? AND id = ?'),
@@ -225,10 +236,12 @@ export function createRoomStores(db: DatabaseSync, options: { now?: () => number
         })
       },
 
-      async reset(branchId, state) {
+      async reset(branchId, state, within) {
         transaction(db, () => {
           const row = mustBranch(branchId)
           if (state.epoch <= row.epoch) throw new RoomConflictError(`새 세대(${state.epoch})가 저장된 세대(${row.epoch})보다 커야 한다`)
+          const extra = within?.()
+          if (extra?.autoCommitBranch !== undefined) state = { ...state, autoCommitBranch: extra.autoCommitBranch }
           q.deleteEntities.run(spaceId, branchId)
           writeEntities(branchId, state.scene, allKeys(state.scene))
           q.clearLog.run(spaceId, branchId)
@@ -249,13 +262,30 @@ export function createRoomStores(db: DatabaseSync, options: { now?: () => number
       async imageIds() {
         const ids = new Set<string>()
         const add = (refs: readonly { imageId: string }[]) => { for (const ref of refs) ids.add(ref.imageId) }
-        for (const row of q.spaceEntities.iterate(spaceId) as Iterable<{ kind: Kind; data: string }>) {
-          const entity = JSON.parse(row.data) as EntityOf<Kind>
-          add(sceneImages([{ type: 'put', kind: row.kind, entity } as Change]))
+        let at = { branch: '', kind: '', id: '' }
+        for (;;) {
+          const rows = q.spaceEntitiesChunk.all(spaceId, at.branch, at.kind, at.id, IMAGE_SCAN_ROWS) as { branch_id: string; kind: Kind; id: string; data: string }[]
+          for (const row of rows) {
+            const entity = JSON.parse(row.data) as EntityOf<Kind>
+            add(sceneImages([{ type: 'put', kind: row.kind, entity } as Change]))
+          }
+          if (rows.length < IMAGE_SCAN_ROWS) break
+          const last = rows.at(-1)!
+          at = { branch: last.branch_id, kind: last.kind, id: last.id }
+          await yieldToLoop()
         }
-        for (const row of q.spaceLog.iterate(spaceId) as Iterable<{ confirm: string; before: string }>) {
-          add(sceneImages((JSON.parse(row.confirm) as Confirm).changes as Change[]))
-          add(sceneImages({ ...emptyScene(), ...(JSON.parse(row.before) as Partial<Scene>) }))
+        let log = { branch: '', seq: -1 }
+        for (;;) {
+          // 기록 한 행은 클 수 있어(묶음 하나 수 MB) 행 수를 작게 잡는다.
+          const rows = q.spaceLogChunk.all(spaceId, log.branch, log.seq, IMAGE_SCAN_LOG_ROWS) as { branch_id: string; seq: number; confirm: string; before: string }[]
+          for (const row of rows) {
+            add(sceneImages((JSON.parse(row.confirm) as Confirm).changes as Change[]))
+            add(sceneImages({ ...emptyScene(), ...(JSON.parse(row.before) as Partial<Scene>) }))
+          }
+          if (rows.length < IMAGE_SCAN_LOG_ROWS) break
+          const last = rows.at(-1)!
+          log = { branch: last.branch_id, seq: last.seq }
+          await yieldToLoop()
         }
         return [...ids]
       },
