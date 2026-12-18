@@ -57,8 +57,15 @@ describe('장면이 쓰는 이미지', () => {
       for (const inner of [def.innerType, def.valueType, def.element, ...def.options ?? []]) if (inner) visit(inner, path)
     }
     for (const [kind, schema] of Object.entries(entitySchemas)) visit(schema, kind)
-    expect(found.sort()).toEqual(['levels.underlay.imageId', 'photos.imageId'])
-    expect(sceneImages(withPlan(withPhoto(homeScene, 'a'), 'b')).map((i) => i.imageId).sort()).toEqual(['a', 'b'])
+    expect(found.sort()).toEqual(['furnitureVersions.image', 'furnitureVersions.image.imageId', 'levels.underlay.imageId', 'photos.imageId'])
+    const version = {
+      id: 'fv', furnitureId: 'f', name: '의자', category: 'chair', options: [], size: { width: 400, depth: 400, height: 800 },
+      estimated: { width: false, depth: false, height: false }, mount: 'floor', rug: false,
+      image: { imageId: 'c', width: 8, height: 6 },
+    } as const
+    const scene = withPlan(withPhoto(homeScene, 'a'), 'b')
+    const withVersion = applyChanges(scene, addEntity(scene, 'furnitureVersions', { ...version, options: [] }))
+    expect(sceneImages(withVersion).map((i) => i.imageId).sort()).toEqual(['a', 'b', 'c'])
   })
 })
 

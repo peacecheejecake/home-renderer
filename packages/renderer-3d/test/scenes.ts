@@ -1,4 +1,4 @@
-import { addEntity, applyChanges, emptyScene, type NewEntity, type Scene } from '@home-renderer/scene-core'
+import { addEntity, applyChanges, boxVersion, emptyScene, type NewEntity, type Scene } from '@home-renderer/scene-core'
 
 export type Line = [x1: number, y1: number, x2: number, y2: number]
 
@@ -17,8 +17,18 @@ export function sceneOf(walls: Line[], extra: Partial<NewEntity<'walls'>> = {}):
   return scene
 }
 
-export const withEntity = <K extends Parameters<typeof addEntity>[1]>(scene: Scene, kind: K, entity: NewEntity<K>) =>
-  applyChanges(scene, addEntity(scene, kind, entity))
+/** 가구 배치는 장면에 있는 사본을 가리켜야 하므로, 크기가 같은 상자 사본을 먼저 넣고 그것을 가리키게 한다. */
+export function withEntity<K extends Parameters<typeof addEntity>[1]>(scene: Scene, kind: K, entity: NewEntity<K>): Scene {
+  if (kind === 'placements') {
+    const placement = entity as NewEntity<'placements'>
+    if (placement.item.type === 'furniture') {
+      const version = boxVersion(placement.size)
+      scene = applyChanges(scene, addEntity(scene, 'furnitureVersions', version))
+      entity = { ...placement, item: { type: 'furniture', variantVersionId: version.id } } as unknown as NewEntity<K>
+    }
+  }
+  return applyChanges(scene, addEntity(scene, kind, entity))
+}
 
 /** 시드가 고정된 무작위 정수 */
 export function randomizer(seed: number) {

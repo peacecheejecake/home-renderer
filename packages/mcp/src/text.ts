@@ -17,6 +17,8 @@ export const issueTexts: Record<IssueCode, string> = {
   OPENING_BLOCKED: '다른 벽이 문·창을 가로막습니다. move_opening으로 옮깁니다.',
   ROOM_NOT_ENCLOSED: '방을 둘러싼 벽이 끊겨 있습니다. draw_line으로 벽을 잇거나, 없앨 방이면 remove로 지웁니다.',
   ROOMS_SHARE_REGION: '한 공간에 방이 둘 이상 있습니다. split_room이나 draw_line으로 나누거나, 하나를 remove로 지웁니다.',
+  FURNITURE_VERSION_MISSING: '가구의 모양 정보가 없어 상자로 보입니다. 이전 버전에서 놓은 가구입니다. 사용자에게 알립니다.',
+  FURNITURE_SIZE_MISMATCH: '가구의 크기가 가구 정보와 다릅니다. 사용자에게 알립니다.',
 }
 
 export const skipTexts: Record<Skip['reason'], string> = {
@@ -38,4 +40,5 @@ export const connectionTexts: Record<ConnectionProblem, string> = {
 
 export const kindNames: Record<Kind, string> = {
   levels: '층', walls: '벽', openings: '문·창', dividers: '경계선', rooms: '방', fixtures: '설비', placements: '가구', photos: '사진',
+  furnitureVersions: '가구 정보',
 }

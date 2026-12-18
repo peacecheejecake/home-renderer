@@ -1,4 +1,4 @@
-import { findEntity, type EntityOf, type Kind, type Scene } from './schema.ts'
+import { findEntity, type EntityOf, type Kind, type Placement, type Scene } from './schema.ts'
 
 /**
  * 장면 변경의 최소 단위. JSON으로 그대로 전송할 수 있다.
@@ -15,6 +15,18 @@ export type Change =
       origin?: 'document' | 'ai'
     }
   | { type: 'remove'; kind: Kind; id: string }
+
+/**
+ * 한 번 넣으면 바뀌지 않는 종류. 편집 명령은 같은 id에 다른 내용을 넣거나, 고치거나, 쓰이는 것을 지우는 것을 거절한다.
+ * applyChanges는 거절하지 않고 정해진 결과만 낸다(applyChanges 참고). 동시 편집에서 어느 순서로 도착해도 같은 결과가 나오게 하기 위해서다.
+ */
+export const IMMUTABLE_KINDS = ['furnitureVersions'] as const satisfies readonly Kind[]
+export type ImmutableKind = (typeof IMMUTABLE_KINDS)[number]
+export const isImmutableKind = (kind: Kind): kind is ImmutableKind => (IMMUTABLE_KINDS as readonly Kind[]).includes(kind)
+
+/** 가구 배치가 이 사본을 쓰는지 */
+const versionInUse = (scene: Scene, id: string) => Object.values(scene.placements)
+  .some((p) => p.item.type === 'furniture' && p.item.variantVersionId === id)
 
 type Table = Record<string, EntityOf<Kind>>
 type Fields = Record<string, unknown>
@@ -36,11 +48,26 @@ export function isUserOwned(entity: EntityOf<Kind>, field: string): boolean {
 }
 
 /** patch에서 지금 이 요소에 실제로 적용할 필드만 남긴다. 값과 그 출처는 함께 남거나 빠진다. */
+/**
+ * 함께 적용하거나 함께 건너뛸 필드. 가구 배치의 크기는 사본이 정하므로 가구(item)만 바뀌고 크기가 남거나
+ * 그 반대가 되면 사본과 크기가 어긋난다.
+ */
+export const FIELD_GROUPS: Partial<Record<Kind, readonly (readonly string[])[]>> = {
+  placements: [['item', 'size']],
+}
+
+/** field와 함께 판정할 필드들. 묶음이 없으면 field 하나다. */
+export const fieldGroup = (kind: Kind, field: string): readonly string[] =>
+  FIELD_GROUPS[kind]?.find((group) => group.includes(field)) ?? [field]
+
 function effective(entity: EntityOf<Kind>, change: Extract<Change, { type: 'patch' }>) {
   const { set, unset, origin } = change
   if (!origin) return { set, unset }
-  const allowed = (field: string) =>
-    !isUserOwned(entity, field.startsWith(PROVENANCE) ? field.slice(PROVENANCE.length) : field)
+  const bare = (field: string) => (field.startsWith(PROVENANCE) ? field.slice(PROVENANCE.length) : field)
+  const named = new Set([...Object.keys(set), ...unset].map(bare))
+  // 묶인 필드 중 이 patch가 바꾸는 것이 하나라도 사용자 값이면 묶음 전체를 건너뛴다.
+  const allowed = (field: string) => fieldGroup(change.kind, bare(field))
+    .every((f) => !named.has(f) || !isUserOwned(entity, f))
   return {
     set: Object.fromEntries(Object.entries(set).filter(([field]) => allowed(field))),
     unset: unset.filter(allowed),
@@ -68,6 +95,8 @@ function patchEntity(entity: Fields, set: Fields, unset: readonly string[]): Fie
  * 변경을 적용한 새 장면을 돌려준다. 원본은 바꾸지 않는다.
  * 이미 삭제된 요소에 대한 patch는 무시한다(삭제 우선).
  * 그래서 put보다 patch가 먼저 오면 patch를 잃는다. 순서 보장은 collab의 책임이다.
+ * 바뀌지 않는 종류(IMMUTABLE_KINDS)는 예외를 던지지 않고 다음처럼 한다: 이미 있는 id의 put은 있던 것을 그대로 두고,
+ * patch는 무시하며, 가구 배치가 쓰는 사본의 remove도 무시한다. 그래서 사본이 없는 가구 배치는 이 함수로 생기지 않는다.
  */
 export function applyChanges(scene: Scene, changes: readonly Change[]): Scene {
   const next = { ...scene }
@@ -79,6 +108,12 @@ export function applyChanges(scene: Scene, changes: readonly Change[]): Scene {
       copied.add(kind)
     }
     const table = next[kind] as Table
+    if (isImmutableKind(kind)) {
+      const id = change.type === 'put' ? change.entity.id : change.id
+      if (change.type === 'put' && !Object.hasOwn(table, id)) table[id] = change.entity
+      else if (change.type === 'remove' && !versionInUse(next, id)) delete table[id]
+      continue
+    }
     if (change.type === 'put') table[change.entity.id] = change.entity
     else if (change.type === 'remove') delete table[change.id]
     else {
@@ -99,10 +134,25 @@ export function applyChanges(scene: Scene, changes: readonly Change[]): Scene {
 export function invertChanges(scene: Scene, changes: readonly Change[]): Change[] {
   const inverse: Change[] = []
   let current = scene
+  /** 가구 배치를 되살리는 역변경 앞에 그 사본의 put을 넣는다. 그사이 정리 함수가 사본을 지웠을 수 있다. */
+  const restoreVersion = (item: unknown) => {
+    const ref = item as Placement['item'] | undefined
+    if (ref?.type !== 'furniture') return
+    const version = findEntity(current, 'furnitureVersions', ref.variantVersionId)
+    if (version) inverse.unshift({ type: 'put', kind: 'furnitureVersions', entity: version })
+  }
   for (const change of changes) {
     const { kind } = change
     const id = change.type === 'put' ? change.entity.id : change.id
     const before = findEntity(current, kind, id)
+    if (isImmutableKind(kind)) {
+      // 사본을 넣은 것은 되돌리지 않는다. 쓰지 않게 된 사본은 정리 함수(pruneFurnitureVersions)만 지운다.
+      // 실제로 지워진 사본만 되살린다. 무시된 patch와 remove는 되돌릴 것이 없다.
+      const after = applyChanges(current, [change])
+      if (change.type === 'remove' && before && !findEntity(after, kind, id)) inverse.unshift({ type: 'put', kind, entity: before })
+      current = after
+      continue
+    }
     if (change.type === 'patch') {
       if (before) {
         const applied = effective(before, change)
@@ -113,9 +163,15 @@ export function invertChanges(scene: Scene, changes: readonly Change[]): Change[
           if (old === undefined) unset.push(field)
           else set[field] = old
         }
-        if (Object.keys(set).length + unset.length > 0) inverse.unshift({ type: 'patch', kind, id, set, unset })
+        if (Object.keys(set).length + unset.length > 0) {
+          inverse.unshift({ type: 'patch', kind, id, set, unset })
+          if (kind === 'placements' && Object.hasOwn(set, 'item')) restoreVersion(set.item)
+        }
       }
-    } else if (before) inverse.unshift({ type: 'put', kind, entity: before })
+    } else if (before) {
+      inverse.unshift({ type: 'put', kind, entity: before })
+      if (kind === 'placements') restoreVersion((before as Placement).item)
+    }
     else if (change.type === 'put') inverse.unshift({ type: 'remove', kind, id })
     current = applyChanges(current, [change])
   }

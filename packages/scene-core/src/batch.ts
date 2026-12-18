@@ -4,9 +4,12 @@ import {
   settleRooms, splitLine, splitWall, updateEntity,
   type EditOrigin, type EntityPatch, type LineKind, type LineRef, type NewEntity, type Permissions, type Skip,
 } from './commands.ts'
+import { placeFurniture, replaceItem, type NewPlacement, type Replacement } from './furniture.ts'
 import { createId } from './ids.ts'
 import { SCENE_LIMITS, checkSceneSize } from './limits.ts'
-import { entitySchemas, findEntity, kinds, pointSchema, type EntityOf, type Kind, type Point, type Scene } from './schema.ts'
+import {
+  entitySchemas, findEntity, kinds, pointSchema, type EntityOf, type FurnitureVersion, type Kind, type Point, type Scene,
+} from './schema.ts'
 import { TOLERANCE, distance, openingSpan, roundPoint } from './topology.ts'
 import { validateScene, type Issue } from './validate.ts'
 import { sameValue } from './values.ts'
@@ -156,10 +159,23 @@ class BatchEditor {
 
   /** 벽과 경계선이 아닌 요소를 넣는다. id를 주면 뒤의 편집에서 가리킬 수 있다. */
   add<K extends Exclude<Kind, LineKind>>(kind: K, input: NewEntity<K>) {
-    this.#begin(input.id)
+    // 사본은 같은 내용이 이미 있어도 된다(putFurnitureVersion).
+    this.#begin(kind === 'furnitureVersions' ? undefined : input.id)
     // 타입을 지키지 않은 호출이 겹친 벽을 만들거나 방을 정리하지 않고 지나가지 않게 한다.
     if ((kind as Kind) === 'walls' || (kind as Kind) === 'dividers') throw new SceneError('INVALID', '벽과 경계선은 draw로 그립니다')
     this.#run(addEntity(this.#scene, kind, input, this.#origin))
+  }
+
+  /** 가구를 놓는다. 장면에 없는 사본이면 함께 넣는다. placement.id를 주면 뒤의 편집에서 가리킬 수 있다. */
+  place(version: FurnitureVersion | string, placement: NewPlacement) {
+    this.#begin(placement.id)
+    this.#run(placeFurniture(this.#scene, version, placement, this.#origin))
+  }
+
+  /** 배치의 가구를 다른 사본이나 빈 공간으로 바꾼다. 사용자 값이라 고칠 수 없는 것이 있으면 건너뛴다. */
+  replace(placementId: string, replacement: Replacement, name?: string) {
+    this.#begin()
+    this.#run(replaceItem(this.#scene, placementId, replacement, this.#origin, name))
   }
 
   /** 벽이나 경계선을 그린다. 이미 선이 있는 구간은 빼고, 새 벽에 거의 닿은 열린 끝을 잇고, 새로 닫힌 영역에 방을 만든다. */

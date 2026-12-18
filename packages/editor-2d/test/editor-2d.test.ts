@@ -1,5 +1,5 @@
 import {
-  addEntity, applyChanges, containsPoint, emptyScene, levelTopology, type Kind, type NewEntity, type Scene,
+  addEntity, applyChanges, boxVersion, containsPoint, emptyScene, levelTopology, type Kind, type NewEntity, type Scene, type Size,
 } from '@home-renderer/scene-core'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { describe, expect, test } from 'vitest'
@@ -14,13 +14,19 @@ const L = 'level-1'
 const size = { width: 800, height: 600 }
 const add = <K extends Kind>(scene: Scene, kind: K, entity: NewEntity<K>) =>
   applyChanges(scene, addEntity(scene, kind, entity))
+const furniture = (scene: Scene, size: Size) =>
+  ({ scene: applyChanges(scene, addEntity(scene, 'furnitureVersions', boxVersion(size))), id: boxVersion(size).id })
 const blank = () => scenes.empty!()
+/** 가구 배치는 장면에 있는 사본을 가리켜야 하므로 크기가 같은 상자 사본을 함께 넣는다. */
 const placement = (
   scene: Scene, id: string, width: number, depth: number, { x = 0, y = 0, elevation = 0, height = 500 } = {},
-) => add(scene, 'placements', {
-  id, levelId: L, name: id, rotation: 0, position: { x, y, elevation }, size: { width, depth, height },
-  item: { type: 'furniture', variantVersionId: 'v' },
-})
+) => {
+  const size = { width, depth, height }
+  const version = furniture(scene, size)
+  return add(version.scene, 'placements', {
+    id, levelId: L, name: id, rotation: 0, position: { x, y, elevation }, size, item: { type: 'furniture', variantVersionId: version.id },
+  })
+}
 const at = (scene: Scene, x: number, y: number, reach = 60) => hitTest(buildPlan(scene, L), { x, y }, reach)?.id ?? null
 
 describe('좌표 변환', () => {

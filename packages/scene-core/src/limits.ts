@@ -17,7 +17,8 @@ import { TOLERANCE, distance, distanceToSegment } from './topology.ts'
  * 편집 하나짜리 묶음이 1초 미만, 명령 200개짜리 묶음이 5초 미만이다.
  */
 export const SCENE_LIMITS = {
-  levels: 10, lines: 400, contacts: 300, rooms: 150, openings: 300, fixtures: 200, placements: 500, photos: 500, edits: 200,
+  levels: 10, lines: 400, contacts: 300, rooms: 150, openings: 300, fixtures: 200, placements: 500, photos: 500,
+  furnitureVersions: 500, edits: 200,
 } as const
 
 type Line = { start: Point; end: Point; thickness: number; levelId: string }
@@ -47,7 +48,7 @@ export interface SceneLimitProblem {
 export function findSizeProblem(scene: Scene): SceneLimitProblem | null {
   const over = (limit: SceneLimitProblem['limit'], count: number) =>
     count > SCENE_LIMITS[limit] ? { limit, max: SCENE_LIMITS[limit], count } : null
-  const simple = (['levels', 'rooms', 'openings', 'fixtures', 'placements', 'photos'] as const)
+  const simple = (['levels', 'rooms', 'openings', 'fixtures', 'placements', 'photos', 'furnitureVersions'] as const)
     .map((kind) => over(kind, Object.keys(scene[kind]).length)).find((problem) => problem !== null)
     ?? over('lines', Object.keys(scene.walls).length + Object.keys(scene.dividers).length)
   if (simple) return simple

@@ -1,5 +1,5 @@
 import type { LedgerEntry } from '@home-renderer/mcp'
-import { applyChanges, kinds, parseScene, type Change, type Kind, type Scene } from '@home-renderer/scene-core'
+import { applyChanges, kinds, parseScene, sceneImages, type Change, type Kind, type Scene } from '@home-renderer/scene-core'
 
 /**
  * 에이전트가 이 집에 한 일. 집과 같은 문서에 넣어 장면과 한 번에 저장한다.
@@ -135,17 +135,5 @@ export function usableSteps(scene: Scene, steps: readonly AgentStep[]): readonly
 
 /** 되돌리면 다시 쓰게 되는 이미지. 되돌릴 수 있는 동안 지우지 않는다. */
 export function stepImages(steps: readonly AgentStep[]): string[] {
-  const ids: string[] = []
-  const look = (value: unknown) => {
-    if (!isObject(value)) return
-    if (isText(value.imageId)) ids.push(value.imageId as string)
-    look(value.underlay)
-  }
-  for (const { changes, inverse } of steps) {
-    for (const change of [...changes, ...inverse]) {
-      if (change.type === 'put') look(change.entity)
-      else if (change.type === 'patch') look(change.set)
-    }
-  }
-  return ids
+  return steps.flatMap(({ changes, inverse }) => sceneImages([...changes, ...inverse]).map(({ imageId }) => imageId))
 }

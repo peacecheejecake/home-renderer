@@ -2,7 +2,7 @@ import { fixtureCatalog, openingCatalog } from '@home-renderer/editor-2d'
 import { findEntity, type ElementRef, type Scene } from '@home-renderer/scene-core'
 import { useEffect, useRef, useState } from 'react'
 import type { AgentChange, ChangedField, ChangedItem } from '../state/agent-record.ts'
-import { plainText, roomTypeNames } from '../state/names.ts'
+import { isSelectable, plainText, roomTypeNames } from '../state/names.ts'
 import type { HomeSession, SessionSnapshot } from '../state/session.ts'
 import { formatTime } from './time.ts'
 
@@ -76,7 +76,7 @@ const actions: Record<ChangedItem['type'], string> = { added: '추가', updated:
 
 function Item({ item: { type, kind, id, name, fields, user }, scene, onShow }: { item: ChangedItem; scene: Scene; onShow(target: ElementRef): void }) {
   // 그 뒤에 지워졌거나, 사진처럼 평면도에서 고를 수 없는 것이면 눌러도 갈 곳이 없다.
-  const target = kind !== 'photos' && findEntity(scene, kind, id) !== undefined ? { kind, id } : null
+  const target = isSelectable(kind) && findEntity(scene, kind, id) !== undefined ? { kind, id } : null
   const moved = fields.length > 0 && fields.every((f) => f.followed)
   const values = fields.flatMap((field) => describe(field, kind))
   return (

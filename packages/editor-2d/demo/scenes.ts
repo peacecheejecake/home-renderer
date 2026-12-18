@@ -1,10 +1,20 @@
 import {
-  addEntity, applyChanges, emptyScene, updateEntity, type Kind, type NewEntity, type Scene,
+  addEntity, applyChanges, boxVersion, emptyScene, updateEntity, type Kind, type NewEntity, type Scene,
 } from '@home-renderer/scene-core'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 
-const add = <K extends Kind>(scene: Scene, kind: K, entity: NewEntity<K>) =>
-  applyChanges(scene, addEntity(scene, kind, entity))
+/** 가구 배치는 장면에 있는 사본을 가리켜야 하므로, 크기가 같은 상자 사본을 먼저 넣고 그것을 가리키게 한다. */
+export function add<K extends Kind>(scene: Scene, kind: K, entity: NewEntity<K>): Scene {
+  if (kind === 'placements') {
+    const placement = entity as NewEntity<'placements'>
+    if (placement.item.type === 'furniture') {
+      const version = boxVersion(placement.size, placement.name || undefined)
+      scene = applyChanges(scene, addEntity(scene, 'furnitureVersions', version))
+      entity = { ...placement, item: { type: 'furniture', variantVersionId: version.id } } as unknown as NewEntity<K>
+    }
+  }
+  return applyChanges(scene, addEntity(scene, kind, entity))
+}
 
 const paint = (scene: Scene, id: string, floorColor: string) =>
   applyChanges(scene, updateEntity(scene, 'rooms', id, { floorColor }))

@@ -191,6 +191,8 @@ describe('집 목록', () => {
     expect(parseHome(blank).title).toBe('집')
     expect(() => parseHome({ ...blank, scene: { ...blank.scene, levels: {} } })).toThrow('층')
     expect(() => parseHome({ ...blank, format: 2 })).toThrow('새로운 버전')
+    expect(() => parseHome({ ...blank, scene: { ...blank.scene, schemaVersion: 3 } })).toThrow('새로운 버전')
+    expect(() => parseHome({ ...blank, scene: { ...blank.scene, schemaVersion: 'x' } })).toThrow('손상')
     expect(() => parseHome(null)).toThrow()
   })
 

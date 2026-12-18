@@ -1,9 +1,9 @@
-import { addEntity, applyChanges, type Point, type Selection, type Viewpoint } from '@home-renderer/scene-core'
+import type { Point, Selection, Viewpoint } from '@home-renderer/scene-core'
 import { StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Minimap, PlanSpace, PlanView, usePlanViewport, type PlanTool } from '../src/index.ts'
 import { EditorDemo } from './EditorDemo.tsx'
-import { scenes, underlayImage } from './scenes.ts'
+import { add, scenes, underlayImage } from './scenes.ts'
 
 const query = new URLSearchParams(location.search)
 
@@ -99,10 +99,10 @@ function Demo() {
         <label>
           <input type="checkbox" checked={drawing} onChange={(e) => setDrawing(e.target.checked)} />도구 예시
         </label>
-        <button type="button" onClick={() => setScene(applyChanges(scene, addEntity(scene, 'placements', {
+        <button type="button" onClick={() => setScene(add(scene, 'placements', {
           levelId: 'level-1', name: '먼 가구', rotation: 0, position: { x: 15_000, y: 12_000, elevation: 0 },
           size: { width: 1000, depth: 1000, height: 500 }, item: { type: 'furniture', variantVersionId: 'demo' },
-        })))}>멀리 추가</button>
+        }))}>멀리 추가</button>
         <output data-testid="selection">{selection ? `${selection.kind}:${selection.id}` : '선택 없음'}</output>
         <output data-testid="viewpoint">{Math.round(viewpoint.position.x)},{Math.round(viewpoint.position.y)}</output>
         <output data-testid="log">{log}</output>

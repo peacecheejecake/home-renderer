@@ -1,5 +1,5 @@
 import {
-  addEntity, applyChanges, createId, emptyScene, parseScene, type Scene,
+  NewerSceneError, addEntity, applyChanges, createId, emptyScene, parseScene, type Scene,
 } from '@home-renderer/scene-core'
 import { PlatformError, type DocumentStore } from '@home-renderer/platform'
 import { parseRecord, stepImages, type AgentRecord } from './agent-record.ts'
@@ -44,6 +44,7 @@ export function parseHome(data: unknown): Home {
   try {
     parsed = parseScene(scene)
   } catch (cause) {
+    if (cause instanceof NewerSceneError) throw new UserError('더 새로운 버전의 앱에서 만든 집이라 열 수 없습니다.', { cause })
     throw new UserError('저장된 내용이 손상되어 열 수 없습니다.', { cause })
   }
   if (Object.keys(parsed.levels).length === 0) throw new UserError('층이 없는 집이라 열 수 없습니다.')

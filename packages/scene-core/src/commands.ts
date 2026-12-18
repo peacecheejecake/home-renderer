@@ -1,10 +1,10 @@
-import { applyChanges, isUserOwned, type Change } from './changes.ts'
+import { applyChanges, fieldGroup, isUserOwned, type Change } from './changes.ts'
 import { SceneError } from './errors.ts'
 import { createId } from './ids.ts'
 import { checkSceneSize } from './limits.ts'
 import { planPush, straightRun, type PushLine } from './push.ts'
 import {
-  entitySchemas, findEntity, kinds, type EntityOf, type Kind, type Point, type Scene,
+  entitySchemas, findEntity, kinds, type EntityOf, type FurnitureVersion, type Kind, type Point, type Scene,
 } from './schema.ts'
 import {
   TOLERANCE, areaOf, distance, distanceToSegment, faceContains, interiorPoint, levelOutlines, openingSpan,
@@ -112,14 +112,65 @@ function stamp(kind: Kind, id: string, fields: object, origin: EditOrigin) {
   return names.length > 0 ? { provenance: Object.fromEntries(names.map(([field]) => [field, recordOf(origin)])) } : {}
 }
 
-/** origin이 사용자가 아니면 input의 출처 기록은 무시하고 origin으로 기록한다. */
+/**
+ * origin이 사용자가 아니면 input의 출처 기록은 무시하고 origin으로 기록한다.
+ * 가구 사본은 putFurnitureVersion과 같다. 출처 기록이 없고, 같은 내용이 이미 있으면 아무것도 하지 않는다.
+ */
 export function addEntity<K extends Kind>(
   scene: Scene, kind: K, input: NewEntity<K>, origin: EditOrigin = USER,
 ): Change[] {
   const id = input.id ?? createId()
-  if (isUser(origin)) return putNew(scene, kind, { ...input, id })
+  if (kind === 'furnitureVersions') return putFurnitureVersion(scene, { ...input, id } as FurnitureVersion)
   const { provenance: _, ...fields } = input
-  return putNew(scene, kind, { ...fields, id, ...stamp(kind, id, fields, origin) })
+  const changes = isUser(origin)
+    ? putNew(scene, kind, { ...input, id })
+    : putNew(scene, kind, { ...fields, id, ...stamp(kind, id, fields, origin) })
+  if (kind !== 'placements') return changes
+  return [...versionOfPlacement(scene, (changes[0] as Extract<Change, { type: 'put' }>).entity as EntityOf<'placements'>), ...changes]
+}
+
+/**
+ * 가구 배치는 장면에 있는 사본을 가리키고 그 크기여야 한다. 그 사본의 put을 돌려준다.
+ * 배치와 함께 실어, 놓기를 되돌린 뒤 정리 함수가 사본을 지워도 다시 하기가 사본 없는 배치를 만들지 않게 한다.
+ */
+function versionOfPlacement(scene: Scene, { item, size }: EntityOf<'placements'>): Change[] {
+  if (item.type !== 'furniture') return []
+  const version = findEntity(scene, 'furnitureVersions', item.variantVersionId)
+  if (!version) throw new SceneError('NOT_FOUND', `가구 사본 ${item.variantVersionId}가 없습니다. placeFurniture로 사본과 함께 놓아 주세요`)
+  if (!sameValue(size, version.size)) throw new SceneError('INVALID', 'placements.size: 가구의 크기는 사본의 크기와 같아야 합니다')
+  return [{ type: 'put', kind: 'furnitureVersions', entity: version }]
+}
+
+/** 값이 undefined인 필드를 뺀다. 저장소를 거친 사본과 내용을 비교할 수 있게 한다. */
+const withoutUndefined = (value: unknown): unknown => JSON.parse(JSON.stringify(value)) as unknown
+
+/**
+ * 사본이 같은지 볼 때 쓰는 내용. 대표 사진은 뺀다. 백업에서 사진이 빠지거나 서버로 옮기며 이미지 id가 바뀌어도
+ * 같은 가구를 다시 놓을 수 있어야 하기 때문이다. furnitureVersionId도 이 내용으로 만든다.
+ */
+export function versionIdentity<T extends Partial<FurnitureVersion>>(version: T): Omit<T, 'image' | 'provenance'> {
+  const { image: _, provenance: __, ...rest } = version
+  return rest
+}
+
+/**
+ * 가구 사본을 넣는다. 사본은 바뀌지 않으므로, 같은 id의 사본이 이미 있을 때 내용이 같으면 아무것도 하지 않고
+ * 다르면 SceneError(INVALID)를 던진다. 두 사람이 같은 가구를 동시에 놓아도 실패하지 않게 하기 위해서다.
+ * 대표 사진(image)만 다른 사본은 같은 사본으로 보고 있던 것을 둔다(versionIdentity).
+ * 내용으로 만든 id(furnitureVersionId)를 쓰면 같은 내용의 사본이 하나로 모인다.
+ * always면 같은 내용이 있어도 put을 돌려준다. 놓기를 되돌린 뒤 정리 함수가 사본을 지워도 다시 하기가 사본을 함께 넣게 하기 위해서다.
+ */
+export function putFurnitureVersion(scene: Scene, version: FurnitureVersion, { always = false } = {}): Change[] {
+  const entity = check('furnitureVersions', withoutUndefined(version))
+  const existing = findEntity(scene, 'furnitureVersions', entity.id)
+  if (existing) {
+    // 저장소를 거친 사본도 스키마로 정규화해 비교한다.
+    if (sameValue(versionIdentity(check('furnitureVersions', withoutUndefined(existing))), versionIdentity(entity))) {
+      return always ? [{ type: 'put', kind: 'furnitureVersions', entity: existing }] : []
+    }
+    throw new SceneError('INVALID', `가구 사본 ${entity.id}는 이미 다른 내용으로 있습니다. 사본은 고칠 수 없으니 새 id로 넣어 주세요`)
+  }
+  return putNew(scene, 'furnitureVersions', entity)
 }
 
 /** 출처 기록까지 정해진 요소를 검사하고 넣는다. */
@@ -140,13 +191,67 @@ function putNew(scene: Scene, kind: Kind, input: object): Change[] {
 export function updateEntity<K extends Kind>(
   scene: Scene, kind: K, id: string, patch: EntityPatch<K>, origin: EditOrigin = USER,
 ): Change[] {
+  if (kind === 'furnitureVersions') {
+    throw new SceneError('INVALID', '가구 사본은 고칠 수 없습니다. 다른 변형으로 바꾸려면 replaceItem을 씁니다')
+  }
   const fixed = ['id', 'provenance', ...(kind === 'walls' || kind === 'dividers' ? ['start', 'end'] : [])]
   for (const field of Object.keys(patch)) {
     if (fixed.includes(field) || !Object.hasOwn(entitySchemas[kind].shape, field)) {
       throw new SceneError('INVALID', `${kind}.${field}: updateEntity로 바꿀 수 없는 필드입니다`)
     }
   }
-  return editFields(scene, kind, id, patch, origin)
+  if (kind !== 'placements') return editFields(scene, kind, id, patch, origin)
+  const kept = keepGroups(scene, 'placements', id, patch as Record<string, unknown>, origin)
+  checkFurnitureSize(scene, id, kept as EntityPatch<'placements'>)
+  // 가구를 바꾸면 그 사본의 put을 함께 싣는다. 되돌린 뒤 정리 함수가 사본을 지워도 다시 하기가 사본 없는 배치를 만들지 않는다.
+  const item = (kept as EntityPatch<'placements'>).item
+  const changes = editFields(scene, kind, id, kept, origin)
+  const changed = changes.some((c) => c.type === 'patch' && Object.hasOwn(c.set, 'item'))
+  return changed && item?.type === 'furniture' ? [...versionPut(scene, item.variantVersionId), ...changes] : changes
+}
+
+/** 장면에 있는 사본을 다시 넣는 변경. 같은 내용의 put이라 장면은 바뀌지 않는다. 사본이 없으면(이전 장면) 빈 목록이다. */
+function versionPut(scene: Scene, id: string): Change[] {
+  const entity = findEntity(scene, 'furnitureVersions', id)
+  return entity ? [{ type: 'put', kind: 'furnitureVersions', entity }] : []
+}
+
+/**
+ * 사용자가 아닌 수정에서, 묶인 필드(FIELD_GROUPS) 중 하나라도 사용자 값이라 고칠 수 없으면 묶음 전체를 빼고 알린다.
+ * 가구와 크기가 하나만 바뀌어 어긋나지 않게 하기 위해서다.
+ */
+function keepGroups(scene: Scene, kind: Kind, id: string, patch: Record<string, unknown>, origin: EditOrigin) {
+  if (isUser(origin)) return patch
+  const current = getEntity(scene, kind, id) as Record<string, unknown>
+  const blocked = (field: string) => Object.hasOwn(patch, field) && isUserOwned(current as EntityOf<Kind>, field)
+    && !isGranted(origin, kind, id, field) && !sameValue(current[field], patch[field])
+  const kept = { ...patch }
+  for (const group of new Set(Object.keys(patch).map((field) => fieldGroup(kind, field)))) {
+    const needs = group.filter(blocked)
+    if (group.length < 2 || needs.length === 0) continue
+    for (const field of group) delete kept[field]
+    protect(origin, 'update', kind, id, { overwrite: needs.map((field) => ({ kind, id, field })) })
+  }
+  return kept
+}
+
+/**
+ * 가구의 크기는 사본이 정하므로 크기만 고치는 수정은 거절한다. 빈 공간은 크기를 고칠 수 있다.
+ * 가구를 바꿀 때 크기를 함께 주면 새 사본의 크기와 같아야 한다. 사본이 없는 가구(이전 장면)는 크기를 그대로 둔다.
+ */
+function checkFurnitureSize(scene: Scene, id: string, patch: EntityPatch<'placements'>) {
+  // 크기가 사본과 다른 배치(validateScene이 알린다)도 옮기거나 이름을 바꿀 수는 있어야 한다.
+  if (!Object.hasOwn(patch, 'item') && !Object.hasOwn(patch, 'size')) return
+  const current = getEntity(scene, 'placements', id)
+  const item = Object.hasOwn(patch, 'item') ? patch.item : current.item
+  const size = Object.hasOwn(patch, 'size') ? patch.size : current.size
+  if (!item || item.type !== 'furniture' || !size) return
+  const version = findEntity(scene, 'furnitureVersions', item.variantVersionId)
+  const expected = version?.size ?? (sameValue(item, current.item) ? current.size : undefined)
+  if (expected && sameValue(size, expected)) return
+  throw new SceneError('INVALID', version || Object.hasOwn(patch, 'size')
+    ? 'placements.size: 가구의 크기는 바꿀 수 없습니다. 다른 변형으로 교체(replaceItem)해 주세요'
+    : 'placements.item: 없는 가구 사본입니다. 사본과 함께 placeFurniture나 replaceItem으로 넣어 주세요')
 }
 
 /**
@@ -233,6 +338,11 @@ const removalNeeds = (scene: Scene, changes: readonly Removal[], origin: EditOri
 type Removal = Extract<Change, { type: 'remove' }>
 function removals(scene: Scene, kind: Kind, id: string): Removal[] {
   getEntity(scene, kind, id)
+  // 배치 삭제를 되돌릴 때 사본이 있어야 하므로, 편집 중에는 쓰이는 사본을 지우지 않는다. 정리는 pruneFurnitureVersions가 한다.
+  if (kind === 'furnitureVersions') {
+    const user = Object.values(scene.placements).find((p) => p.item.type === 'furniture' && p.item.variantVersionId === id)
+    if (user) throw new SceneError('INVALID', `가구 사본 ${id}는 배치 ${user.id}가 쓰고 있어 지울 수 없습니다`)
+  }
   const changes: Removal[] = []
   if (kind === 'walls') {
     for (const opening of Object.values(scene.openings)) {

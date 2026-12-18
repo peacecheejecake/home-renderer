@@ -2,6 +2,7 @@ import { wallHeight } from './geometry.ts'
 import { blockingWalls } from './openings.ts'
 import { findEntity, type Kind, type Scene } from './schema.ts'
 import { TOLERANCE, distance, levelOutlines, openingSpan, roomOutlines } from './topology.ts'
+import { sameValue } from './values.ts'
 
 export type IssueCode =
   | 'MISSING_REFERENCE' | 'ZERO_LENGTH' | 'OPEN_END' | 'OVERLAPPING_LINES'
@@ -9,6 +10,13 @@ export type IssueCode =
   /** 다른 벽이 문·창 자리를 가로지르거나 막는다. targets는 문·창, 막는 벽 순서다. 벽마다 하나씩 나온다. */
   | 'OPENING_BLOCKED'
   | 'ROOM_NOT_ENCLOSED' | 'ROOMS_SHARE_REGION'
+  /**
+   * 가구 배치가 가리키는 사본이 없다. 상자로 그린다. 이전 버전의 장면에서 생긴다.
+   * 백업을 막지 않도록 MISSING_REFERENCE와 따로 둔다. targets는 배치 하나다.
+   */
+  | 'FURNITURE_VERSION_MISSING'
+  /** 가구 배치의 크기가 사본과 다르다. targets는 배치, 사본 순서다. */
+  | 'FURNITURE_SIZE_MISMATCH'
 
 export interface Issue {
   code: IssueCode
@@ -32,6 +40,15 @@ export function validateScene(scene: Scene): Issue[] {
       if ('start' in entity && distance(entity.start, entity.end) === 0) {
         report('ZERO_LENGTH', 'error', [kind, entity.id])
       }
+    }
+  }
+
+  for (const placement of Object.values(scene.placements)) {
+    if (placement.item.type !== 'furniture') continue
+    const version = findEntity(scene, 'furnitureVersions', placement.item.variantVersionId)
+    if (!version) report('FURNITURE_VERSION_MISSING', 'warning', ['placements', placement.id])
+    else if (!sameValue(version.size, placement.size)) {
+      report('FURNITURE_SIZE_MISMATCH', 'warning', ['placements', placement.id], ['furnitureVersions', version.id])
     }
   }
 

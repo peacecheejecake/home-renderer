@@ -1,6 +1,6 @@
 import 'fake-indexeddb/auto'
 import { createWebPlatform } from '@home-renderer/platform/web'
-import { addEntity, applyChanges, updateEntity, type Scene } from '@home-renderer/scene-core'
+import { addEntity, applyChanges, furnitureVersionId, placeFurniture, updateEntity, type Scene } from '@home-renderer/scene-core'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { BACKUP_LIMITS, crc32, createBackup, readBackup, restoreBackup } from '../src/state/backup.ts'
@@ -93,6 +93,32 @@ describe('백업', () => {
       id === scene.photos.p!.imageId ? undefined : platform.assets.get(id))
     expect(result.missing).toBe(1)
     expect((await readBackup(result.file, decode)).scene.photos).toEqual({})
+  })
+
+  it('가구 사본의 대표 사진도 백업에 들어가고, 되살릴 때 바뀐 id를 따르며, 없는 사진은 사본에서 빠진다', async () => {
+    const photo = await platform.assets.put(png(64, 48, 3))
+    const content = {
+      furnitureId: 'chair', name: '의자', category: 'chair' as const, options: [], size: { width: 450, depth: 500, height: 800 },
+      estimated: { width: false, depth: false, height: false }, mount: 'floor' as const, rug: false,
+      image: { imageId: photo, width: 64, height: 48 },
+    }
+    const version = { id: furnitureVersionId(content), ...content }
+    const withChair = applyChanges(scene, placeFurniture(scene, version, { id: 'c', levelId: 'level-1', position: { x: 1500, y: 1500, elevation: 0 }, rotation: 0 }))
+    const other = createWebPlatform(`backup-chair-${number}`)
+    const id = await restoreBackup(other, await backup(withChair), [], decode)
+    const restored = (await HomeSession.open(other.documents, id))!.getSnapshot().scene
+    expect(restored).toEqual(withChair)
+    expect(await other.assets.get(restored.furnitureVersions[version.id]!.image!.imageId)).toBeDefined()
+
+    const renamed = await tamper(await backup(withChair), (h) => JSON.parse(JSON.stringify(h).replaceAll(photo, 'other-id')))
+    const again = (await HomeSession.open(platform.documents, await restoreBackup(platform, renamed, [], decode)))!.getSnapshot().scene
+    expect(again.furnitureVersions[version.id]!.image!.imageId).toBe(photo)
+
+    const result = await createBackup({ title: '집', scene: withChair }, async (imageId) => (imageId === photo ? undefined : platform.assets.get(imageId)))
+    expect(result.missing).toBe(1)
+    const read = await readBackup(result.file, decode)
+    expect(read.scene.furnitureVersions[version.id]!.image).toBeUndefined()
+    expect(read.scene.placements.c).toEqual(withChair.placements.c)
   })
 
   const bad: [string, (file: Blob) => Blob | Promise<Blob>][] = [

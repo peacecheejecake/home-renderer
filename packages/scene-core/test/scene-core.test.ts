@@ -197,7 +197,7 @@ describe('실제 평면도', () => {
   })
 
   it('잘못된 파일을 거부한다', () => {
-    expect(() => parseScene({ ...homeScene, schemaVersion: 2 })).toThrow()
+    expect(() => parseScene({ ...homeScene, schemaVersion: 3 })).toThrow()
     expect(() => parseScene({ ...homeScene, walls: { other: homeScene.walls['wall-top'] } })).toThrow('id')
   })
 })

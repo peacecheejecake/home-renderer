@@ -1,4 +1,4 @@
-import { addEntity, applyChanges, updateEntity, type Scene } from '@home-renderer/scene-core'
+import { addEntity, applyChanges, boxVersion, placeFurniture, updateEntity, type Scene } from '@home-renderer/scene-core'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 
 const colors: Record<string, { floorColor: string; wallColor: string; ceilingColor?: string }> = {
@@ -18,13 +18,11 @@ export const demoScene: Scene = (() => {
     scene = applyChanges(scene, updateEntity(scene, 'rooms', id, patch))
   }
   const common = { levelId: 'level-1' }
-  scene = applyChanges(scene, addEntity(scene, 'placements', {
+  scene = applyChanges(scene, placeFurniture(scene, boxVersion({ width: 1000, depth: 850, height: 800 }, '소파'), {
     ...common, id: 'sofa', name: '소파', position: { x: 600, y: 2400, elevation: 0 }, rotation: 270,
-    size: { width: 1000, depth: 850, height: 800 }, item: { type: 'furniture', variantVersionId: 'sofa-v1' },
   }))
-  scene = applyChanges(scene, addEntity(scene, 'placements', {
+  scene = applyChanges(scene, placeFurniture(scene, boxVersion({ width: 1500, depth: 2000, height: 450 }, '침대'), {
     ...common, id: 'bed', name: '침대', position: { x: 900, y: 5100, elevation: 0 }, rotation: 0,
-    size: { width: 1500, depth: 2000, height: 450 }, item: { type: 'furniture', variantVersionId: 'bed-v1' },
   }))
   scene = applyChanges(scene, addEntity(scene, 'placements', {
     ...common, id: 'void', name: '빈 공간', position: { x: 6700, y: 4200, elevation: 0 }, rotation: 20,

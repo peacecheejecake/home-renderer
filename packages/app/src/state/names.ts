@@ -15,6 +15,7 @@ export function elementName(scene: Scene, { kind, id }: { kind: Kind; id: string
   const entity = findEntity(scene, kind, id)
   const fallback = {
     levels: '층', walls: '벽', openings: '문·창', dividers: '경계선', rooms: '방', fixtures: '설비', placements: '가구', photos: '사진',
+    furnitureVersions: '가구 정보',
   }[kind]
   if (!entity) return fallback
   if ('sillHeight' in entity) return openingNames[entity.kind]
@@ -33,6 +34,8 @@ const explanations: Record<IssueCode, string> = {
   OPENING_BLOCKED: '다른 벽이 문이나 창을 가로막고 있습니다. 벽이나 문·창을 옮겨 주세요.',
   ROOM_NOT_ENCLOSED: '방을 둘러싼 벽이 끊겨 있습니다. 벽을 이어 주세요.',
   ROOMS_SHARE_REGION: '한 공간에 방이 둘 이상 있습니다. 벽이나 경계선으로 나누거나 하나를 지워 주세요.',
+  FURNITURE_VERSION_MISSING: '가구의 모양 정보가 없어 상자로 보입니다. 이전 버전에서 놓은 가구입니다. 다른 가구로 바꿔 주세요.',
+  FURNITURE_SIZE_MISMATCH: '가구의 크기가 가구 정보와 다릅니다. 다시 골라 주세요.',
 }
 
 export interface IssueText {
@@ -43,9 +46,12 @@ export interface IssueText {
   target: ElementRef | null
 }
 
+/** 평면도와 3D에서 고를 수 있는 종류인지. 사진과 가구 사본은 그 자체로 그리지 않는다. */
+export const isSelectable = (kind: Kind): kind is ElementRef['kind'] => kind !== 'photos' && kind !== 'furnitureVersions'
+
 export function issueText(scene: Scene, { code, severity, targets }: Issue): IssueText {
   const named = targets.map((t) => elementName(scene, t))
-  const target = targets.find((t): t is ElementRef => t.kind !== 'photos' && findEntity(scene, t.kind, t.id) !== undefined)
+  const target = targets.find((t): t is ElementRef => isSelectable(t.kind) && findEntity(scene, t.kind, t.id) !== undefined)
   return {
     title: named.join(', ') || '장면',
     detail: explanations[code],
