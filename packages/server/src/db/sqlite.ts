@@ -11,10 +11,30 @@ export function openDatabase(path: string): DatabaseSync {
   const db = new DatabaseSync(path)
   // WAL은 읽기가 쓰기를 기다리지 않게 하고, 다른 프로세스(백업, 두 번째 시작)가 잠근 동안에는 잠시 기다린다.
   db.exec('PRAGMA busy_timeout = 5000')
-  db.exec('PRAGMA journal_mode = WAL')
+  useWal(db, 5000)
   db.exec('PRAGMA foreign_keys = ON')
   return db
 }
+
+/**
+ * WAL로 바꾼다. 새 DB를 여러 프로세스가 동시에 열면 이 바꾸기는 busy_timeout을 기다리지 않고 바로 'database is locked'로
+ * 실패할 수 있어(M3-18에서 재현), 그만큼 직접 다시 시도한다.
+ */
+function useWal(db: DatabaseSync, waitMs: number) {
+  const deadline = Date.now() + waitMs
+  const pause = new Int32Array(new SharedArrayBuffer(4))
+  for (;;) {
+    try {
+      db.exec('PRAGMA journal_mode = WAL')
+      return
+    } catch (error) {
+      if ((error as { errcode?: number }).errcode !== SQLITE_BUSY || Date.now() > deadline) throw error
+      Atomics.wait(pause, 0, 0, 10 + Math.random() * 20)
+    }
+  }
+}
+
+const SQLITE_BUSY = 5
 
 /** fn을 한 트랜잭션으로 실행한다. 던지면 모두 되돌린다. 쓰기 잠금을 먼저 잡아 확인과 쓰기 사이에 다른 연결이 끼지 못하게 한다. */
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {

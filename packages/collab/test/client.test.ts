@@ -476,6 +476,53 @@ describe('보낼 수 없게 된 묶음 (기준 6)', () => {
     expect(a.client.submit({ label: 'x', changes: rename(a.client.view(), 'x') })).toEqual({ ok: false, reason: 'forbidden' })
   })
 
+  it('닫힌 탭의 기록을 읽는 사이 권한이 회수되어도 이어받은 묶음을 파일로 꺼낼 수 있다(M3-18 무작위 시험에서 찾음)', async () => {
+    const w = world()
+    const browser = w.browser()
+    const a = await browser.open()
+    await w.run()
+    a.offline()
+    await w.run()
+    const id = edit(a, '닫힌 탭의 편집')
+    await w.run()
+    // 닫힌 탭의 기록 읽기를 붙잡아 둔다. 그사이 새 탭에 회수(FORBIDDEN)가 닿는다.
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const read = browser.store.read.bind(browser.store)
+    browser.store.read = async (room, clientId) => {
+      if (clientId === a.client.clientId) await gate
+      return read(room, clientId)
+    }
+    w.room.revoke()
+    const b = await browser.open()
+    await a.close()
+    await w.run(3000)
+    expect(b.client.state.status).toBe('forbidden')
+    release()
+    await w.run()
+    expect(b.client.state).toMatchObject({ pending: 0, stranded: 1 })
+    expect(b.client.stranded()).toEqual([expect.objectContaining({ reason: 'forbidden', clientId: a.client.clientId, batch: expect.objectContaining({ id }) })])
+  })
+
+  it('서버가 처리했다고 알린 묶음(settled)은 확정을 받기 전에 회수되면 대기에서 빠지고 저장소에서도 지운다(M3-18 무작위 시험에서 찾음)', async () => {
+    let lost = ''
+    // 닫힌 탭이 보낸 묶음의 확정을 잃게 해, 이어받은 탭이 '처리됨, 확정 기다림' 상태에 머물게 한다.
+    const w = world({ net: { dropServerMessage: (m) => m.type === 'confirm' && m.batchId === lost } })
+    const browser = w.browser()
+    const [a, b] = [await browser.open(), await browser.open()]
+    await w.run()
+    lost = edit(a, '확정을 잃은 편집')
+    await w.run(100)
+    await a.close()
+    await w.run(300)
+    expect(b.client.state).toMatchObject({ pending: 1, adopted: [a.client.clientId] })
+    expect(b.of('settled').flatMap((e) => e.batches.map((x) => x.id))).toEqual([lost])
+    w.room.revoke()
+    await w.run()
+    expect(b.client.state).toMatchObject({ status: 'forbidden', pending: 0, stranded: 0, adopted: [] })
+    expect(await browser.store.clients(ROOM)).not.toContain(a.client.clientId)
+  })
+
   it('보낼 수 없는 묶음은 새로고침해도 남는다', async () => {
     const w = world()
     const browser = w.browser()

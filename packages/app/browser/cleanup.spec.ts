@@ -488,7 +488,9 @@ test.describe('저장소가 막힌 브라우저', () => {
     await expect(page.getByRole('listitem')).toHaveCount(1)
   })
 
-  test('Chromium에서 사이트 데이터를 실제로 막아도 저장 없이 시작할 수 있다', async ({ baseURL }) => {
+  test('Chromium에서 사이트 데이터를 실제로 막아도 저장 없이 시작할 수 있다', async ({ baseURL, browserName }) => {
+    // Chromium 프로필의 설정 파일로 사이트 데이터를 막는 시험이다. WebKit에는 같은 설정을 넣을 방법이 없고, 막힌 저장소 자체는 위의 시험들이 흉내로 본다.
+    test.skip(browserName !== 'chromium', 'Chromium 프로필 설정(사이트 데이터 차단)을 쓰는 Chromium 전용 시험')
     const profile = await mkdtemp(join(tmpdir(), 'home-renderer-'))
     await mkdir(join(profile, 'Default'))
     // 2는 ‘사이트가 기기에 데이터를 저장하지 못하게 함’이다.

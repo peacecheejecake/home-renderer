@@ -57,7 +57,7 @@ test('시트를 펼친 동안에는 무엇을 골라도 평면도의 크기와 �
   expect(problems).toEqual([])
 })
 
-test('요소를 고르고 시트를 펼쳐도 손잡이를 모두 잡을 수 있고, 닫으면 처음 자리로 돌아온다', async ({ page }) => {
+test('요소를 고르고 시트를 펼쳐도 손잡이를 모두 잡을 수 있고, 닫으면 처음 자리로 돌아온다', async ({ page, browserName }) => {
   await startExample(page)
   for (const { id, x, y } of await elements(page)) {
     await tap(page, x, y)
@@ -76,6 +76,11 @@ test('요소를 고르고 시트를 펼쳐도 손잡이를 모두 잡을 수 있
   await page.waitForTimeout(100)
   await expect(page.locator('[data-part=lengths]')).toContainText('안목')
   await expect(page.getByRole('group', { name: '편집 도구' })).toContainText('벽 선택됨. 끌어서 옮길 수 있습니다.')
+  // 손가락으로 끄는 것은 CDP(Input.dispatchTouchEvent)로만 흉내 낸다. Playwright의 WebKit에는 CDP도 터치 끌기도 없어 Chromium에서만 본다.
+  if (browserName !== 'chromium') {
+    test.info().annotations.push({ type: 'Chromium 전용', description: '시트를 편 채 손가락으로 끌기(CDP 터치)는 WebKit에서 건너뜀' })
+    return
+  }
   await pull(page, await at(page, 1500, 0), 0, -15)
   await expect(button(page, '실행 취소')).toBeEnabled()
 })

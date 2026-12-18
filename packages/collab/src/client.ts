@@ -846,6 +846,8 @@ export class CollabClient {
       case 'BRANCH_GONE': {
         const why: StrandReason = reason === 'FORBIDDEN' ? 'forbidden' : 'branch-gone'
         this.#strandAll(why)
+        // 서버가 이미 처리한 묶음(settled)은 확정을 받을 길이 없어졌다. 남겨 두면 대기로 셈하고 저장소에도 계속 남는다.
+        for (const lane of [this.#own, ...this.#lanes.values()]) this.#dropSettled(lane, Infinity)
         this.#terminal(why)
         return
       }
@@ -1109,6 +1111,8 @@ export class CollabClient {
     }
     this.#lanes.set(clientId, lane)
     this.#emit({ type: 'adopted', clientId, count: lane.entries.length })
+    // 기록을 읽는 사이 권한이 없어졌거나 브랜치가 지워졌으면 이 묶음도 보낼 수 없다. 대기로 두면 파일로 꺼낼 수도 없이 남는다.
+    if (this.#status === 'forbidden' || this.#status === 'branch-gone') this.#strand(lane, () => true, { reason: this.#status })
     if (this.#ready) this.#connectLane(lane)
     this.#laneMaybeDone(lane)
     this.#changed()

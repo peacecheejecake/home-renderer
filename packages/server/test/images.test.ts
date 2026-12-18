@@ -363,7 +363,8 @@ describe('주소 만료와 권한 회수(M3-6 기준 4)', () => {
     // 다른 구성원이 이 주소를 써도 열리지 않는다(주소에 받는 사람이 들어 있다).
     expect((await f.writer.get(url)).status).toBe(403)
     // 서명을 고치면 거절
-    expect((await f.reader.get(url.replace(/s=./, 's=A'))).status).toBe(403)
+    // 첫 글자를 늘 다른 글자로 바꾼다. 'A'로만 바꾸면 서명이 원래 'A'로 시작할 때(약 1/64) 고친 것이 아니게 된다.
+    expect((await f.reader.get(url.replace(/s=(.)/, (_, c: string) => `s=${c === 'A' ? 'B' : 'A'}`))).status).toBe(403)
     expect((await f.reader.get(url.replace(/e=\d+/, (m) => `e=${Number(m.slice(2)) + 600000}`))).status).toBe(403)
 
     // 만료

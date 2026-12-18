@@ -12,7 +12,7 @@ import { touchedKeys } from '../undo.ts'
 import { VERSIONS, randomEdit } from './edits.ts'
 import { FakeRoom, type RoomLink } from './fake-room.ts'
 import { VirtualClock, VirtualNet, type Endpoint } from './network.ts'
-import { makeRng, seedIds } from './rng.ts'
+import { makeRng, seedIds, type Rng } from './rng.ts'
 
 /**
  * 실시간 클라이언트의 무작위 시험(M3-8 기준 2~5). 가상 시간이라 시드 하나로 모든 일이 정해지고, 실패한 시드는 그대로 다시 돌릴 수 있다.
@@ -29,7 +29,7 @@ import { makeRng, seedIds } from './rng.ts'
  * 방은 makeRoom으로 바꿔 끼울 수 있다. 실제 방(M3-7)을 FuzzRoom 모양으로 감싸 같은 시험을 돌린다.
  */
 export interface FuzzRoom {
-  connect(send: (message: ServerMessage) => void): RoomLink
+  connect(send: (message: ServerMessage) => void, options?: { userId?: string }): RoomLink
   readonly scene: Scene
   readonly seq: number
   readonly epoch: number
@@ -41,6 +41,38 @@ export interface FuzzRoom {
   runServer(label: string, changes: Change[]): boolean
   /** 묶음 id마다 서버가 거절한 이유. 처리됨(settled)으로 끝난 묶음이 실제로는 세대 때문에 거절된 것인지 본다. */
   readonly rejectedBatches?: ReadonlyMap<string, string>
+  /** 여러 사람의 일(M3-18 기준 2). 있으면 브라우저마다 다른 사람으로 붙고 커밋, 되돌리기, 회수를 섞는다. */
+  readonly people?: FuzzPeople
+}
+
+/** 감시가 본 장면. 세대와 번호로 찾는다. 감시가 그 자리를 보지 못했으면 undefined */
+export interface FuzzRecord {
+  at(epoch: number, seq: number): Scene | undefined
+  /** 그 세대를 연 reset의 장면. 감시가 reset을 직접 받았을 때만 있다(그러면 앞 세대의 확정을 빠짐없이 봤다). */
+  first(epoch: number): Scene | undefined
+  /** 그 세대에서 감시가 본 마지막 장면(다음 세대로 바꾸기 직전) */
+  last(epoch: number): Scene | undefined
+}
+
+/**
+ * 사람 단위의 서버 일(M3-18). 브라우저 하나가 한 사람이다. 브라우저 0은 소유자이며 감시도 소유자로 붙는다.
+ * 일은 맡기고 바로 돌아오며, 결과는 끝에서 verify가 감시 기록과 맞춰 본다.
+ */
+export interface FuzzPeople {
+  userOf(browser: number): string
+  /** 그 사람이 지금 커밋을 요청한다. 권한이 없으면 거절(통계에만 남음) */
+  commit(browser: number): void
+  /** 그 사람이 남아 있는 커밋 중 하나로 되돌리기를 요청한다. */
+  revert(browser: number, rng: Rng): void
+  /** 소유자가 그 사람을 내보낸다(권한 회수). 열린 연결은 closed(FORBIDDEN)로 닫힌다. 내보냈으면 true */
+  revoke(browser: number): boolean
+  /** 소유자가 다시 들인다. 들였으면 true */
+  restore(browser: number): boolean
+  revoked(browser: number): boolean
+  /** 끝에서 부른다. 맡긴 일이 모두 끝날 때까지 기다린다. */
+  idle(): Promise<void>
+  verify(record: FuzzRecord): string[]
+  readonly stats: Record<string, number>
 }
 
 export interface ClientFuzzOptions {
@@ -109,6 +141,20 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
 
   // ---- 감시: 방에 직접 붙어 모든 확정을 순서대로 본다 ----
   let monitor = start
+  let monitorEpoch = room.epoch
+  const people = room.people
+  /** 세대·번호마다 감시가 본 장면(사람 일을 맞춰 볼 때만 남긴다) */
+  const seen = new Map<string, Scene>()
+  const firstOf = new Map<number, Scene>()
+  const lastOf = new Map<number, Scene>()
+  /** reset은 세대의 첫 장면이다. 감시가 reset을 직접 받았으면 그 앞 세대의 확정은 빠짐없이 봤다. */
+  const remember = (epoch: number, seq: number, scene: Scene, reset = false) => {
+    if (!people) return
+    seen.set(`${epoch}:${seq}`, scene)
+    if (reset) firstOf.set(epoch, scene)
+    lastOf.set(epoch, scene)
+  }
+  remember(room.epoch, room.seq, start, true)
   const confirmedCount = new Map<string, number>()
   /** 필드마다 클라이언트가 마지막으로 넣은 값 */
   let written = new Map<string, Map<string, unknown>>()
@@ -117,7 +163,20 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
   const watch = (message: ServerMessage) => {
     if (message.type === 'reset') {
       monitor = message.scene
+      monitorEpoch = message.epoch
       written = new Map()
+      remember(message.epoch, message.seq, message.scene, true)
+      return
+    }
+    if (message.type === 'welcome') {
+      // 다시 붙은 감시가 놓친 것. 이을 수 없으면 장면을 통째로 받는다(그 사이의 확정은 볼 수 없다).
+      if (message.snapshot) {
+        monitor = message.snapshot.scene
+        monitorEpoch = message.epoch
+        written = new Map()
+        remember(message.epoch, message.snapshot.seq, message.snapshot.scene)
+      }
+      for (const confirm of message.confirms) watch(confirm)
       return
     }
     if (message.type !== 'confirm') return
@@ -129,10 +188,11 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
     count(`${message.kind}:confirmed`)
     for (const note of message.notes) if (note.code !== 'SAME_VERSION') count(`${message.kind}:note:${note.code}`)
     monitor = after
+    remember(monitorEpoch, message.seq, after)
   }
   let monitorLink: RoomLink
   const attachMonitor = () => {
-    monitorLink = room.connect(watch)
+    monitorLink = room.connect(watch, people ? { userId: people.userOf(0) } : undefined)
     monitorLink.receive({ type: 'hello', protocol: PROTOCOL_VERSION, clientId: 'monitor', lastSeq: room.seq, epoch: room.epoch })
   }
   attachMonitor()
@@ -141,7 +201,9 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
   const stores = browsers.map(() => new MemoryPendingStore())
   const hubs = browsers.map(() => new MemoryTabHub())
   const slots: Slot[] = browsers.flatMap((tabs, b) =>
-    Array.from({ length: tabs }, (_, t): Slot => ({ name: `b${b}t${t}`, browser: b, endpoint: { online: true }, tabs: null, client: null })))
+    Array.from({ length: tabs }, (_, t): Slot => ({
+      name: `b${b}t${t}`, browser: b, endpoint: { online: true, ...(people && { userId: people.userOf(b) }) }, tabs: null, client: null,
+    })))
   const created = new Set<string>()
   const accounted = new Set<string>()
   const settledIds = new Set<string>()
@@ -184,6 +246,21 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
     void client
   }
 
+  /**
+   * 권한 없음(FORBIDDEN)을 받아도 되는 탭: 그 사람이 내보내진 동안 있었거나 그동안 연 탭이다. 다시 들이기 전에 시작한 연결은
+   * 들인 뒤에 FORBIDDEN을 받을 수 있다. 그 밖의 탭이 FORBIDDEN을 받으면 권한 판정이 틀린 것이다(M3-18 리뷰).
+   */
+  const mayBeForbidden = new Set<CollabClient>()
+  const wronglyForbidden = new Set<CollabClient>()
+  const checkForbidden = (when: string) => {
+    if (!people) return
+    for (const s of slots) {
+      const c = s.client
+      if (!c || c.state.status !== 'forbidden' || mayBeForbidden.has(c) || wronglyForbidden.has(c)) continue
+      wronglyForbidden.add(c)
+      problems.push(`${when}: ${c.clientId}는 내보내지 않았는데 권한 없음으로 닫힘`)
+    }
+  }
   const open = async (slot: Slot) => {
     slot.tabs = hubs[slot.browser]!.tab()
     const client = await openCollabClient({
@@ -194,6 +271,7 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
       timing: { liveTimeoutMs: 0 },
     })
     client.on(listen(client))
+    if (people?.revoked(slot.browser)) mayBeForbidden.add(client)
     slot.client = client
     allClients.push(client)
   }
@@ -274,7 +352,33 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
     } else if (!slot.endpoint.online && roll < 950) {
       slot.endpoint.online = true
       client.reconnectNow()
+    } else if (people && roll >= 950) {
+      // 사람 단위의 일(M3-18). 사람 일이 없는 시험은 여기서 난수를 더 쓰지 않아 예전 시드가 그대로다.
+      const kind = rng.int(0, 99)
+      if (kind < 45) people.commit(slot.browser)
+      else if (kind < 65) people.revert(slot.browser, rng)
+      else if (kind < 82) {
+        // 소유자(브라우저 0)는 내보내지 않는다.
+        const target = rng.int(1, Math.max(1, browsers.length - 1))
+        if (target < browsers.length && people.revoke(target)) {
+          count('revokes')
+          for (const s of slots) if (s.browser === target && s.client) mayBeForbidden.add(s.client)
+        }
+      } else {
+        const target = rng.pick(browsers.map((_, b) => b).filter((b) => people.revoked(b)))
+        if (target !== undefined && people.restore(target)) {
+          count('restores')
+          // 다시 들어온 사람은 집을 다시 연다.
+          for (const s of slots) {
+            if (s.browser !== target || !s.client || s.client.state.status !== 'forbidden' || !mayBeForbidden.has(s.client)) continue
+            await resolveStranded(s.client)
+            await close(s)
+            await open(s)
+          }
+        }
+      }
     }
+    checkForbidden(`단계 ${step}`)
     for (const s of slots) if (s.client && s.client.state.stranded > 0 && rng.chance(0.3)) await resolveStranded(s.client)
     // 같은 탭의 대기 묶음을 두 탭이 함께 이어받지 않는다.
     const adopters = new Map<string, string>()
@@ -287,6 +391,24 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
   }
 
   // ---- 끝: 모두 연결하고 조용해질 때까지 ----
+  /** 내보낸 사람의 탭. 끝까지 들어오지 못하고, 보내지 못한 묶음은 파일로 꺼낸 뒤 지운다. */
+  const out = (slot: Slot) => people?.revoked(slot.browser) === true
+  /**
+   * 내보냈다가 다시 들인 사람의 탭이 닫힘(FORBIDDEN)을 받았으면 사람이 집을 다시 연다(클라이언트는 FORBIDDEN 뒤 스스로 다시 붙지 않는다).
+   * 다시 들이기 전에 서버가 이미 권한 없음으로 판정한 연결은 그 알림이 들인 뒤에 닿을 수 있으므로, 조용해질 때까지 기다리는 동안 매번 본다.
+   * 내보내진 적 없는 탭은 다시 열지 않고 문제로 남긴다(checkForbidden).
+   */
+  const reopenForbidden = async () => {
+    checkForbidden('끝')
+    for (const slot of slots) {
+      if (out(slot) || slot.client?.state.status !== 'forbidden' || !mayBeForbidden.has(slot.client)) continue
+      await resolveStranded(slot.client)
+      await close(slot)
+      await open(slot)
+      count('reopenedAfterRestore')
+    }
+  }
+  await reopenForbidden()
   for (const slot of slots) {
     slot.endpoint.online = true
     if (!slot.client) await open(slot)
@@ -294,10 +416,12 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
   }
   const quiet = () => slots.every((s) => {
     const st = s.client!.state
+    if (out(s)) return st.status === 'forbidden' && st.pending === 0 && st.stranded === 0 && st.adopted.length === 0
     return st.status === 'online' && st.pending === 0 && st.stranded === 0 && st.adopted.length === 0 && st.seq === room.seq
   })
   // 조용해진 뒤에도 버린 묶음의 번호 처리 같은 남은 응답이 오도록 한 번 더 기다린다.
   for (let round = 0, calm = 0; round < 400 && calm < 4; round++) {
+    await reopenForbidden()
     for (const s of slots) await resolveStranded(s.client!)
     await clock.advance(500)
     await settle()
@@ -305,6 +429,19 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
   }
   for (const s of slots) await s.client!.whenSaved()
   await settle()
+  if (people) {
+    await people.idle()
+    // 끝에 맡긴 일(커밋, 되돌리기)이 낸 확정과 reset까지 받는다.
+    for (let round = 0, calm = 0; round < 400 && calm < 4; round++) {
+      await reopenForbidden()
+      for (const s of slots) await resolveStranded(s.client!)
+      await clock.advance(500)
+      await settle()
+      calm = quiet() ? calm + 1 : 0
+    }
+    for (const s of slots) await s.client!.whenSaved()
+    await settle()
+  }
 
   // 처리됨은 같은 세대에서 확정된 묶음이어야 한다. 세대 때문에 거절된 묶음이 처리됨으로 끝나면 조용히 사라진 것이다.
   for (const id of settledIds) {
@@ -316,6 +453,12 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
   for (const slot of slots) {
     const c = slot.client!
     const st = c.state
+    if (out(slot)) {
+      // 내보낸 사람은 들어오지 못하고 아무것도 남기지 않는다. 장면 비교는 남은 사람만 한다.
+      if (st.status !== 'forbidden') problems.push(`${c.clientId}: 내보냈는데 연결 상태 ${st.status}`)
+      if (st.pending > 0 || st.stranded > 0) problems.push(`${c.clientId}: 내보낸 뒤 대기 ${st.pending}개, 보낼 수 없음 ${st.stranded}개가 남음`)
+      continue
+    }
     if (st.status !== 'online') problems.push(`${c.clientId}: 연결 상태 ${st.status}`)
     if (st.pending > 0) problems.push(`${c.clientId}: 대기 묶음 ${st.pending}개가 남음`)
     if (st.adopted.length > 0) problems.push(`${c.clientId}: 이어받은 것이 남음 ${st.adopted.join(', ')}`)
@@ -326,6 +469,8 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
   for (const [b, store] of stores.entries()) {
     for (const id of await store.clients('room-1')) {
       const record = await store.read('room-1', id)
+      // 내보낸 사람의 탭은 다시 연결하지 못해 지운 묶음의 번호를 서버에 알릴 수 없다. 내용 없는 번호 자리만 남는 것은 괜찮다.
+      if (people?.revoked(b) && record.batches.every((x) => x.discarded && x.batch.changes.length === 0)) continue
       if (record.batches.length > 0) {
         const live = slots.some((s) => s.client?.clientId === id)
         problems.push(`브라우저 ${b}의 저장소에 ${id}의 묶음 ${record.batches.length}개가 남음(${live ? '열린 탭' : '닫힌 탭'}, ${record.batches.map((x) => `${x.opNo}${x.stranded ? 's' : ''}${x.discarded ? 'd' : ''}`).join(' ')})`)
@@ -340,6 +485,13 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
     }
   }
   for (const c of allClients) if (c.state.status !== 'closed' && !slots.some((s) => s.client === c)) problems.push(`${c.clientId}: 닫히지 않음`)
+  if (people) {
+    problems.push(...people.verify({
+      at: (epoch, seq) => seen.get(`${epoch}:${seq}`), first: (epoch) => firstOf.get(epoch), last: (epoch) => lastOf.get(epoch),
+    }))
+    for (const [k, v] of Object.entries(people.stats)) count(k, v)
+    count('stayed', slots.filter((s) => !out(s)).length)
+  }
   stats.seq = room.seq
   stats.created = created.size
   for (const s of slots) await s.client!.close()

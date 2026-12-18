@@ -32,9 +32,10 @@ test('저장에 실패하는 동안 편집 화면 전체가 멈춰도 편집을 
   await failWrites(page)
   await startExample(page)
   await setFull(page, true)
-  await breakPart(page, 'editor')
-  // 이 편집을 그리다가 오류가 난다.
+  // 이 편집을 그리다가 오류가 난다. 값을 넣는 동안은 편집 화면을 다시 그리지 않으므로, 넣은 뒤 망가뜨리고 확정한다.
+  // 먼저 망가뜨리면 '저장됨' 뒤에 오는 다시 그리기가 편집보다 먼저 오류를 내 값을 넣지 못한다(WebKit에서 앞 시험들에 따라 그랬다).
   await ceiling(page).fill('2600')
+  await breakPart(page, 'editor')
   await page.keyboard.press('Enter')
   await expect(failed(page, '편집 화면')).toContainText('편집한 내용은 남아 있습니다')
   await shot(page, 'crash')
@@ -70,8 +71,9 @@ test('저장에 실패하는 동안 편집 화면 전체가 멈춰도 편집을 
 test('편집 화면이 멈춰 있어도 저장은 이어진다', async ({ page }) => {
   await prepare(page)
   await startExample(page)
-  await breakPart(page, 'editor')
+  // 위 시험과 같은 까닭으로 값을 넣은 뒤 망가뜨린다.
   await ceiling(page).fill('2600')
+  await breakPart(page, 'editor')
   await page.keyboard.press('Enter')
   await expect(failed(page, '편집 화면')).toBeVisible()
   await expect.poll(() => heightOf(page)).toBe(2600)

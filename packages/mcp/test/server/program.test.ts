@@ -209,7 +209,8 @@ describe('여러 에이전트', () => {
   })
 
   it('답을 기다리는 요청이 많으면 보내지 않았다고 알린다', async () => {
-    const program = await start({ limits: { calls: 2, callTimeout: 200 } })
+    // 시간 한도가 짧으면 다른 시험과 함께 돌 때 앞의 두 호출이 먼저 시간을 넘겨 자리가 빈다.
+    const program = await start({ limits: { calls: 2, callTimeout: 1000 } })
     const app = await pairedApp(program, { handle: never })
     const agent = await connect(program.store)
     const replies = await Promise.all(Array.from({ length: 8 }, () => agent.call('list_homes')))
@@ -261,7 +262,8 @@ describe('앱이 답하지 못할 때', () => {
   })
 
   it('앱이 멈춰 답하지 않으면 정한 시간 뒤에 알리고, 늦게 온 답은 버린다', async () => {
-    const program = await start({ limits: { callTimeout: 80 } })
+    // 두 번째 호출이 시간 안에 답하는지 보므로, 다른 시험과 함께 돌아 늦어지는 만큼 여유를 둔다.
+    const program = await start({ limits: { callTimeout: 500 } })
     let finish = (_: ToolReply) => {}
     const app = await pairedApp(program, { handle: () => new Promise((resolve) => { finish = resolve }) })
     const agent = await connect(program.store)
@@ -570,12 +572,13 @@ describe('앱의 접속과 짝짓기', () => {
   })
 
   it('살아 있다는 답이 없는 연결은 끊는다', async () => {
-    const program = await start({ limits: { heartbeat: 50 } })
+    // 간격이 너무 짧으면 다른 시험과 함께 돌 때 살아 있는 연결의 답(pong)도 늦어 끊긴다.
+    const program = await start({ limits: { heartbeat: 250 } })
     const dead = raw()
     await dead.opened()
     dead.send({ type: 'hello', credential: program.store.addApp() })
     await until(() => dead.messages.length > 0)
-    await new Promise((r) => setTimeout(r, 200))
+    await new Promise((r) => setTimeout(r, 1000))
     expect(dead.socket.readyState).toBe(WebSocket.OPEN)
     dead.socket.pause()
     const agent = await connect(program.store)

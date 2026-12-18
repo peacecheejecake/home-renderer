@@ -12,7 +12,7 @@ import { createSqliteStore, type SqliteStore } from '../../src/sqlite-store.ts'
  * 실제 WebSocket 대신 쓰는 소켓. Peer가 쓰는 것(message·close 이벤트, send, close, terminate, readyState)만 흉내 낸다.
  * 서버가 보낸 것은 deliver로 바로 넘기고, 지연과 순서는 collab의 VirtualNet이 맡는다.
  */
-class MemorySocket extends EventEmitter {
+export class MemorySocket extends EventEmitter {
   readyState: number = WebSocket.OPEN
   bufferedAmount = 0
   readonly #deliver: (message: ServerMessage) => void

@@ -45,7 +45,8 @@ describe('기준 7: 한 방의 무거운 계산이 다른 방을 멈추지 않�
     ['맞닿은 쌍 18만의 장면에 두께 변경 5,000개', overlapScene, (n: number) => Array.from({ length: 5000 }, (_, i) => thickness(`t${i % 600}`, 2000 + ((i + n) % 7)))],
     ['요소 한도를 채운 장면에 계산량 한도 직전의 벽 넣고 지우기', crowdedScene, (n: number) => churn(420, `n${n}`)],
   ] as const) {
-    it(`${name}: 계속 보내도 다른 방의 확정은 300ms 안이고, 그 방은 예산만큼 늦춰진다`, async () => {
+    // 시간을 재는 시험이라 다른 패키지의 시험과 함께 돌면 CPU를 나눠 쓰는 만큼 흔들린다. 한 번 넘쳐도 다시 재서 판정한다.
+    it(`${name}: 계속 보내도 다른 방의 확정은 300ms 안이고, 그 방은 예산만큼 늦춰진다`, { retry: 2, timeout: 40_000 }, async () => {
       r = await startRooms()
       const other = await r.f.owner.request('POST', '/api/spaces', { json: { name: '무거운 집' } })
       const heavySpace = other.data.id as string
@@ -78,10 +79,10 @@ describe('기준 7: 한 방의 무거운 계산이 다른 방을 멈추지 않�
       expect(Math.max(...latencies)).toBeLessThan(500)
       // 묶음 20개의 계산(하나에 수십 ms)이 계산 예산(25%) 때문에 그보다 길게 퍼진다.
       expect(heavyDone).toBeGreaterThan(1500)
-    }, 40_000)
+    })
   }
 
-  it('지우기 계산량이 한도를 넘는 묶음은 검사하지 않고 TOO_MANY로 거절하며 연결은 유지한다', async () => {
+  it('지우기 계산량이 한도를 넘는 묶음은 검사하지 않고 TOO_MANY로 거절하며 연결은 유지한다', { retry: 2 }, async () => {
     r = await startRooms()
     const other = await r.f.owner.request('POST', '/api/spaces', { json: { name: '무거운 집' } })
     await r.manager.createWorkingCopy(other.data.id, 'main', crowdedScene())

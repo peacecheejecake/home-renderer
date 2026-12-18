@@ -261,6 +261,30 @@ url = "<서버>/mcp"
 http_headers_helper = "cat /Users/<사용자>/.config/home-renderer/server-agent-headers.json"
 ```
 
+전역 설정을 바꾸지 않고 그 실행에만 붙이려면(시험하거나 잠깐 쓸 때) 다음처럼 한다. 끝나면 지울 것이 없다.
+
+Claude Code: 작업 폴더에 설정 파일을 두고 실행할 때 그 파일만 읽게 한다.
+
+```sh
+cat > home-renderer-mcp.json <<'EOF'
+{"mcpServers":{"home-renderer-server":{"type":"http","url":"<서버>/mcp","headersHelper":"cat /Users/<사용자>/.config/home-renderer/server-agent-headers.json"}}}
+EOF
+claude --strict-mcp-config --mcp-config home-renderer-mcp.json
+```
+
+Codex: `-c`로 그 실행에만 설정을 더한다.
+
+```sh
+codex -c 'mcp_servers.home-renderer-server.url="<서버>/mcp"' \
+  -c 'mcp_servers.home-renderer-server.http_headers_helper="cat /Users/<사용자>/.config/home-renderer/server-agent-headers.json"'
+```
+
+개발 서버에서 실제 에이전트를 붙여 볼 때는 앱 대신 `packages/server/scripts/agent-trial.ts`로 토큰과 머리글 파일을 만들 수 있다. 개발 DB에만 쓰며, `--home <집 id>`를 주면(여러 번 줄 수 있다) 그 집들만 쓰는 토큰을 만들고, 위의 두 가지 등록 명령을 모두 출력한다.
+
+```sh
+HOME_RENDERER_DB=<개발 DB> node packages/server/scripts/agent-trial.ts <이메일> --home <집 id> [--read] [--days 1] [--url <서버>]
+```
+
 ### 서버 연결에서 더 받는 결과 코드
 
 | 코드 | 뜻 | 사용자가 할 일 |
