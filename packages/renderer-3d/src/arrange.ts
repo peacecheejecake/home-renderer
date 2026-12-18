@@ -49,6 +49,8 @@ export interface BodyGhost {
   size?: { width: number; depth: number } | undefined
   /** 함께 쓸 글(사람 이름 등) */
   label?: string | undefined
+  /** 덧그림과 글의 색(CSS). 없으면 파랑. 다른 사람이 끄는 중이면 그 사람의 색이다. */
+  color?: string | undefined
 }
 
 export const SNAP_DISTANCE = 10

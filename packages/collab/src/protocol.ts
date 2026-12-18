@@ -1,5 +1,6 @@
 import type { Actor, Change, Note, Rejection, Scene, WireChange } from '@home-renderer/scene-core'
 import { z } from 'zod'
+import { presenceUpdateSchema, type PresenceMessage, type PresenceUpdate } from './presence.ts'
 
 /**
  * 실시간 편집의 메시지 형식. 서버가 순서를 정하는 변경 목록 방식이다(M3-1에서 확정).
@@ -67,9 +68,15 @@ export interface Hello {
    * lastSeq 0의 장면을 클라이언트가 모르므로 seq 1부터 다시 보내 주는 것으로는 이을 수 없다.
    */
   snapshot?: true
+  /**
+   * 닫힌 탭의 대기 묶음을 이어받아 보내기만 하는 연결이다(M3-8의 이어받기). 접속 상태(M3-9)에 넣지 않는다.
+   * 그 탭은 이미 닫혔으므로 접속자로 보이면 안 된다.
+   */
+  passive?: true
 }
 
-export type ClientMessage = Submit | Hello
+/** 접속 상태(presence.ts)는 장면 변경과 다른 메시지다. 서버는 저장하지 않고 방 안에서만 중계한다. */
+export type ClientMessage = Submit | Hello | PresenceUpdate
 
 /** 같은 요소를 다른 사람이 그사이 고쳤거나 지웠다. 양쪽에 알린다. */
 export interface Conflict {
@@ -187,7 +194,7 @@ export interface Upcoming {
   inMs: number
 }
 
-export type ServerMessage = Confirm | Reject | Welcome | Reset | Closed | Tick | ImagePurged | Upcoming
+export type ServerMessage = Confirm | Reject | Welcome | Reset | Closed | Tick | ImagePurged | Upcoming | PresenceMessage
 
 const id = z.string().min(1).max(COLLAB_LIMITS.id)
 const count = z.int().nonnegative()
@@ -197,6 +204,7 @@ const actorSchema = z.discriminatedUnion('type', [
 ])
 const helloSchema = z.strictObject({
   type: z.literal('hello'), protocol: count, clientId: id, lastSeq: count, epoch: count, snapshot: z.literal(true).optional(),
+  passive: z.literal(true).optional(),
 })
 const submitSchema = z.strictObject({
   type: z.literal('submit'),
@@ -213,7 +221,7 @@ const submitSchema = z.strictObject({
     changes: z.array(z.unknown()),
   }),
 })
-const clientMessageSchema = z.discriminatedUnion('type', [helloSchema, submitSchema])
+const clientMessageSchema = z.discriminatedUnion('type', [helloSchema, submitSchema, presenceUpdateSchema])
 
 /**
  * 클라이언트가 보낸 메시지의 겉 형식을 본다. 맞지 않으면 null이며, 서버는 그 메시지를 버린다.

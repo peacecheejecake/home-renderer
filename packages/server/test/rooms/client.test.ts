@@ -74,3 +74,44 @@ describe('실제 클라이언트와 실제 방', () => {
     await until(() => a.state.pending === 0 && a.state.seq === 2)
   })
 })
+
+describe('실제 클라이언트의 접속 상태(M3-9)', () => {
+  it('끄는 중간 위치가 상대에게 보이고, 놓은 편집은 한 번 기록되며, 지운 요소의 선택은 removed로 알린다', async () => {
+    r = await startRooms()
+    const fixture = {
+      id: 'f1', levelId: 'level-1', kind: 'built-in-storage', name: '장', position: { x: 1000, y: 1000, elevation: 0 }, rotation: 0,
+      size: { width: 600, depth: 400, height: 2000 },
+    }
+    const a = await open(r.f.owner, r.path())
+    const b = await open(r.f.writer, r.path())
+    await until(() => a.state.status === 'online' && b.state.status === 'online')
+    a.submit({ label: '장', changes: [{ type: 'put', kind: 'fixtures', entity: fixture } as never] })
+    await until(() => b.view()?.fixtures.f1 !== undefined)
+    await until(() => b.presence.users().length === 2)
+    expect(b.presence.users().map((u) => [u.name, u.self])).toEqual([['writer', true], ['owner', false]])
+
+    const body = { ...fixture, kind: 'fixtures' as const, position: { x: 1500, y: 1200, elevation: 0 } }
+    a.presence.setLocal({ levelId: 'level-1', moving: [{ kind: 'fixtures', id: 'f1', position: body.position, rotation: 0, size: fixture.size }] })
+    await until(() => b.presence.ghosts('level-1').length === 1)
+    expect(b.presence.ghosts('level-1')[0]).toMatchObject({ id: 'f1', position: { x: 1500, y: 1200 }, label: 'owner' })
+    const seq = b.state.seq
+    a.submit({ label: '옮기기', changes: [{ type: 'patch', kind: 'fixtures', id: 'f1', set: { position: body.position }, unset: [] }] })
+    a.presence.setLocal({ moving: [] })
+    await until(() => b.presence.ghosts('level-1').length === 0 && b.state.seq === seq + 1)
+    expect(b.view()!.fixtures.f1!.position).toEqual(body.position)
+    await sleep(200)
+    expect(b.state.seq).toBe(seq + 1)
+
+    const removed: unknown[] = []
+    a.presence.on((e) => { if (e.type === 'removed') removed.push(e.by) })
+    a.presence.setLocal({ selection: { kind: 'fixtures', id: 'f1' } })
+    await until(() => b.presence.selections('level-1').length === 1)
+    b.submit({ label: '지우기', changes: [{ type: 'remove', kind: 'fixtures', id: 'f1' }] })
+    await until(() => removed.length === 1)
+    expect(removed[0]).toMatchObject({ userId: r.f.ids.writer, name: 'writer' })
+    await until(() => b.presence.selections('level-1').length === 0)
+
+    await a.close()
+    await until(() => b.presence.users().length === 1)
+  })
+})

@@ -22,7 +22,7 @@ export default defineConfig({
     // 설치된 WebKit이 Playwright 버전과 맞지 않을 수 있어 WEBKIT=1이나 WEBKIT_PATH(실행 파일)를 줄 때만 돈다.
     ...(process.env.WEBKIT || process.env.WEBKIT_PATH ? [{
       name: 'webkit',
-      testMatch: 'capture.spec.ts',
+      testMatch: ['capture.spec.ts', 'presence.spec.ts'],
       use: {
         browserName: 'webkit' as const,
         ...(process.env.WEBKIT_PATH ? { launchOptions: { executablePath: process.env.WEBKIT_PATH } } : {}),

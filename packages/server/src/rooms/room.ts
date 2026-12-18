@@ -7,6 +7,7 @@ import { checkBatch, type Actor, type BatchOutcome, type Change, type Rejection,
 import { randomUUID } from 'node:crypto'
 import type { RoomLimits } from './limits.ts'
 import type { Peer } from './peer.ts'
+import { RoomPresence } from './presence.ts'
 import type { SpaceRoomStore } from './store.ts'
 
 export type RoomLog = (event: string, detail?: Record<string, unknown>) => void
@@ -31,6 +32,8 @@ export interface RoomOptions {
    * false면 저장소가 동기라 한 방의 줄이 마이크로태스크만으로 끝까지 돈다.
    */
   yieldBetweenTasks?: boolean
+  /** 접속 상태(M3-9)에 보일 사용자 이름. 없거나 모르면 null. 클라이언트가 보낸 이름은 쓰지 않는다. */
+  names?: (userId: string) => Promise<string | null>
 }
 
 /** 서버 안에서 만든 묶음(에이전트, 정리 작업). 서버가 정한 사용자로 기록한다. */
@@ -153,6 +156,10 @@ export class Room {
   #cpuDebt = 0
   #cpuAt = performance.now()
   readonly #yield: boolean
+  /** 접속 상태. 장면 변경의 줄을 거치지 않고 저장하지 않는다(presence.ts). */
+  readonly #presence: RoomPresence
+  readonly #names: ((userId: string) => Promise<string | null>) | undefined
+  readonly #nameCache = new Map<string, Promise<string | null>>()
 
   constructor(options: RoomOptions) {
     this.#store = options.store
@@ -167,6 +174,8 @@ export class Room {
     this.#onFailed = options.onFailed
     this.#onEmpty = options.onEmpty
     this.#yield = options.yieldBetweenTasks ?? true
+    this.#presence = new RoomPresence(options.limits)
+    this.#names = options.names
     this.#closed = new Promise((resolve) => { this.#resolveClosed = resolve })
     // 마지막 확정 하나를 잃은 탭은 다음 확정이 올 때까지 빈틈을 모른다. 조용한 방은 지금 번호를 주기적으로 알린다.
     this.#ticker = setInterval(() => {
@@ -294,6 +303,7 @@ export class Room {
   #finish(reason: Closed['reason']) {
     this.#status = 'closed'
     clearInterval(this.#ticker)
+    this.#presence.stop()
     for (const peer of [...this.#peers]) peer.close(reason)
     this.#peers.clear()
     this.#held.clear()
@@ -310,6 +320,7 @@ export class Room {
 
   #detach(peer: Peer) {
     if (!this.#peers.delete(peer)) return
+    this.#presence.leave(peer)
     // 끊긴 연결이 앞 번호를 기다리던 묶음은 버린다. 다시 연결하면 lastOpNo 다음부터 다시 보낸다.
     if (peer.clientId !== null) {
       const held = this.#held.get(peer.clientId)
@@ -341,6 +352,11 @@ export class Room {
   }
 
   #receive(peer: Peer, message: ClientMessage) {
+    // 접속 상태는 줄에 세우지 않는다. 장면 변경이 커서에 밀리지 않게 하기 위해서다(M3-9 기준 5).
+    if (message.type === 'presence') {
+      if (peer.ready) this.#presence.update(peer, message.state)
+      return
+    }
     const task = message.type === 'hello' ? () => this.#hello(peer, message) : () => this.#submit(peer, message)
     this.#enqueue(task).catch((error: unknown) => {
       if (error instanceof RoomClosedError) return
@@ -390,6 +406,21 @@ export class Room {
     }
     peer.send(welcome)
     peer.ready = true
+    if (hello.passive) peer.passive = true
+    if (!peer.passive) void this.#joinPresence(peer)
+  }
+
+  /** 이름을 찾아 접속 상태에 넣는다. 줄 밖에서 기다린다. 이름을 찾지 못해도 접속자로는 보인다. */
+  async #joinPresence(peer: Peer) {
+    const userId = peer.context.userId
+    let name = this.#nameCache.get(userId)
+    if (!name) {
+      name = (this.#names?.(userId) ?? Promise.resolve(null)).catch(() => null)
+      this.#nameCache.set(userId, name)
+    }
+    const found = await name
+    if (this.#status === 'closed' || peer.closed || !this.#peers.has(peer)) return
+    this.#presence.join(peer, found)
   }
 
   async #submit(peer: Peer, submit: Submit) {

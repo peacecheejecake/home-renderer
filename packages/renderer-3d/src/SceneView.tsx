@@ -14,6 +14,7 @@ import { OVERLAY, attachGestures } from './gestures.ts'
 import { Joystick } from './Joystick.tsx'
 import { Lights } from './Lights.tsx'
 import { buildLevelModel, draftItem, ghostItem, reuseItems, type Item, type LevelModel } from './model.ts'
+import { markAnchor, markName, markedItems, PresenceOutlines, type PresenceMark } from './Presence.tsx'
 import { Toolbar } from './Toolbar.tsx'
 import { useArrange } from './useArrange.ts'
 import type { ViewMode } from './view-math.ts'
@@ -69,6 +70,11 @@ export interface SceneViewProps {
   onMoving?: (bodies: MovingBody[]) => void
   /** 밖에서 받은 임시 위치. 다른 사람이 끄는 중이거나 과거의 자리를 반투명하게 덧그린다. 장면은 바뀌지 않는다. */
   ghosts?: readonly BodyGhost[]
+  /**
+   * 다른 사람이 고른 요소(M3-9). 그 사람의 색으로 윤곽을 그리고 이름표를 띄운다. 눌리지 않고 장면은 바뀌지 않는다.
+   * 다른 사람의 커서는 평면도(editor-2d)에만 그린다.
+   */
+  marks?: readonly PresenceMark[]
   ref?: Ref<SceneViewHandle>
   className?: string
   style?: CSSProperties
@@ -77,7 +83,7 @@ export interface SceneViewProps {
 /** 장면을 3D로 보여준다. 부모 요소를 가득 채운다. */
 export function SceneView({
   scene, levelId, mode, viewpoint, onViewpointChange, selection, onSelect, onChange, tool = SELECT, onExitTool, snap,
-  readOnly = false, onMoving, ghosts, ref, className, style,
+  readOnly = false, onMoving, ghosts, marks, ref, className, style,
 }: SceneViewProps) {
   const model = useLevelModel(scene, levelId)
   // 그래픽을 다시 시작해도 시점이 남도록 Canvas 밖에 둔다.
@@ -144,12 +150,19 @@ export function SceneView({
     return item ? [{ ghost, item }] : []
   }), [ghosts, scene, levelId])
   const labelNodes = useRef<(HTMLElement | null)[]>([])
-  const labels = useMemo((): (LabelAnchor & { text: string })[] => ghostItems.flatMap(({ ghost }) => {
-    const body = ghost.label ? (scene[ghost.kind] as Record<string, { position: { elevation: number }; size: { height: number } }>)[ghost.id] : undefined
-    return body && ghost.label
-      ? [{ x: ghost.position.x, y: ghost.position.y, elevation: body.position.elevation + body.size.height, text: ghost.label }]
-      : []
-  }), [ghostItems, scene])
+  const poses = arranged.poses ?? undefined
+  const labels = useMemo((): (LabelAnchor & { text: string; color?: string | undefined })[] => [
+    ...ghostItems.flatMap(({ ghost }) => {
+      const body = ghost.label ? (scene[ghost.kind] as Record<string, { position: { elevation: number }; size: { height: number } }>)[ghost.id] : undefined
+      return body && ghost.label
+        ? [{ x: ghost.position.x, y: ghost.position.y, elevation: body.position.elevation + body.size.height, text: ghost.label, color: ghost.color }]
+        : []
+    }),
+    ...(marks ?? []).flatMap((mark) => {
+      const anchor = markAnchor(markedItems(model, mark.selection ?? null), poses)
+      return anchor ? [{ ...anchor, text: markName(mark), color: mark.color }] : []
+    }),
+  ], [ghostItems, scene, marks, model, poses])
   const placeItem = tool.type === 'place' ? tool.item : null
   const draft = useMemo((): Item | null => placeItem && draftItem(scene, levelId, placeItem), [placeItem, scene, levelId])
   const editing = !readOnly && !!onChange
@@ -195,12 +208,13 @@ export function SceneView({
               model={model} selection={selection} showCeilings={mode === 'first-person'} poses={arranged.poses ?? undefined}
             />
             <group position-y={model.elevation / 1000}>
-              {ghostItems.map(({ item }) => <Phantom key={item.key} item={item} pose={item.pose} />)}
+              {ghostItems.map(({ ghost, item }) => <Phantom key={item.key} item={item} pose={item.pose} {...(ghost.color && { color: ghost.color })} />)}
               {draft && arranged.draft && editing && (
                 <Phantom item={draft} pose={{ ...arranged.draft.position, rotation: arranged.draft.rotation }} />
               )}
               {arranged.guides.length > 0 && <Guides guides={arranged.guides} elevation={arranged.guideElevation} />}
             </group>
+            {marks && marks.length > 0 && <PresenceOutlines model={model} marks={marks} poses={poses} />}
             <LabelTracker anchors={labels} nodes={labelNodes} floor={model.elevation} />
           </Canvas>
           <div className="home-renderer-3d-aim" aria-hidden />
@@ -209,7 +223,8 @@ export function SceneView({
               key={`${i}:${label.text}`} ref={(node) => { labelNodes.current[i] = node }} aria-hidden
               style={{
                 position: 'absolute', left: 0, top: 0, visibility: 'hidden', pointerEvents: 'none', whiteSpace: 'nowrap',
-                padding: '2px 6px', borderRadius: 4, background: 'rgb(255 255 255 / 0.9)', color: '#1e293b',
+                padding: '2px 6px', borderRadius: 4, background: label.color ?? 'rgb(255 255 255 / 0.9)', color: label.color ? '#fff' : '#1e293b',
+                fontWeight: label.color ? 600 : undefined,
                 font: '12px system-ui, sans-serif', boxShadow: '0 0 0 1px rgb(0 0 0 / 0.15)',
               }}
             >

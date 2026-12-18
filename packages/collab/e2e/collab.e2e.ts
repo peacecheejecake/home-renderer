@@ -124,8 +124,9 @@ test('앱 버전이 맞지 않으면 편집을 막고 대기 묶음을 보존한
   await room(request, 'protocol?v=1')
   await page.reload()
   await expect(page.locator('body[data-ready=true]')).toBeAttached()
+  // 새 탭은 연결된 뒤에 이전 탭의 묶음을 이어받을 수 있으므로, 대기가 0인 것만으로는 끝났다고 볼 수 없다. 방에서 확인한다.
+  await expect.poll(async () => (await room(request, 'state')).confirmed[result.batchId!], { timeout: 10_000 }).toBe(1)
   await until(page, (s) => s.status === 'online' && s.pending === 0 && s.adopted.length === 0)
-  expect((await room(request, 'state')).confirmed[result.batchId!]).toBe(1)
 })
 
 test('끊긴 사이 되돌리기가 있었으면 묶음을 파일로 내보낼 수 있게 남기고, 권한이 회수되면 파일만 준다', async ({ page, request }) => {

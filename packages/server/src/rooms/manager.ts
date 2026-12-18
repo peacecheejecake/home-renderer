@@ -36,6 +36,8 @@ export interface RoomManagerOptions {
   log?: RoomLog
   /** Room의 yieldBetweenTasks. 가상 시계 시험만 false로 둔다. */
   yieldBetweenTasks?: boolean
+  /** 접속 상태(M3-9)에 보일 사용자 이름. 서버 저장소의 displayNames로 찾는다. */
+  names?: (userId: string) => Promise<string | null>
 }
 
 interface Entry {
@@ -59,6 +61,7 @@ export class RoomManager {
   readonly #now: () => number
   readonly #log: RoomLog
   readonly #yield: boolean
+  readonly #names: ((userId: string) => Promise<string | null>) | undefined
   readonly #rooms = new Map<string, Entry>()
   #stopped = false
   /** 지금까지 연 방의 수(시험용) */
@@ -70,6 +73,7 @@ export class RoomManager {
     this.limits = { ...ROOM_LIMITS, ...options.limits }
     this.#firstScene = options.firstScene ?? defaultFirstScene
     this.#yield = options.yieldBetweenTasks ?? true
+    this.#names = options.names
     this.stores = createRoomStores(options.db, { now: this.#now })
   }
 
@@ -217,6 +221,7 @@ export class RoomManager {
     const k = key(spaceId, branchId)
     const room: Room = new Room({
       store, branchId, state, logFloor: range?.floor ?? state.seq, autoCommitBranch: range?.autoCommitBranch ?? null, limits: this.limits, now: this.#now, log: this.#log, yieldBetweenTasks: this.#yield,
+      ...(this.#names && { names: this.#names }),
       onFailed: () => {
         const entry = this.#rooms.get(k)
         if (entry?.room === room) this.#rooms.delete(k)

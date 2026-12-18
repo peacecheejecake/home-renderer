@@ -1,5 +1,7 @@
 import { checkBatch, runEdits, type Change, type Edit, type Scene } from '@home-renderer/scene-core'
+import type { Clock } from '../clock.ts'
 import { findConflicts } from '../conflicts.ts'
+import { pickPresenceColor, type PresenceMessage, type PresencePeer } from '../presence.ts'
 import {
   COLLAB_LIMITS, PROTOCOL_VERSION, parseClientMessage,
   type ClientMessage, type Closed, type Confirm, type Hello, type Reject, type ServerMessage, type Submit, type Welcome,
@@ -15,12 +17,23 @@ import {
  *   연결과 기다리던 묶음을 버린다.
  *
  * 비어 있는 묶음(보내기 전에 취소한 것)도 번호를 처리하고 빈 확정을 보낸다.
+ * 접속 상태(M3-9)는 합치지 않고 받는 즉시 다른 연결에 보낸다. 이름과 색은 연결의 사용자 id로 정한다.
+ * clock을 주면 tickMs 동안 보낸 것이 없을 때 tick을 보낸다.
  */
 export interface FakeRoomOptions {
   logLimit?: number
   recentRejects?: number
   epoch?: number
   seq?: number
+  clock?: Clock
+  tickMs?: number
+  /** 사용자 id별 이름. 없으면 사용자 id를 이름으로 쓴다. */
+  names?: Readonly<Record<string, string>>
+}
+
+export interface FakeConnectOptions {
+  /** 연결의 사용자(서버가 로그인으로 아는 값). 기본 'user' */
+  userId?: string
 }
 
 export interface RoomLink {
@@ -34,6 +47,10 @@ interface Conn {
   clientId: string | null
   send: (message: ServerMessage) => void
   open: boolean
+  userId: string
+  passive: boolean
+  /** 접속 상태. hello 전이거나 이어받기 연결이면 null */
+  presence: PresencePeer | null
 }
 
 interface ClientRecord {
@@ -51,6 +68,10 @@ export class FakeRoom {
   readonly #conns = new Set<Conn>()
   readonly #logLimit: number
   readonly #recentRejects: number
+  readonly #clock: Clock | undefined
+  readonly #tickMs: number
+  readonly #names: Readonly<Record<string, string>>
+  #tickTimer: unknown = null
   #protocol = PROTOCOL_VERSION
   #forbidden = false
   #branchGone = false
@@ -65,7 +86,29 @@ export class FakeRoom {
     this.#epoch = options.epoch ?? 1
     this.#logLimit = options.logLimit ?? 1000
     this.#recentRejects = options.recentRejects ?? COLLAB_LIMITS.recentRejects
+    this.#clock = options.clock
+    this.#tickMs = options.tickMs ?? COLLAB_LIMITS.tickMs
+    this.#names = options.names ?? {}
+    this.#armTick()
   }
+
+  /** 마지막으로 모두에게 보낸 뒤 tickMs가 지나면 지금 번호를 보낸다(실제 방과 같다). */
+  #armTick() {
+    const clock = this.#clock
+    if (!clock) return
+    if (this.#tickTimer !== null) clock.clearTimeout(this.#tickTimer)
+    this.#tickTimer = clock.setTimeout(() => {
+      this.#tickTimer = null
+      this.ticks += 1
+      for (const conn of this.#conns) if (conn.clientId) this.#send(conn, { type: 'tick', epoch: this.#epoch, seq: this.#seq })
+      this.#armTick()
+    }, this.#tickMs)
+  }
+
+  /** 보낸 tick 수(시험용) */
+  ticks = 0
+  /** 받은 접속 상태 메시지 수(시험용) */
+  presenceReceived = 0
 
   get scene() { return this.#scene }
   get seq() { return this.#seq }
@@ -73,8 +116,8 @@ export class FakeRoom {
   get connectionCount() { return [...this.#conns].filter((c) => c.open).length }
   lastOpNo(clientId: string) { return this.#clients.get(clientId)?.lastOpNo ?? 0 }
 
-  connect(send: (message: ServerMessage) => void): RoomLink {
-    const conn: Conn = { clientId: null, send, open: true }
+  connect(send: (message: ServerMessage) => void, options: FakeConnectOptions = {}): RoomLink {
+    const conn: Conn = { clientId: null, send, open: true, userId: options.userId ?? 'user', passive: false, presence: null }
     this.#conns.add(conn)
     return {
       receive: (raw) => {
@@ -82,11 +125,18 @@ export class FakeRoom {
         const message = parseClientMessage(JSON.parse(JSON.stringify(raw)))
         if (!message) return
         if (message.type === 'hello') this.#hello(conn, message)
-        else if (conn.clientId === message.clientId) this.#submit(message)
+        else if (conn.clientId !== message.clientId) return
+        else if (message.type === 'presence') {
+          this.presenceReceived += 1
+          if (!conn.presence) return
+          conn.presence = { ...conn.presence, state: message.state }
+          this.#presenceOthers(conn, { type: 'presence', peers: [conn.presence], gone: [] })
+        } else this.#submit(message, conn.userId)
       },
       close: () => {
         conn.open = false
         this.#conns.delete(conn)
+        this.#leave(conn)
       },
     }
   }
@@ -99,6 +149,23 @@ export class FakeRoom {
     this.#send(conn, { type: 'closed', reason })
     conn.open = false
     this.#conns.delete(conn)
+    this.#leave(conn)
+  }
+
+  #presenceOthers(from: Conn, message: PresenceMessage) {
+    for (const conn of this.#conns) if (conn !== from && conn.presence) this.#send(conn, message)
+  }
+
+  #leave(conn: Conn) {
+    if (!conn.presence) return
+    const { clientId } = conn.presence
+    conn.presence = null
+    this.#presenceOthers(conn, { type: 'presence', peers: [], gone: [clientId] })
+  }
+
+  /** 지금 접속 상태가 있는 연결(시험용) */
+  get presence(): PresencePeer[] {
+    return [...this.#conns].flatMap((c) => (c.presence ? [c.presence] : []))
   }
 
   #record(clientId: string) {
@@ -107,7 +174,11 @@ export class FakeRoom {
     return record
   }
 
+  /** 받은 hello(시험용) */
+  readonly hellos: Hello[] = []
+
   #hello(conn: Conn, hello: Hello) {
+    this.hellos.push(hello)
     if (hello.protocol !== this.#protocol) return this.#close(conn, 'PROTOCOL')
     if (this.#forbidden) return this.#close(conn, 'FORBIDDEN')
     if (this.#branchGone) return this.#close(conn, 'BRANCH_GONE')
@@ -122,9 +193,25 @@ export class FakeRoom {
       rejects: record.rejects,
     }
     this.#send(conn, welcome)
+    conn.passive = hello.passive === true
+    if (conn.passive || conn.presence) return
+    const used = new Set<string>()
+    let color: string | null = null
+    for (const c of this.#conns) {
+      if (!c.presence) continue
+      if (c.userId === conn.userId) color = c.presence.color
+      used.add(c.presence.color)
+    }
+    conn.presence = {
+      clientId: hello.clientId, userId: conn.userId, name: this.#names[conn.userId] ?? conn.userId,
+      color: color ?? pickPresenceColor(conn.userId, used), state: null,
+    }
+    const { state: _, ...self } = conn.presence
+    this.#send(conn, { type: 'presence', full: true, self, peers: this.presence, gone: [] })
+    this.#presenceOthers(conn, { type: 'presence', peers: [conn.presence], gone: [] })
   }
 
-  #submit(submit: Submit) {
+  #submit(submit: Submit, userId: string) {
     const record = this.#record(submit.clientId)
     if (submit.opNo <= record.lastOpNo) return
     if (submit.opNo > record.lastOpNo + 1) {
@@ -133,16 +220,16 @@ export class FakeRoom {
       held.set(submit.opNo, submit)
       return
     }
-    this.#process(submit, record)
+    this.#process(submit, record, userId)
     const held = this.#held.get(submit.clientId)
     let next: Submit | undefined
     while (held && (next = held.get(record.lastOpNo + 1))) {
       held.delete(next.opNo)
-      this.#process(next, record)
+      this.#process(next, record, userId)
     }
   }
 
-  #process(submit: Submit, record: ClientRecord) {
+  #process(submit: Submit, record: ClientRecord, userId: string) {
     record.lastOpNo = submit.opNo
     const { batch } = submit
     if (submit.epoch !== this.#epoch) {
@@ -152,7 +239,7 @@ export class FakeRoom {
     if (!outcome.ok) return this.#reject(submit, record, outcome.rejection)
     const others = this.#log.filter((c) => c.seq > submit.baseSeq)
     this.#commit({
-      clientId: submit.clientId, opNo: submit.opNo, batchId: batch.id, userId: 'user', actor: batch.actor, kind: batch.kind,
+      clientId: submit.clientId, opNo: submit.opNo, batchId: batch.id, userId, actor: batch.actor, kind: batch.kind,
       label: batch.label, changes: outcome.changes, notes: outcome.notes,
       conflicts: findConflicts(outcome.changes, submit.clientId, others),
     }, outcome.scene)
@@ -173,13 +260,14 @@ export class FakeRoom {
     if (this.#log.length > this.#logLimit) this.#log.splice(0, this.#log.length - this.#logLimit)
     this.confirmedBatches.set(confirm.batchId, (this.confirmedBatches.get(confirm.batchId) ?? 0) + 1)
     for (const conn of this.#conns) if (conn.clientId) this.#send(conn, confirm)
+    this.#armTick()
   }
 
   // ---------- 시험에서 부르는 서버 쪽 동작 ----------
 
   /** 서버를 다시 시작한다. 저장한 것만 남고 연결과 기다리던 묶음은 사라진다. 연결은 알림 없이 끊긴다. */
   restart() {
-    for (const conn of this.#conns) conn.open = false
+    for (const conn of this.#conns) { conn.open = false; conn.presence = null }
     this.#conns.clear()
     this.#held.clear()
   }
@@ -204,6 +292,7 @@ export class FakeRoom {
         })
       }
     }
+    this.#armTick()
   }
 
   /** 권한을 회수한다. 모든 연결을 닫고 앞으로의 연결도 거절한다. */

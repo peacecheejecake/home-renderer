@@ -233,6 +233,8 @@ export interface BodyGhost {
   size?: { width: number; depth: number } | undefined
   /** 함께 쓸 글(사람 이름 등) */
   label?: string | undefined
+  /** 선과 글의 색(CSS). 없으면 보라. 다른 사람이 끄는 중이면 그 사람의 색이다. */
+  color?: string | undefined
 }
 
 export function GhostLayer({ scene, ghosts }: { scene: Scene; ghosts: readonly BodyGhost[] }) {
@@ -244,12 +246,13 @@ export function GhostLayer({ scene, ghosts }: { scene: Scene; ghosts: readonly B
         if (!size) return null
         const outline = bodyOutline({ position: { ...ghost.position, elevation: 0 }, rotation: ghost.rotation, size: { ...size, height: 1 } }).map(toScreen)
         const top = outline.reduce((a, b) => (b.y < a.y ? b : a))
+        const color = ghost.color ?? GHOST
         return (
           <g key={`${ghost.kind}:${ghost.id}:${i}`} data-part="ghost" data-id={ghost.id}>
-            <path d={path(outline)} fill="rgb(124 58 237 / .08)" stroke={PAPER} strokeWidth="5" />
-            <path d={path(outline)} fill="none" stroke={GHOST} strokeWidth="2" strokeDasharray="3 3" />
+            <path d={path(outline)} fill={color} fillOpacity={0.08} stroke={PAPER} strokeWidth="5" />
+            <path d={path(outline)} fill="none" stroke={color} strokeWidth="2" strokeDasharray="3 3" />
             {ghost.label && (
-              <text x={top.x} y={top.y - 8} textAnchor="middle" fontSize="12" fontWeight="600" fill={GHOST} stroke={PAPER} strokeWidth="4"
+              <text x={top.x} y={top.y - 8} textAnchor="middle" fontSize="12" fontWeight="600" fill={color} stroke={PAPER} strokeWidth="4"
                 paintOrder="stroke" strokeLinejoin="round">{ghost.label}</text>
             )}
           </g>

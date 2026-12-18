@@ -5,7 +5,7 @@ import type { RoomLink } from './fake-room.ts'
 
 /** 시험에서 방 자리에 끼우는 것. FakeRoom이나 실제 방(M3-7)을 이 모양으로 감싼다. */
 export interface RoomEndpoint {
-  connect(send: (message: ServerMessage) => void): RoomLink
+  connect(send: (message: ServerMessage) => void, options?: { userId?: string }): RoomLink
 }
 
 /** 가상 시간. 같은 시각의 일은 예약한 순서대로 한다. */
@@ -57,6 +57,8 @@ export class VirtualClock implements Clock {
 export interface Endpoint {
   /** false면 이 탭은 연결하지 못하고, 열린 연결은 끊긴다. */
   online: boolean
+  /** 로그인한 사용자(방이 연결에서 아는 값). 없으면 방의 기본값 */
+  userId?: string
 }
 
 export interface VirtualNetOptions {
@@ -122,7 +124,7 @@ export class VirtualNet {
             if (!link.alive || this.#drop?.(message)) return
             link.toClientAt = at(link.toClientAt)
             this.#clock.setTimeout(() => { if (link.alive) handlers.message(structuredClone(message)) }, link.toClientAt - this.#clock.now())
-          })
+          }, endpoint.userId !== undefined ? { userId: endpoint.userId } : {})
           handlers.open()
         }, link.toClientAt - this.#clock.now())
       }

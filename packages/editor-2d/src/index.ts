@@ -9,3 +9,4 @@ export type {
   BodyGhost, BodyKind, EditInfo, EditorSnapSettings, EditorTool, MovingBody, PlaceItem, PlanEditorHandle, PlanEditorProps,
 } from './PlanEditor.tsx'
 export { fixtureCatalog, openingCatalog, type FixtureKind, type OpeningKind } from './edit/catalog.ts'
+export { PresenceLayer, type PresenceLayerProps, type PresenceMark } from './Presence.tsx'

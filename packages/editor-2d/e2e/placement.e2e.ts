@@ -252,7 +252,7 @@ test('끄는 중에 다른 곳에서 가구가 지워지면 오류 없이 아무
   await apply(page, [{ type: 'remove', kind: 'placements', id: 'sofa' }])
   await move(page, 2600, 2100)
   await page.mouse.up()
-  await expect(message(page)).toHaveText('끌던 요소가 없어져 적용하지 않았습니다.')
+  await expect(message(page)).toHaveText('끌던 요소가 다른 곳에서 없어져 그만두었습니다.')
   expect(await historyOf(page)).toEqual([])
   await expect(page.getByTestId('moving')).toHaveText('')
   expect(errors).toEqual([])

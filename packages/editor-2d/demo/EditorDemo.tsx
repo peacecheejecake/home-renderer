@@ -1,8 +1,8 @@
 import { applyChanges, boxVersion, invertChanges, type Change, type Scene, type Selection } from '@home-renderer/scene-core'
 import { useEffect, useRef, useState } from 'react'
 import {
-  PlanEditor, fixtureCatalog, openingCatalog, type BodyGhost, type EditorTool, type FixtureKind, type MovingBody, type OpeningKind,
-  type PlaceItem, type PlanEditorHandle,
+  PlanEditor, PresenceLayer, fixtureCatalog, openingCatalog, type BodyGhost, type EditorTool, type FixtureKind, type MovingBody, type OpeningKind,
+  type PlaceItem, type PlanEditorHandle, type PresenceMark,
 } from '../src/index.ts'
 import { scenes, underlayImage } from './scenes.ts'
 
@@ -10,7 +10,15 @@ const query = new URLSearchParams(location.search)
 
 interface Entry { label: string; changes: Change[]; inverse: Change[] }
 /** 시험에서 장면을 읽고, 다른 사람이 고친 것처럼 밖에서 바꾼다. */
-interface DemoWindow { demo: { scene: Scene; history: Entry[]; apply(changes: Change[]): void } }
+interface DemoWindow {
+  demo: { scene: Scene; history: Entry[]; apply(changes: Change[]): void; setMarks(marks: PresenceMark[]): void; setGhosts(ghosts: BodyGhost[]): void }
+}
+
+/** 접속 상태(M3-9)를 흉내 낸 다른 사람들. 실제로는 앱이 collab의 presence에서 만든다. */
+const others: PresenceMark[] = [
+  { key: 'tab-a', name: '지원', color: '#e11d48', cursor: { x: 2600, y: 2600 }, selection: { kind: 'rooms', id: 'room-living' } },
+  { key: 'tab-b', name: 'Kim', color: '#0d9488', cursor: { x: 5200, y: 1200 }, selection: { kind: 'placements', id: 'table' } },
+]
 
 /** 가구 목록 화면 대신 고를 것. 가구는 확정 사본으로 넘긴다. */
 const items: Record<string, PlaceItem> = {
@@ -33,6 +41,8 @@ export function EditorDemo() {
   const [readOnly, setReadOnly] = useState(query.has('readonly'))
   const [moving, setMoving] = useState<MovingBody[]>([])
   const [ghosts, setGhosts] = useState<BodyGhost[]>([])
+  const [marks, setMarks] = useState<PresenceMark[]>([])
+  const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
   const editor = useRef<PlanEditorHandle>(null)
 
   const apply = (changes: Change[]) => setScene((old) => applyChanges(old, changes))
@@ -51,7 +61,7 @@ export function EditorDemo() {
     setDone([...done, last])
   }
   useEffect(() => {
-    (window as unknown as DemoWindow).demo = { scene, history: done, apply }
+    (window as unknown as DemoWindow).demo = { scene, history: done, apply, setMarks, setGhosts }
   })
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -90,11 +100,14 @@ export function EditorDemo() {
         <button type="button" onClick={() => setGhosts(ghosts.length > 0 ? [] : [
           { kind: 'placements', id: 'sofa', position: { x: 3000, y: 3000 }, rotation: 0, label: '다른 사람' },
         ])}>임시 위치</button>
+        <button type="button" aria-pressed={marks.length > 0} onClick={() => setMarks(marks.length > 0 ? [] : others)}>다른 사람</button>
         <button type="button" onClick={undo} disabled={done.length === 0}>실행 취소</button>
         <button type="button" onClick={redo} disabled={undone.length === 0}>다시 실행</button>
         <output data-testid="log">{done.length > 0 ? `${done.length} ${done.at(-1)!.label}` : '0'}</output>
         <output data-testid="selection">{selection ? `${selection.kind}:${selection.id}` : '선택 없음'}</output>
         <output data-testid="moving">{moving.map((b) => `${b.id}@${b.position.x},${b.position.y}`).join(' ')}</output>
+        {/* 글이 바뀔 때마다 도구 줄의 폭이 바뀌어 평면도가 움직이지 않게 자리를 차지하지 않는다. */}
+        <output data-testid="cursor" hidden>{cursor ? `${cursor.x},${cursor.y}` : '커서 없음'}</output>
       </div>
       <div className="stage">
         <PlanEditor ref={editor} scene={scene} levelId="level-1" selection={selection} onSelect={setSelection} tool={tool}
@@ -104,7 +117,9 @@ export function EditorDemo() {
             setDone([...done, { label, changes, inverse: invertChanges(scene, changes) }])
             setUndone([])
             apply(changes)
-          }} />
+          }}>
+          <PresenceLayer marks={marks} onCursor={setCursor} />
+        </PlanEditor>
       </div>
     </main>
   )

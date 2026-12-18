@@ -4,7 +4,7 @@ import type { PlanViewport } from './camera.ts'
 import { hitTest } from './hit.ts'
 import { bodyLabelSources, labelSources, placeLabels, type LabelSource } from './labels.ts'
 import { Labels, OpenRooms, PlanDrawing, PlanSpace as Space, SelectionDrawing, UnderlayLayer } from './PlanDrawing.tsx'
-import { elementName, planBounds } from './plan.ts'
+import { elementName, planBounds, type Plan } from './plan.ts'
 import { usePlan } from './usePlan.ts'
 import { Viewport, type InputEvent, type InputHandler, type ViewportHandle } from './Viewport.tsx'
 
@@ -73,6 +73,8 @@ export interface PlanViewProps {
 const ViewContext = createContext<PlanViewport | null>(null)
 /** 배경과 요소를 그린 그룹의 id. 돋보기가 같은 그림을 다시 쓴다. */
 export const DrawingIdContext = createContext('')
+/** 지금 그린 평면도. children이 같은 기하(벽 조각, 방 영역)를 다시 구하지 않게 한다(접속 상태의 선택 표시). */
+export const PlanContext = createContext<Plan | null>(null)
 
 /** PlanView의 children에서 현재 화면과 평면 사이의 변환을 읽는다. 확대하거나 옮기면 다시 그려진다. */
 export function usePlanViewport(): PlanViewport {
@@ -149,7 +151,7 @@ export function PlanView({
           </Space>
           <OpenRooms plan={plan} selection={selection} view={view} />
           <Labels labels={placeLabels(sources, view)} selection={selection} />
-          <ViewContext value={view}><DrawingIdContext value={drawingId}>{children}</DrawingIdContext></ViewContext>
+          <ViewContext value={view}><DrawingIdContext value={drawingId}><PlanContext value={plan}>{children}</PlanContext></DrawingIdContext></ViewContext>
         </>
       )}
     </Viewport>

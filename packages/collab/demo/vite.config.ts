@@ -24,7 +24,7 @@ function fakeRoomServer(): Plugin {
       }
       const fresh = async () => {
         const { FakeRoom, homeScene } = await load()
-        room = new FakeRoom(homeScene)
+        room = new FakeRoom(homeScene, { names: { min: '민', ji: '지' } })
         return room
       }
       const dropAll = () => { for (const ws of sockets) ws.terminate(); sockets.clear() }
@@ -35,7 +35,9 @@ function fakeRoomServer(): Plugin {
         wss.handleUpgrade(request, socket, head, async (ws) => {
           const target = room ?? await fresh()
           sockets.add(ws)
-          const link = target.connect((message) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message)) })
+          // 로그인 대신 주소의 user로 사용자를 정한다(접속 상태 시험용). 실제 서버는 세션에서 정한다.
+          const userId = new URL(request.url ?? '/', 'http://localhost').searchParams.get('user') ?? undefined
+          const link = target.connect((message) => { if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(message)) }, userId ? { userId } : {})
           ws.on('message', (data) => { try { link.receive(JSON.parse(String(data))) } catch { /* 형식이 틀린 메시지는 버린다 */ } })
           ws.on('close', () => { sockets.delete(ws); link.close() })
         })
@@ -62,6 +64,7 @@ function fakeRoomServer(): Plugin {
         response.end(JSON.stringify({
           seq: current.seq, epoch: current.epoch, name: current.scene.rooms['room-living']?.name,
           confirmed: Object.fromEntries(current.confirmedBatches), connections: current.connectionCount,
+          presence: current.presence.map((p) => p.clientId),
         }))
       })
     },

@@ -15,16 +15,21 @@ const store: PendingStore = {
 const events: CollabEvent[] = []
 const client = await openCollabClient({
   room: 'demo',
-  transport: createWebSocketTransport(`ws://${location.host}/collab`),
+  transport: createWebSocketTransport(`ws://${location.host}/collab${location.search}`),
   store,
   tabs: createBrowserTabCoordinator(),
   timing: { retryMinMs: 100, retryMaxMs: 500, sceneSaveMs: 50, storageRetryMs: 300 },
 })
 const status = document.getElementById('status')!
+const show = () => {
+  const users = client.presence.users().map((u) => `${u.name ?? '이름 없음'}(${u.tabs.length})`)
+  status.textContent = JSON.stringify({ clientId: client.clientId, ...client.state, name: client.view()?.rooms['room-living']?.name, users }, null, 2)
+}
 client.on((event) => {
   if (event.type !== 'change') events.push(event)
-  status.textContent = JSON.stringify({ clientId: client.clientId, ...client.state, name: client.view()?.rooms['room-living']?.name }, null, 2)
+  show()
 })
+client.presence.on(show)
 
 Object.assign(globalThis, {
   collab: {
@@ -39,6 +44,8 @@ Object.assign(globalThis, {
     },
     setFull(value: boolean) { full = value },
     stranded: () => client.exportStranded(),
+    presence: client.presence,
+    users: () => client.presence.users().map((u) => ({ name: u.name, self: u.self, tabs: u.tabs.length, color: u.color })),
   },
 })
 document.body.dataset.ready = 'true'

@@ -369,7 +369,8 @@ describe('브랜치(M3-10 기준 6, 사용자 확정: 다른 브랜치의 커밋
     const from = client.messages.length
     const res = await t.f.owner.request('DELETE', t.api(`/branches/${branchId}`))
     expect(res).toMatchObject({ status: 200, data: { notified: 1 } })
-    expect(client.messages.slice(from).map((m: ServerMessage) => m.type)).toEqual(['upcoming', 'closed'])
+    // 접속 상태(presence)는 방의 처리 줄과 따로 아무 때나 오므로 빼고 본다(M3-9).
+    expect(client.messages.slice(from).map((m: ServerMessage) => m.type).filter((type) => type !== 'presence')).toEqual(['upcoming', 'closed'])
     expect(client.messages.at(-1)).toEqual({ type: 'closed', reason: 'BRANCH_GONE' })
     await client.closed()
     // 다시 붙어도 BRANCH_GONE이고 작업본이 없다.

@@ -1,7 +1,10 @@
 import { applyChanges, updateEntity, type Change } from '@home-renderer/scene-core'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { describe, expect, it } from 'vitest'
-import { COLLAB_LIMITS, PROTOCOL_VERSION, findConflicts, parseClientMessage } from '../src/index.ts'
+import {
+  COLLAB_LIMITS, PRESENCE_COLORS, PRESENCE_LIMITS, PROTOCOL_VERSION, PresenceTracker, findConflicts, parseClientMessage, pickPresenceColor,
+} from '../src/index.ts'
+import { VirtualClock } from '../src/testing/index.ts'
 
 const submit = {
   type: 'submit', clientId: 'tab-1', opNo: 1, baseSeq: 0, epoch: 0,
@@ -28,6 +31,65 @@ describe('클라이언트 메시지의 형식', () => {
       { type: 'hello', clientId: 'a', lastSeq: -1, epoch: 0, protocol: 1 },
     ]
     for (const message of bad) expect(parseClientMessage(message), JSON.stringify(message)).toBeNull()
+  })
+})
+
+describe('접속 상태 메시지의 형식 (M3-9)', () => {
+  const state = {
+    levelId: 'level-1', cursor: { x: 10, y: -20.5 }, selection: { kind: 'walls', id: 'w1' },
+    moving: [{ kind: 'placements', id: 'p1', position: { x: 1, y: 2, elevation: 0 }, rotation: 90, size: { width: 1, depth: 2, height: 3 } }],
+    dropOpNo: 3,
+  }
+  const presence = { type: 'presence', clientId: 'tab-1', state }
+
+  it('접속 상태와 이어받기 hello(passive)를 받는다', () => {
+    expect(parseClientMessage(presence)).toEqual(presence)
+    expect(parseClientMessage({ ...presence, state: null })).toEqual({ ...presence, state: null })
+    const hello = { type: 'hello', protocol: PROTOCOL_VERSION, clientId: 'tab-1', lastSeq: 0, epoch: 0, passive: true }
+    expect(parseClientMessage(hello)).toEqual(hello)
+  })
+
+  it('이름, 색, 사용자 id를 보낼 자리가 없고, 크기와 값을 제한한다', () => {
+    const bad: unknown[] = [
+      { ...presence, name: '가짜 이름' }, { ...presence, color: '#000' }, { ...presence, userId: 'someone' },
+      { ...presence, state: { ...state, name: '가짜' } },
+      { ...presence, state: { ...state, cursor: { x: Number.NaN, y: 0 } } },
+      { ...presence, state: { ...state, cursor: { x: PRESENCE_LIMITS.coordinate + 1, y: 0 } } },
+      { ...presence, state: { ...state, selection: { kind: 'photos', id: 'x' } } },
+      { ...presence, state: { ...state, moving: Array.from({ length: PRESENCE_LIMITS.moving + 1 }, () => state.moving[0]) } },
+      { ...presence, state: { ...state, moving: [{ ...state.moving[0], size: { width: -1, depth: 1, height: 1 } }] } },
+      { ...presence, state: { ...state, levelId: 'x'.repeat(101) } },
+      { ...presence, state: { ...state, dropOpNo: 0 } },
+      { ...presence, clientId: '' },
+      { type: 'hello', protocol: PROTOCOL_VERSION, clientId: 'tab-1', lastSeq: 0, epoch: 0, passive: false },
+    ]
+    for (const message of bad) expect(parseClientMessage(JSON.parse(JSON.stringify(message))), JSON.stringify(message)).toBeNull()
+    // NaN은 JSON으로 null이 된다. 직접 넘겨도 막는다.
+    expect(parseClientMessage({ ...presence, state: { ...state, cursor: { x: Number.NaN, y: 0 } } })).toBeNull()
+  })
+
+  it('끄는 물체를 상한까지 채운 가장 큰 메시지도 크기 한도 안에 든다', () => {
+    const tracker = new PresenceTracker({ clock: new VirtualClock(), clientId: 'x'.repeat(COLLAB_LIMITS.id), send: () => {}, view: () => null, nextOpNo: () => 1 })
+    const uuid = () => crypto.randomUUID()
+    tracker.setLocal({
+      levelId: uuid(), cursor: { x: -1234567.89, y: 7654321.12 }, selection: { kind: 'placements', id: uuid() },
+      moving: Array.from({ length: PRESENCE_LIMITS.moving + 20 }, () => ({
+        kind: 'placements' as const, id: uuid(), rotation: -123.456789,
+        position: { x: -1234567.891, y: 7654321.123, elevation: 12345.678 }, size: { width: 12345.678, depth: 12345.678, height: 12345.678 },
+      })),
+    })
+    const message = { type: 'presence', clientId: 'x'.repeat(COLLAB_LIMITS.id), state: { ...tracker.local(), dropOpNo: 2 ** 31 } }
+    expect(tracker.local().moving).toHaveLength(PRESENCE_LIMITS.moving)
+    expect(parseClientMessage(message)).not.toBeNull()
+    expect(new TextEncoder().encode(JSON.stringify(message)).length).toBeLessThan(PRESENCE_LIMITS.messageBytes)
+  })
+
+  it('색은 사용자 id로 정하고, 방에서 쓰는 색을 피한다', () => {
+    const first = pickPresenceColor('user-a', new Set())
+    expect(pickPresenceColor('user-a', new Set())).toBe(first)
+    expect(PRESENCE_COLORS).toContain(first)
+    expect(pickPresenceColor('user-a', new Set([first]))).not.toBe(first)
+    expect(pickPresenceColor('user-a', new Set(PRESENCE_COLORS))).toBe(first)
   })
 })
 

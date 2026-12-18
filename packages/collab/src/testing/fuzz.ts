@@ -190,6 +190,8 @@ async function fuzz({ seed, steps = 300, browsers = [2, 2, 1], logLimit = 30, ma
       room: 'room-1', clientId: `${slot.name}-${++tabNo}`,
       transport: recordingTransport(slot.endpoint), store: stores[slot.browser]!, tabs: slot.tabs,
       clock, random: rng.next,
+      // 실제 방을 감싼 시험(makeRoom)은 가상 시간에 tick을 보내지 않는다. 연결 생존 판단은 client.test.ts에서 본다.
+      timing: { liveTimeoutMs: 0 },
     })
     client.on(listen(client))
     slot.client = client

@@ -4,8 +4,9 @@ import { CollabStorageError, type PendingStore, type StoredBatch, type StoredSce
 import {
   COLLAB_LIMITS, PROTOCOL_VERSION,
   type BatchKind, type ClientMessage, type Closed, type Confirm, type Conflict, type Reject, type Reset, type ServerMessage,
-  type Submit, type SubmittedBatch, type Welcome,
+  type Submit, type SubmittedBatch, type Tick, type Welcome,
 } from './protocol.ts'
+import { PresenceTracker } from './presence-client.ts'
 import type { TabCoordinator } from './tabs.ts'
 import type { Connection, Transport, TransportHandlers } from './transport.ts'
 import { touchedKeys, undoStep } from './undo.ts'
@@ -57,6 +58,11 @@ export interface CollabTiming {
   storageRetryMs: number
   /** 실행 취소 기록의 최대 개수 */
   undoLimit: number
+  /**
+   * 연결된 동안 서버에서 이만큼 아무 메시지도 받지 못하면 연결이 죽은 것으로 보고 다시 연결한다(반쯤 끊긴 TCP).
+   * 서버는 조용한 방에도 tickMs마다 tick을 보내므로 길어야 tickMs의 두 배 동안 조용하다. 0이나 Infinity면 보지 않는다.
+   */
+  liveTimeoutMs: number
 }
 
 export const DEFAULT_TIMING: CollabTiming = {
@@ -67,6 +73,7 @@ export const DEFAULT_TIMING: CollabTiming = {
   sceneSaveMs: 2_000,
   storageRetryMs: 10_000,
   undoLimit: 100,
+  liveTimeoutMs: COLLAB_LIMITS.tickMs * 2 + 5_000,
 }
 
 export interface CollabClientOptions {
@@ -269,6 +276,7 @@ export class CollabClient {
   #retryTimer: unknown = null
   #gapTimer: unknown = null
   #ackTimer: unknown = null
+  #liveTimer: unknown = null
   #sceneTimer: unknown = null
   #storageTimer: unknown = null
 
@@ -281,6 +289,8 @@ export class CollabClient {
   readonly #listeners = new Set<(event: CollabEvent) => void>()
   #view: Scene | null = null
   #started = false
+  /** 접속 상태(M3-9): 접속자, 커서, 선택, 끄는 중인 물체. 장면 변경과 따로 오가며 저장하지 않는다. */
+  readonly presence: PresenceTracker
 
   constructor(options: CollabClientOptions) {
     this.clientId = options.clientId ?? createId()
@@ -294,6 +304,13 @@ export class CollabClient {
     this.#t = { ...DEFAULT_TIMING, ...options.timing }
     this.#retryDelay = this.#t.retryMinMs
     this.#own = { clientId: this.clientId, entries: [], conn: null, connNo: 0, ready: false, stopped: false }
+    this.presence = new PresenceTracker({
+      clock: this.#clock,
+      clientId: this.clientId,
+      send: (message) => { if (this.#ready) this.#conn?.send(message) },
+      view: () => this.view(),
+      nextOpNo: () => this.#nextOpNo,
+    })
     if (options.initial) {
       this.#scene = options.initial.scene
       this.#seq = options.initial.seq
@@ -468,6 +485,7 @@ export class CollabClient {
   close(): Promise<void> {
     if (this.#status === 'closed') return this.#writes
     this.#dropConnection()
+    this.presence.close()
     for (const lane of this.#lanes.values()) this.#closeLane(lane)
     this.#setStatus('closed')
     for (const timer of [this.#retryTimer, this.#sceneTimer, this.#storageTimer]) if (timer !== null) this.#clock.clearTimeout(timer)
@@ -680,8 +698,18 @@ export class CollabClient {
     const live = () => no === this.#connNo && !TERMINAL.has(this.#status)
     this.#setStatus('connecting')
     this.#conn = this.#open({
-      open: () => { if (live()) this.#hello() },
-      message: (message) => { if (live()) this.#receive(message) },
+      open: () => {
+        if (!live()) return
+        // welcome이 오지 않는 연결도 기다리지 않게 열린 때부터 잰다.
+        this.#armLive()
+        this.#hello()
+      },
+      message: (message) => {
+        if (!live()) return
+        this.#receive(message)
+        // welcome 전에는 다시 재지 않는다. welcome을 잃고 tick만 받는 연결이 끝없이 기다리지 않게 하기 위해서다.
+        if (live() && this.#ready) this.#armLive()
+      },
       close: () => { if (live()) this.#lost() },
     })
   }
@@ -700,9 +728,10 @@ export class CollabClient {
     this.#conn = null
     this.#ready = false
     this.#early.clear()
-    for (const timer of [this.#gapTimer, this.#ackTimer]) if (timer !== null) this.#clock.clearTimeout(timer)
-    this.#gapTimer = this.#ackTimer = null
+    for (const timer of [this.#gapTimer, this.#ackTimer, this.#liveTimer]) if (timer !== null) this.#clock.clearTimeout(timer)
+    this.#gapTimer = this.#ackTimer = this.#liveTimer = null
     for (const entry of this.#own.entries) entry.sentOn = null
+    this.presence.disconnected()
     for (const lane of this.#lanes.values()) this.#closeLane(lane)
     conn?.close()
   }
@@ -752,7 +781,27 @@ export class CollabClient {
       case 'reset': return this.#reset(message)
       case 'closed': return this.#closedBy(message)
       case 'imagePurged': this.#emit({ type: 'imagePurged', hash: message.hash }); return
+      case 'tick': return this.#tick(message)
+      case 'presence': this.presence.receive(message); return
     }
+  }
+
+  /**
+   * 조용한 방에서 서버가 보내는 지금 번호. 한 연결 안의 메시지는 순서대로 오므로, tick보다 앞의 확정은 이미 받았어야 한다.
+   * 번호가 앞서 있거나 세대가 다르면 무언가를 잃은 것이므로 다시 연결해 처음부터 맞춘다(protocol.ts의 Tick).
+   */
+  #tick(tick: Tick) {
+    if (!this.#ready || !this.#scene) return
+    if (tick.epoch !== this.#epoch || tick.seq > this.#seq) this.#reconnect()
+  }
+
+  /** 받은 것이 있을 때마다 다시 잰다. liveTimeoutMs 동안 아무것도 오지 않으면 다시 연결한다. */
+  #armLive() {
+    if (this.#liveTimer !== null) this.#clock.clearTimeout(this.#liveTimer)
+    this.#liveTimer = null
+    const ms = this.#t.liveTimeoutMs
+    if (!(ms > 0 && Number.isFinite(ms))) return
+    this.#liveTimer = this.#clock.setTimeout(() => { this.#liveTimer = null; this.#reconnect() }, ms)
   }
 
   #closedBy({ reason }: Closed) {
@@ -788,7 +837,10 @@ export class CollabClient {
     const hadScene = this.#scene !== null
     const epochChanged = hadScene && welcome.epoch !== this.#epoch
     if (welcome.snapshot) {
+      const before = this.#scene
       this.#scene = welcome.snapshot.scene
+      this.#view = null
+      this.presence.replaced(before, this.#scene)
       this.#seq = welcome.snapshot.seq
       // 같은 연결로 welcome보다 먼저 온 뒤 번호의 확정은 남겨 둔다. 지우면 그 번호를 다시 받을 길이 없다.
       for (const seq of this.#early.keys()) if (seq <= this.#seq) this.#early.delete(seq)
@@ -815,6 +867,7 @@ export class CollabClient {
     this.#ready = true
     this.#retryDelay = this.#t.retryMinMs
     this.#setStatus('online')
+    this.presence.connected()
     this.#scheduleSceneSave()
     for (const lane of this.#lanes.values()) this.#connectLane(lane)
     void this.#scan()
@@ -886,6 +939,9 @@ export class CollabClient {
     const before = this.#scene!
     this.#scene = applyChanges(before, confirm.changes)
     this.#seq = confirm.seq
+    // 접속 상태가 지운 요소를 보려고 view()를 부를 수 있으므로 화면 장면을 먼저 버린다.
+    this.#view = null
+    this.presence.confirmed(confirm, before, this.#scene)
     if (confirm.clientId === this.clientId) {
       const entry = this.#own.entries.find((e) => e.opNo === confirm.opNo)
       if (entry) {
@@ -934,9 +990,12 @@ export class CollabClient {
       this.#dropSettled(lane, Infinity)
       this.#strand(lane, () => true, why)
     }
+    const before = this.#scene
     this.#scene = reset.scene
     this.#seq = reset.seq
     this.#epoch = reset.epoch
+    this.#view = null
+    this.presence.replaced(before, this.#scene)
     this.#early.clear()
     this.#undo = []
     this.#redo = []
@@ -1027,7 +1086,9 @@ export class CollabClient {
     lane.conn = this.#open({
       open: () => {
         if (!live()) return
-        lane.conn?.send({ type: 'hello', protocol: PROTOCOL_VERSION, clientId: lane.clientId, lastSeq: this.#seq, epoch: this.#epoch })
+        lane.conn?.send({
+          type: 'hello', protocol: PROTOCOL_VERSION, clientId: lane.clientId, lastSeq: this.#seq, epoch: this.#epoch, passive: true,
+        })
       },
       message: (message) => { if (live()) this.#laneReceive(lane, message) },
       close: () => {

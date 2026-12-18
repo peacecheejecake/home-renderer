@@ -784,6 +784,17 @@ export function PlanEditor({
   // 끌고 있는 것은 선택한 것이 아닐 수 있다.
   const moving = drag?.moved ? drag.target : nudge?.target
 
+  // 끄거나 방향키로 옮기는 동안 그 요소가 다른 곳(다른 사람의 편집)에서 지워지면 그만두고 알린다(M3-9 기준 4).
+  // 놓을 때까지 두면 지워진 요소를 끄는 것처럼 보이고, 놓아도 아무 일이 없다.
+  const held = drag?.target ?? nudge?.target
+  const heldGone = !!held && !targetExists(scene, held)
+  useEffect(() => {
+    if (!heldGone) return
+    if (live.current.drag) captured.current = 'none'
+    update({ drag: null, nudge: null })
+    say('끌던 요소가 다른 곳에서 없어져 그만두었습니다.', true)
+  }, [heldGone])
+
   // ── 간격과 충돌 ──
   const subjectId = placementOf(moving)
     ?? (moving ? null
@@ -905,3 +916,13 @@ function EditorOverlay({ scene, levelId, selection, ...rest }: {
   return <Overlay {...rest} handles={handlesOf(scene, levelId, selection, view)} />
 }
 
+/** 끌던 대상이 장면에 아직 있는지. 배경과 축척 점은 요소가 아니므로 늘 있다고 본다. */
+function targetExists(scene: Scene, target: Target | { type: 'mark'; index: number }): boolean {
+  switch (target.type) {
+    case 'line': case 'corner': return !!findEntity(scene, target.kind, target.id)
+    case 'opening': case 'opening-end': return !!findEntity(scene, 'openings', target.id)
+    case 'fixture': case 'fixture-side': case 'fixture-rotate': return !!findEntity(scene, 'fixtures', target.id)
+    case 'placement': case 'placement-side': case 'placement-rotate': return !!findEntity(scene, 'placements', target.id)
+    case 'underlay': case 'mark': return true
+  }
+}

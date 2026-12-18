@@ -25,7 +25,7 @@ export const useMesh = (data: MeshData | null) =>
 /** 강조선은 눌리지 않는다. */
 const ignoreRaycast = () => null
 
-function Edges({ data, color, through }: { data: MeshData; color: string; through: boolean }) {
+export function Edges({ data, color, through }: { data: MeshData; color: string; through: boolean }) {
   const geometry = useDisposable(useMemo(() => {
     const solid = new BufferGeometry()
     solid.setAttribute('position', new Float32BufferAttribute(data.positions, 3))

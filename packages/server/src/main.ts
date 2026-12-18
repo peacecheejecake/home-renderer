@@ -38,7 +38,7 @@ const provider = config.login.provider === 'google'
   ? createGoogleLoginProvider({ clientId: config.login.clientId, clientSecret: config.login.clientSecret })
   : createFakeLoginProvider({ publicOrigin: config.publicOrigin })
 const historyStores = createHistoryStores(store.db)
-const rooms = new RoomManager({ db: store.db, log, firstScene: historyFirstScene(historyStores) })
+const rooms = new RoomManager({ db: store.db, log, firstScene: historyFirstScene(historyStores), names: async (userId) => (await store.displayNames([userId])).get(userId) ?? null })
 const history = new HistoryService({ db: store.db, rooms, stores: historyStores, noticeMs: historyConfig.noticeMs, log })
 const trash = new SpaceTrash({ db: store.db, graceMs: historyConfig.spaceGraceMs })
 const storage = createStorage({

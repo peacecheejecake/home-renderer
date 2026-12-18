@@ -8,7 +8,7 @@ export const ROOM = 'space-1/main'
 /** 시험 한 판: 가상 시간, 방, 네트워크. 브라우저(저장소와 탭 조율)는 browser()로 만든다. */
 export function world(options: { scene?: Scene; room?: FakeRoomOptions; net?: VirtualNetOptions } = {}) {
   const clock = new VirtualClock()
-  const room = new FakeRoom(options.scene ?? homeScene, options.room)
+  const room = new FakeRoom(options.scene ?? homeScene, { clock, ...options.room })
   const net = new VirtualNet(clock, () => room, options.net)
   let tabNo = 0
 

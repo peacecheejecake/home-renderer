@@ -3,7 +3,7 @@ import { StrictMode, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   DEFAULT_EYE_HEIGHT, SceneView, captureLimit, captureScene, releaseCapture,
-  type BodyGhost, type EditorSnapSettings, type MovingBody, type SceneTool, type SceneViewHandle, type ViewMode,
+  type BodyGhost, type EditorSnapSettings, type MovingBody, type PresenceMark, type SceneTool, type SceneViewHandle, type ViewMode,
 } from '../src/index.ts'
 import { demoVersions, furnish } from './furniture.ts'
 import { demoScene } from './scene.ts'
@@ -38,6 +38,8 @@ export interface DemoBridge {
   setTool: (tool: SceneTool) => void
   setReadOnly: (readOnly: boolean) => void
   setGhosts: (ghosts: BodyGhost[]) => void
+  /** 다른 사람의 선택(M3-9) */
+  setMarks: (marks: PresenceMark[]) => void
   setSnap: (snap: Partial<EditorSnapSettings>) => void
   view: SceneViewHandle | null
   /** 데모의 부품 가구 사본 */
@@ -65,13 +67,14 @@ function Demo() {
   const [tool, setTool] = useState<SceneTool>(SELECT)
   const [readOnly, setReadOnly] = useState(false)
   const [ghosts, setGhosts] = useState<BodyGhost[]>([])
+  const [marks, setMarks] = useState<PresenceMark[]>([])
   const [snap, setSnap] = useState<Partial<EditorSnapSettings>>({})
   const [undo, setUndo] = useState<Change[][]>([])
 
   window.demo = {
     scene, initialScene: demoScene, setScene, setMode, viewpoint, setViewpoint, selection, setSelection, reports,
     setMounted, captureScene, captureLimit, releaseCapture, furnish: (count) => furnish(demoScene, count),
-    edits, moving, setTool, setReadOnly, setGhosts, setSnap, versions: demoVersions,
+    edits, moving, setTool, setReadOnly, setGhosts, setMarks, setSnap, versions: demoVersions,
     get view() { return view.current },
     get echo() { return options.echo },
     set echo(value) { options.echo = value },
@@ -153,7 +156,7 @@ function Demo() {
         {mounted && (
           <SceneView
             ref={view} scene={scene} levelId={LEVEL} mode={mode} viewpoint={viewpoint} selection={selection}
-            onSelect={setSelection} tool={tool} readOnly={readOnly} ghosts={ghosts} snap={snap}
+            onSelect={setSelection} tool={tool} readOnly={readOnly} ghosts={ghosts} marks={marks} snap={snap}
             onExitTool={() => setTool(SELECT)}
             onMoving={(bodies) => { moving.push(bodies) }}
             onChange={(changes, info) => {

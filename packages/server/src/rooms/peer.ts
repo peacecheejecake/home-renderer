@@ -31,6 +31,8 @@ export class Peer {
   ready = false
   /** 차례나 앞 번호를 기다리는 이 연결의 묶음 수 */
   queued = 0
+  /** 이어받은 묶음만 보내는 연결(hello.passive). 접속 상태에 넣지 않는다. */
+  passive = false
   #closed = false
   #sink: PeerSink | null = null
   readonly #early: ClientMessage[] = []
@@ -38,6 +40,7 @@ export class Peer {
   readonly #messages: TokenBucket
   readonly #bytes: TokenBucket
   readonly #hellos: TokenBucket
+  readonly #presence: TokenBucket
   readonly #onClose = new Set<() => void>()
 
   constructor(socket: WebSocket, context: LiveContext, limits: RoomLimits) {
@@ -47,6 +50,7 @@ export class Peer {
     this.#messages = new TokenBucket(limits.messagesPerSecond, limits.messageBurst)
     this.#bytes = new TokenBucket(limits.bytesPerSecond, limits.byteBurst)
     this.#hellos = new TokenBucket(limits.hellosPerSecond, limits.helloBurst)
+    this.#presence = new TokenBucket(limits.presencePerSecond, limits.presenceBurst)
     socket.on('message', (data, isBinary) => this.#receive(data, isBinary))
     let alive = true
     socket.on('pong', () => { alive = true })
@@ -128,17 +132,30 @@ export class Peer {
   #receive(data: RawData, isBinary: boolean) {
     if (this.closed) return
     const size = Array.isArray(data) ? data.reduce((sum, b) => sum + b.length, 0) : (data as Buffer | ArrayBuffer).byteLength
-    if (!this.#messages.take() || !this.#bytes.take(size)) return this.close('RATE')
-    if (isBinary) return
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(String(data))
-    } catch {
-      return
+    if (!this.#bytes.take(size)) return this.close('RATE')
+    let parsed: unknown = null
+    if (!isBinary) {
+      try {
+        parsed = JSON.parse(String(data))
+      } catch {
+        // 아래에서 버린다.
+      }
+    }
+    // 접속 상태(M3-9)는 따로 센다. 넘으면 닫지 않고 버린다. 커서가 잦아도 장면 변경의 몫을 쓰지 않게 하기 위해서다.
+    if ((parsed as { type?: unknown } | null)?.type === 'presence') {
+      if (size > this.#limits.presenceMaxBytes || !this.#presence.take()) return
+    } else if (!this.#messages.take()) {
+      return this.close('RATE')
     }
     // 겉 형식이 틀린 메시지는 버린다(protocol.ts). 묶음 id를 알 수 없어 거절을 돌려줄 수도 없다.
     const message = parseClientMessage(parsed)
     if (!message) return
+    if (message.type === 'presence') {
+      // hello 전이거나 다른 탭의 id면 버린다. 방에 붙기 전의 것도 들고 있지 않는다(다음 것이 곧 온다).
+      if (message.clientId !== this.clientId || this.passive || !this.#sink) return
+      this.#sink(this, message)
+      return
+    }
     if (message.type === 'hello') {
       if (!this.#hellos.take()) return this.close('RATE')
       // 한 연결은 한 탭이다. 다른 id의 hello는 버린다.

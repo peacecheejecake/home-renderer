@@ -41,6 +41,7 @@ export async function startRooms(options: { limits?: Partial<RoomLimits>; firstS
     db: h.store.db,
     now: () => h.clock.now,
     firstScene: options.firstScene ?? ((_s, branchId) => (branchId === 'main' ? smallScene() : null)),
+    names: async (userId) => (await h.store.displayNames([userId])).get(userId) ?? null,
     ...(options.limits && { limits: options.limits }),
   })
   const f = await fixture(h)

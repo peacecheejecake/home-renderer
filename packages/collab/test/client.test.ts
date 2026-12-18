@@ -173,7 +173,8 @@ describe('끊김과 새로고침 (기준 2, 3)', () => {
   })
 
   it('보낸 묶음에 ackTimeoutMs 동안 응답이 없으면 다시 연결한다', async () => {
-    const w = world({ net: { dropServerMessage: (m) => m.type === 'confirm' && m.clientId === 'tab1' && m.seq === 1 } })
+    // tick이 먼저 빈틈을 알리지 않게 방의 tick을 끈다(tick은 tick.test.ts).
+    const w = world({ room: { tickMs: 1e9 }, net: { dropServerMessage: (m) => m.type === 'confirm' && m.clientId === 'tab1' && m.seq === 1 } })
     const a = await w.browser().open()
     await w.run()
     edit(a, '응답 없음')

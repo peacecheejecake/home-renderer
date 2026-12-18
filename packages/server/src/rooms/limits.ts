@@ -1,4 +1,4 @@
-import { COLLAB_LIMITS } from '@home-renderer/collab'
+import { COLLAB_LIMITS, PRESENCE_LIMITS } from '@home-renderer/collab'
 
 /**
  * 실시간 방의 한도(M3-7 기준 5, 6, 7). 시험에서 줄여 쓸 수 있게 방마다 옵션으로 받는다.
@@ -54,8 +54,20 @@ export interface RoomLimits {
   conflictKeys: number
   /** 방에 이만큼 보낸 것이 없으면 지금 번호(tick)를 보낸다(ms). COLLAB_LIMITS.tickMs */
   tickMs: number
-  /** WebSocket ping 간격(ms). 한 간격 안에 pong이 없으면 끊는다. 응답 없이 사라진 연결(반쯤 열린 TCP)을 정리한다. */
+  /**
+   * WebSocket ping 간격(ms). 한 간격 안에 pong이 없으면 끊는다. 응답 없이 사라진 연결(반쯤 열린 TCP)을 정리한다.
+   * 그 탭의 접속 상태도 이때 사라지므로, 비정상으로 끊긴 사람은 길어야 이 값의 두 배 안에 사라진다(M3-9 기준 3).
+   */
   heartbeatMs: number
+  /** 연결마다 초당 받는 접속 상태 메시지 수와 한꺼번에 허용하는 수. 넘는 것은 연결을 닫지 않고 버린다(클라이언트가 합쳐 보낸다). */
+  presencePerSecond: number
+  presenceBurst: number
+  /** 접속 상태 메시지 하나의 최대 크기(byte). 넘으면 버린다. */
+  presenceMaxBytes: number
+  /** 바뀐 접속 상태를 모아 보내는 간격(ms) */
+  presenceFlushMs: number
+  /** 보내지 못하고 쌓인 byte가 이보다 많은 연결에는 접속 상태를 보내지 않는다(장면 변경이 먼저). maxBufferedBytes보다 훨씬 작다. */
+  presenceMaxBuffered: number
   /** 마지막 연결이 끊긴 뒤 방을 닫기까지 기다리는 시간(ms) */
   idleCloseMs: number
 }
@@ -81,7 +93,13 @@ export const ROOM_LIMITS: RoomLimits = {
   conflictWindow: 1000,
   conflictKeys: 50_000,
   tickMs: COLLAB_LIMITS.tickMs,
-  heartbeatMs: 30_000,
+  heartbeatMs: 10_000,
+  // 탭은 sendIntervalMs(50ms)마다 많아야 하나를 보낸다(초당 20). 흔들림을 감안해 두 배를 둔다.
+  presencePerSecond: 40,
+  presenceBurst: 80,
+  presenceMaxBytes: PRESENCE_LIMITS.messageBytes,
+  presenceFlushMs: PRESENCE_LIMITS.flushMs,
+  presenceMaxBuffered: 256 * 1024,
   idleCloseMs: 30_000,
 }
 
