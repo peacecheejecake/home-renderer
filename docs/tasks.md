@@ -289,7 +289,7 @@ export function openAgentLink(options: {
 |---|---|---|---|---|---|
 | M2-1 | 선행 확인: 한글 PDF와 축척, 화면 밖 3D 이미지 | 저장소 밖 시제품 | CP-1, CP-5, MC-9 | 없음 | 완료 ([결과](plans/m2-1-report.md)) |
 | M2-2 | 가구 사본, 부품 형식, 이전 장면 변환, 배치·교체 명령 | scene-core | FN-5, PL-1, PL-2, PL-6 | M1.5 | 완료 |
-| M2-3 | 물체 맞춤, 방향 고정, 상대 위치, 올리기 계산 | scene-core | PL-3, PL-7, PL-8, PL-10, MC-4 | M2-2 | 진행 중 |
+| M2-3 | 물체 맞춤, 방향 고정, 상대 위치, 올리기 계산 | scene-core | PL-3, PL-7, PL-8, PL-10, MC-4 | M2-2 | 완료 |
 | M2-4 | 간격, 충돌, 문 열림 계산 | scene-core | PL-4, PL-5, MC-7 | M2-2 | 진행 중 |
 | M2-5 | 가구 모델, 옵션·규칙, 검색, 기본 모양 | furniture | FN-1, FN-5, FN-6, FN-8, FN-11, FN-12 | M2-2 | 완료 |
 | M2-6 | 가구 목록, 등록 양식, 변형 고르기 화면 | furniture | FN-1, FN-4~12 | M2-5 | 대기 |

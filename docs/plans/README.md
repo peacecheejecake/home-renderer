@@ -70,6 +70,8 @@ M3 계획이 찾아낸 것으로, main thread가 코드에서 확인했다.
 
 | task | 더할 것 |
 |---|---|
+| M2-7 | editor-2d의 `snapBody`를 scene-core `snapBody`로 바꾼다. 설비에도 벽 가운데 맞춤을 켤지 정하고(켜면 `snap-body.test.ts`의 `wallCenters: false` 비교도 고친다), 끄는 동안 `visibleWallFaces`를 한 번 계산해 `faces`로 넘긴다 |
+| M2-14 | 상대 위치 정렬의 정의를 도구 설명에 그대로 옮긴다: 벽에서 start는 벽 start에 가까운 끝, 가구의 좌·우 면에서 start는 뒷면 맞춤(기본), 앞·뒷면에서 start는 왼쪽 끝 |
 | M2-7, M2-9 | 읽기 전용 속성. 끄는 동안의 위치를 별도 콜백으로 알리고, 밖에서 준 임시 위치를 그린다(M3-4, M3-9가 쓴다) |
 | M2-10 | 도형 목록은 캔버스 없이 Node에서 만든다 |
 | M2-12 | 라이브러리 문서(`furniture:`)를 같은 문서 저장소에 둘 때 이미지 정리(`cleanup.ts`의 `imagesInDocument`)가 라이브러리 사진을 포함하게 하고, 에이전트 연결(`agent/connection.ts`의 `documents.list()`)이 라이브러리 문서를 집으로 읽지 않게 하기. 한도를 `scene-core`로 옮기기, 집 저장 형식(`FORMAT`) 올리기, 편집 화면은 `HomeSession` 인터페이스에만 기대고 서버 구현을 새 파일로 끼울 수 있게 하기, 내 라이브러리에 없는 가구의 사본에는 "라이브러리에서 바뀜" 알림을 띄우지 않기 |
