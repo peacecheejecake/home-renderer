@@ -460,6 +460,34 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5))
 
+  packages/server:
+    dependencies:
+      '@home-renderer/collab':
+        specifier: workspace:*
+        version: link:../collab
+      '@home-renderer/sharing':
+        specifier: workspace:*
+        version: link:../sharing
+      ws:
+        specifier: 8.23.3
+        version: 8.23.3
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@types/node':
+        specifier: ^24.19.5
+        version: 24.19.5
+      '@types/ws':
+        specifier: 8.18.2
+        version: 8.18.2
+      typescript:
+        specifier: ^7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@24.19.5)(vite@8.4.4(@types/node@24.19.5))
+
   packages/sharing:
     devDependencies:
       typescript:

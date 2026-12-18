@@ -12,6 +12,8 @@ export const ACTIONS = [
   'view',
   /** 커밋 목록과 과거 시점 보기 */
   'viewHistory',
+  /** 구성원 목록(이름, 역할) 보기. 읽기 링크로는 볼 수 없다(계획 2.5: 접속자와 이메일을 보내지 않는다) */
+  'viewMembers',
   /** 실시간 편집 연결을 열고 장면을 바꾸기 */
   'edit',
   /** 메모 쓰기와 완료 처리 */
@@ -35,6 +37,7 @@ export type Action = (typeof ACTIONS)[number]
 export const REQUIRED_ROLE: Readonly<Record<Action, Role>> = {
   view: 'reader',
   viewHistory: 'reader',
+  viewMembers: 'writer',
   edit: 'writer',
   writeMemo: 'writer',
   commit: 'writer',

@@ -6,6 +6,7 @@ describe('역할과 동작(요구사항 4.9 권한 범위)', () => {
     const table: Record<Action, [reader: boolean, writer: boolean, owner: boolean]> = {
       view: [true, true, true],
       viewHistory: [true, true, true],
+      viewMembers: [false, true, true],
       edit: [false, true, true],
       writeMemo: [false, true, true],
       commit: [false, true, true],

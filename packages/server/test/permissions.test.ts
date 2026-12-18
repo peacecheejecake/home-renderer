@@ -1,0 +1,295 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { checkAccess, type Access, type Route } from '../src/http/router.ts'
+import { createServerApp } from '../src/app.ts'
+import { createFakeLoginProvider } from '../src/auth/fake.ts'
+import { Browser, closed, fixture, ORIGIN, startServer, type Harness } from './helpers.ts'
+
+type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
+const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
+
+/** 기대: 허용(ok)이면 처리기까지 가고, 아니면 그 상태로 막힌다. */
+type Expect = 'ok' | 401 | 403 | 404
+
+interface Case {
+  access: Access
+  /** 경로와 본문. ids는 fixture의 사용자 id */
+  request(spaceId: string, ids: Record<string, string>): { path: string; json?: unknown; body?: string }
+  expect: Record<Who, Expect>
+}
+
+const signedIn: Record<Who, Expect> = { anonymous: 401, outsider: 'ok', reader: 'ok', writer: 'ok', owner: 'ok' }
+const everyone: Record<Who, Expect> = { anonymous: 'ok', outsider: 'ok', reader: 'ok', writer: 'ok', owner: 'ok' }
+const viewers: Record<Who, Expect> = { anonymous: 404, outsider: 404, reader: 'ok', writer: 'ok', owner: 'ok' }
+const writers: Record<Who, Expect> = { anonymous: 404, outsider: 404, reader: 403, writer: 'ok', owner: 'ok' }
+const owners: Record<Who, Expect> = { anonymous: 404, outsider: 404, reader: 403, writer: 403, owner: 'ok' }
+
+/**
+ * 모든 HTTP 경로의 권한표. 서버에 있는 경로와 이 표가 정확히 같아야 한다.
+ * 새 경로를 더하면 여기에도 적어야 시험이 통과한다(계획 2.11: 권한 선언이 없는 경로가 있으면 시험이 실패한다).
+ */
+const TABLE: Record<string, Case> = {
+  'GET /api/health': { access: { kind: 'public' }, request: () => ({ path: '/api/health' }), expect: everyone },
+  'GET /auth/login': { access: { kind: 'public' }, request: () => ({ path: '/auth/login' }), expect: everyone },
+  'GET /auth/callback': { access: { kind: 'public' }, request: () => ({ path: '/auth/callback?state=x&code=y' }), expect: everyone },
+  'GET /auth/fake/authorize': { access: { kind: 'public' }, request: () => ({ path: '/auth/fake/authorize' }), expect: everyone },
+  'POST /auth/fake/authorize': { access: { kind: 'public' }, request: () => ({ path: '/auth/fake/authorize', body: '' }), expect: everyone },
+  'POST /auth/logout': { access: { kind: 'public' }, request: () => ({ path: '/auth/logout' }), expect: everyone },
+  'POST /auth/logout-all': { access: { kind: 'signedIn' }, request: () => ({ path: '/auth/logout-all' }), expect: signedIn },
+  'GET /api/me': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/me' }), expect: signedIn },
+  'DELETE /api/me': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/me' }), expect: signedIn },
+  'GET /api/spaces': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/spaces' }), expect: signedIn },
+  'POST /api/spaces': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/spaces', json: { name: '새 집' } }), expect: signedIn },
+  'GET /api/spaces/:spaceId': {
+    access: { kind: 'space', action: 'view' }, request: (s) => ({ path: `/api/spaces/${s}` }), expect: viewers,
+  },
+  'GET /api/spaces/:spaceId/members': {
+    access: { kind: 'space', action: 'viewMembers' }, request: (s) => ({ path: `/api/spaces/${s}/members` }), expect: writers,
+  },
+  'PATCH /api/spaces/:spaceId/members/:userId': {
+    access: { kind: 'space', action: 'manageSharing' },
+    request: (s, ids) => ({ path: `/api/spaces/${s}/members/${ids.reader}`, json: { role: 'writer' } }),
+    expect: owners,
+  },
+  'DELETE /api/spaces/:spaceId/members/:userId': {
+    access: { kind: 'space', action: 'manageSharing' },
+    request: (s, ids) => ({ path: `/api/spaces/${s}/members/${ids.reader}` }),
+    expect: owners,
+  },
+  'POST /api/spaces/:spaceId/leave': {
+    access: { kind: 'space', action: 'view' }, request: (s) => ({ path: `/api/spaces/${s}/leave` }), expect: viewers,
+  },
+}
+
+/** 실시간 경로의 권한표. 읽기 권한자는 실시간 연결을 열 수 없다. */
+const LIVE_TABLE: Record<string, { access: Access; path(spaceId: string): string; expect: Record<Who, Expect> }> = {
+  '/api/spaces/:spaceId/branches/:branchId/live': {
+    access: { kind: 'space', action: 'edit' }, path: (s) => `/api/spaces/${s}/branches/main/live`, expect: writers,
+  },
+}
+
+const MISSING_SPACE = 'no-such-space-0000000'
+
+let h: Harness
+beforeEach(async () => {
+  h = await startServer({ live: (socket) => socket.send('welcome') })
+})
+afterEach(async () => {
+  await h.close()
+})
+
+const keyOf = (r: Route) => `${r.method} ${r.path}`
+
+describe('경로 권한표(M3-5 기준 4)', () => {
+  it('서버의 모든 경로가 권한표에 있고 선언이 표와 같다', () => {
+    expect(h.app.routes.map(keyOf).sort()).toEqual(Object.keys(TABLE).sort())
+    for (const route of h.app.routes) expect(route.access, keyOf(route)).toEqual(TABLE[keyOf(route)]!.access)
+    expect(h.app.liveRoutes.map((r) => r.path).sort()).toEqual(Object.keys(LIVE_TABLE).sort())
+    for (const route of h.app.liveRoutes) expect(route.access, route.path).toEqual(LIVE_TABLE[route.path]!.access)
+  })
+
+  it('권한 선언이 없거나 잘못된 경로는 등록할 수 없다', () => {
+    const provider = createFakeLoginProvider({ publicOrigin: ORIGIN })
+    const make = (route: Partial<Route>) => () => createServerApp({
+      config: h.config, store: h.store, provider,
+      routes: () => [{ method: 'GET', handler: () => ({ status: 200 }), ...route } as Route],
+    })
+    expect(make({ path: '/api/x' })).toThrow(/권한 선언이 없다/)
+    expect(make({ path: '/api/x', access: { kind: 'space', action: 'view' } })).toThrow(/:spaceId/)
+    expect(make({ path: '/api/spaces/:spaceId/x', access: { kind: 'space', action: 'fly' as never } })).toThrow(/알 수 없는 동작/)
+    expect(make({ path: '/api/x', access: { kind: 'admin' } as never })).toThrow(/알 수 없는 권한 선언/)
+    expect(() => checkAccess('/api/x', { kind: 'public' })).not.toThrow()
+  })
+
+  for (const [key, c] of Object.entries(TABLE)) {
+    const method = key.split(' ')[0]!
+    it(`${key}: 역할별로 허용하거나 막는다`, async () => {
+      for (const who of WHO) {
+        // 경로마다 새 공간을 만들어 앞의 요청(내보내기, 나가기)이 뒤에 영향을 주지 않게 한다.
+        const f = await fixture(h)
+        const browser = f[who]
+        const req = c.request(f.spaceId, f.ids)
+        const res = await browser.request(method, req.path, { ...(req.json !== undefined ? { json: req.json } : {}), ...(req.body !== undefined ? { body: req.body } : {}) })
+        const expected = c.expect[who]
+        if (expected === 'ok') {
+          expect([401, 403, 404], `${key} ${who} -> ${res.status} ${res.text}`).not.toContain(res.status)
+        } else {
+          expect(res.status, `${key} ${who}`).toBe(expected)
+        }
+      }
+    })
+  }
+
+  it('권한 없는 공간과 없는 공간의 응답이 같다', async () => {
+    const f = await fixture(h)
+    for (const [key, c] of Object.entries(TABLE)) {
+      if (c.access.kind !== 'space') continue
+      const method = key.split(' ')[0]!
+      for (const who of ['anonymous', 'outsider', 'reader', 'writer', 'owner'] as const) {
+        const missing = c.request(MISSING_SPACE, f.ids)
+        const real = c.request(f.spaceId, f.ids)
+        const init = (r: typeof real) => ({ ...(r.json !== undefined ? { json: r.json } : {}) })
+        const a = await f[who].request(method, missing.path, init(missing))
+        expect(a.status, `${key} ${who} 없는 공간`).toBe(404)
+        if (who === 'anonymous' || who === 'outsider') {
+          const b = await f[who].request(method, real.path, init(real))
+          expect({ status: b.status, body: b.text, type: b.headers.get('content-type') }, `${key} ${who}`)
+            .toEqual({ status: a.status, body: a.text, type: a.headers.get('content-type') })
+        }
+      }
+    }
+  })
+
+  it('경로 변수가 id 형식이 아니면 없는 경로와 같다', async () => {
+    const f = await fixture(h)
+    for (const path of ['/api/spaces/..%2F..', '/api/spaces/a%20b', `/api/spaces/${'x'.repeat(65)}`]) {
+      const res = await f.owner.get(path)
+      expect(res.status).toBe(404)
+      expect(res.data).toEqual({ error: 'NOT_FOUND' })
+    }
+  })
+
+  for (const [path, c] of Object.entries(LIVE_TABLE)) {
+    it(`WebSocket ${path}: 역할별로 허용하거나 막는다`, async () => {
+      const f = await fixture(h)
+      for (const who of WHO) {
+        const result = await f[who].connect(c.path(f.spaceId))
+        const expected = c.expect[who]
+        if (expected === 'ok') {
+          expect('socket' in result, `${who}`).toBe(true)
+          if ('socket' in result) result.socket.close()
+        } else {
+          expect(result, who).toEqual({ status: expected })
+        }
+        expect(await f[who].connect(c.path(MISSING_SPACE)), `${who} 없는 공간`).toEqual({ status: 404 })
+      }
+    })
+  }
+})
+
+describe('Origin 확인(계획 2.11)', () => {
+  it('쓰기 요청은 허용된 Origin이 있어야 한다', async () => {
+    const f = await fixture(h)
+    for (const origin of [null, 'https://evil.example', 'http://localhost:5304/', 'null']) {
+      const res = await f.owner.request('POST', '/api/spaces', { json: { name: 'x' }, origin })
+      expect(res.status, String(origin)).toBe(403)
+      expect(res.data).toEqual({ error: 'BAD_ORIGIN' })
+    }
+    expect((await f.owner.request('POST', '/api/spaces', { json: { name: 'x' }, origin: ORIGIN })).status).toBe(201)
+    // 로그아웃도 다른 사이트가 시킬 수 없다.
+    expect((await f.owner.request('POST', '/auth/logout', { origin: 'https://evil.example' })).status).toBe(403)
+    expect(await f.owner.me()).not.toBeNull()
+  })
+
+  it('WebSocket은 허용된 Origin에서만 열린다', async () => {
+    const f = await fixture(h)
+    const path = `/api/spaces/${f.spaceId}/branches/main/live`
+    expect(await f.owner.connect(path, null)).toEqual({ status: 403 })
+    expect(await f.owner.connect(path, 'https://evil.example')).toEqual({ status: 403 })
+    const ok = await f.owner.connect(path, ORIGIN)
+    expect('socket' in ok).toBe(true)
+    if ('socket' in ok) ok.socket.close()
+  })
+
+  it('JSON이 아닌 본문이나 너무 큰 본문은 받지 않는다', async () => {
+    const f = await fixture(h)
+    expect((await f.owner.request('POST', '/api/spaces', { body: 'name=x' })).status).toBe(415)
+    expect((await f.owner.request('POST', '/api/spaces', { body: '{', contentType: 'application/json' })).status).toBe(400)
+    expect((await f.owner.request('POST', '/api/spaces', { json: { name: 'x'.repeat(20_000) } })).status).toBe(413)
+    expect((await f.owner.request('POST', '/api/spaces', { json: { name: 'x', extra: 1 } })).status).toBe(400)
+  })
+})
+
+describe('실시간 연결의 권한(RT-6의 바탕)', () => {
+  const live = (spaceId: string) => `/api/spaces/${spaceId}/branches/main/live`
+
+  async function open(b: Browser, spaceId: string) {
+    const result = await b.connect(live(spaceId))
+    if (!('socket' in result)) throw new Error(`열리지 않았다 ${result.status}`)
+    return result.socket
+  }
+
+  it('로그아웃하면 그 세션의 연결만 닫힌다', async () => {
+    const f = await fixture(h)
+    const other = new Browser(h)
+    await other.login('writer')
+    const mine = await open(f.writer, f.spaceId)
+    const theirs = await open(other, f.spaceId)
+    const done = closed(mine)
+    await f.writer.request('POST', '/auth/logout')
+    const result = await done
+    expect(result.code).toBe(4403)
+    expect(result.messages).toContain(JSON.stringify({ type: 'closed', reason: 'FORBIDDEN' }))
+    expect(theirs.readyState).toBe(theirs.OPEN)
+    theirs.close()
+  })
+
+  it('모든 기기에서 로그아웃하면 그 사람의 연결이 모두 닫힌다', async () => {
+    const f = await fixture(h)
+    const other = new Browser(h)
+    await other.login('writer')
+    const a = closed(await open(f.writer, f.spaceId))
+    const b = closed(await open(other, f.spaceId))
+    await other.request('POST', '/auth/logout-all')
+    expect((await a).code).toBe(4403)
+    expect((await b).code).toBe(4403)
+  })
+
+  it('읽기로 낮추거나 내보내면 그 공간의 연결이 닫힌다', async () => {
+    const f = await fixture(h)
+    const writerSocket = closed(await open(f.writer, f.spaceId))
+    expect((await f.owner.request('PATCH', `/api/spaces/${f.spaceId}/members/${f.ids.writer}`, { json: { role: 'reader' } })).status).toBe(204)
+    expect((await writerSocket).code).toBe(4403)
+    expect(await f.writer.connect(live(f.spaceId))).toEqual({ status: 403 })
+
+    await f.owner.request('PATCH', `/api/spaces/${f.spaceId}/members/${f.ids.reader}`, { json: { role: 'writer' } })
+    const readerSocket = closed(await open(f.reader, f.spaceId))
+    expect((await f.owner.request('DELETE', `/api/spaces/${f.spaceId}/members/${f.ids.reader}`)).status).toBe(204)
+    expect((await readerSocket).code).toBe(4403)
+    expect(await f.reader.connect(live(f.spaceId))).toEqual({ status: 404 })
+  })
+
+  it('편집 권한이 남는 역할 변경은 연결을 닫지 않는다', async () => {
+    const f = await fixture(h)
+    const socket = await open(f.writer, f.spaceId)
+    const messages: string[] = []
+    socket.on('message', (d) => messages.push(String(d)))
+    expect((await f.owner.request('PATCH', `/api/spaces/${f.spaceId}/members/${f.ids.writer}`, { json: { role: 'owner' } })).status).toBe(204)
+    expect((await f.owner.request('PATCH', `/api/spaces/${f.spaceId}/members/${f.ids.writer}`, { json: { role: 'writer' } })).status).toBe(204)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(socket.readyState).toBe(socket.OPEN)
+    expect(messages.filter((m) => m.includes('closed'))).toEqual([])
+    socket.close()
+  })
+
+  it('실시간 방이 없으면 권한을 확인한 뒤 503이다', async () => {
+    const s = await startServer()
+    try {
+      const f = await fixture(s)
+      expect(await f.outsider.connect(live(f.spaceId))).toEqual({ status: 404 })
+      expect(await f.writer.connect(live(f.spaceId))).toEqual({ status: 503 })
+    } finally {
+      await s.close()
+    }
+  })
+
+  it('recheck는 세션이 끝나거나 권한이 없어지면 null이다', async () => {
+    const contexts: import('../src/live.ts').LiveContext[] = []
+    const s = await startServer({ live: (_socket, ctx) => contexts.push(ctx) })
+    try {
+      const f = await fixture(s)
+      const a = await open(f.writer, f.spaceId)
+      const ctx = contexts[0]!
+      expect(ctx).toMatchObject({ spaceId: f.spaceId, params: { branchId: 'main' }, userId: f.ids.writer, role: 'writer' })
+      expect(await ctx.recheck()).toBe('writer')
+      await s.store.setMemberRole(f.spaceId, f.ids.writer, 'reader')
+      expect(await ctx.recheck()).toBeNull()
+      await s.store.setMemberRole(f.spaceId, f.ids.writer, 'owner')
+      expect(await ctx.recheck()).toBe('owner')
+      s.clock.now += s.config.sessionTtlMs
+      expect(await ctx.recheck()).toBeNull()
+      a.terminate()
+    } finally {
+      await s.close()
+    }
+  })
+})

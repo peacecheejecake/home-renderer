@@ -1,0 +1,188 @@
+import { WebSocket } from 'ws'
+import { createServerApp, type ServerApp, type ServerOptions } from '../src/app.ts'
+import { createFakeLoginProvider, type FakeLoginProvider, type FakeUser } from '../src/auth/fake.ts'
+import { loadConfig, type ServerConfig } from '../src/config.ts'
+import type { LiveHandler } from '../src/live.ts'
+import { createSqliteStore, type SqliteStore } from '../src/sqlite-store.ts'
+
+export const ORIGIN = 'http://localhost:5331'
+export const APP_ORIGIN = 'http://localhost:5304'
+
+export interface Harness {
+  app: ServerApp
+  store: SqliteStore
+  fake: FakeLoginProvider
+  config: ServerConfig
+  base: string
+  clock: { now: number }
+  close(): Promise<void>
+}
+
+/** 시험 서버. 빈 포트에 띄우고 시계를 조작할 수 있다. 주소(publicOrigin)는 고정 값이며 실제 포트와 다르다. */
+export async function startServer(options: {
+  env?: Record<string, string>
+  live?: LiveHandler
+  extra?: Partial<ServerOptions>
+} = {}): Promise<Harness> {
+  const clock = { now: Date.UTC(2026, 11, 18) }
+  const now = () => clock.now
+  const config = loadConfig({
+    HOME_RENDERER_ENV: 'test',
+    HOME_RENDERER_LOGIN: 'fake',
+    HOME_RENDERER_PUBLIC_ORIGIN: ORIGIN,
+    HOME_RENDERER_APP_ORIGIN: APP_ORIGIN,
+    ...options.env,
+  })
+  const store = createSqliteStore(':memory:', { now })
+  const fake = createFakeLoginProvider({ publicOrigin: config.publicOrigin, now })
+  // 시험은 같은 주소에서 많이 로그인하므로 제한을 풀어 둔다. 제한 자체는 따로 시험한다.
+  const app = createServerApp({ config, store, provider: fake, now, loginRatePerMinute: 100_000, ...(options.live ? { live: options.live } : {}), ...options.extra })
+  const address = await app.listen(0, '127.0.0.1')
+  return {
+    app, store, fake, config, clock,
+    base: `http://127.0.0.1:${address.port}`,
+    async close() {
+      await app.close()
+      await store.close()
+    },
+  }
+}
+
+/** 브라우저 하나. 쿠키를 기억하고 리디렉션을 따라가지 않는다. 쓰기 요청에는 허용된 Origin을 붙인다. */
+export class Browser {
+  readonly cookies = new Map<string, string>()
+  /** 마지막으로 받은 Set-Cookie 원문 */
+  lastSetCookie: string[] = []
+  readonly h: Harness
+  readonly origin: string | null
+
+  constructor(h: Harness, origin: string | null = APP_ORIGIN) {
+    this.h = h
+    this.origin = origin
+  }
+
+  get cookieHeader(): string {
+    return [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ')
+  }
+
+  async request(method: string, path: string, init: { json?: unknown; body?: string; contentType?: string; origin?: string | null } = {}) {
+    const headers: Record<string, string> = {}
+    if (this.cookies.size) headers.cookie = this.cookieHeader
+    const origin = init.origin === undefined ? this.origin : init.origin
+    if (origin !== null && method !== 'GET') headers.origin = origin
+    let body: string | undefined
+    if (init.json !== undefined) {
+      headers['content-type'] = 'application/json'
+      body = JSON.stringify(init.json)
+    } else if (init.body !== undefined) {
+      headers['content-type'] = init.contentType ?? 'application/x-www-form-urlencoded'
+      body = init.body
+    }
+    const res = await fetch(this.h.base + path, { method, headers, redirect: 'manual', ...(body === undefined ? {} : { body }) })
+    this.lastSetCookie = res.headers.getSetCookie()
+    for (const line of this.lastSetCookie) {
+      const [pair, ...attrs] = line.split(';')
+      const index = pair!.indexOf('=')
+      const name = pair!.slice(0, index).trim()
+      const value = pair!.slice(index + 1).trim()
+      if (attrs.some((a) => a.trim().toLowerCase() === 'max-age=0')) this.cookies.delete(name)
+      else this.cookies.set(name, value)
+    }
+    const text = await res.text()
+    let data: unknown = null
+    if (res.headers.get('content-type')?.startsWith('application/json')) data = JSON.parse(text)
+    return { status: res.status, data: data as any, text, headers: res.headers, location: res.headers.get('location') }
+  }
+
+  get(path: string) {
+    return this.request('GET', path)
+  }
+
+  /** 로그인을 시작해 가짜 제공자의 화면 주소에서 요청 값을 꺼낸다. */
+  async startLogin(returnTo?: string) {
+    const res = await this.get(`/auth/login${returnTo === undefined ? '' : `?returnTo=${encodeURIComponent(returnTo)}`}`)
+    if (res.status !== 303 || !res.location) throw new Error(`로그인 시작 실패 ${res.status}`)
+    const url = new URL(res.location)
+    return {
+      state: url.searchParams.get('state')!,
+      nonce: url.searchParams.get('nonce')!,
+      codeChallenge: url.searchParams.get('code_challenge')!,
+      redirectUri: url.searchParams.get('redirect_uri')!,
+    }
+  }
+
+  callback(code: string, state: string) {
+    return this.get(`/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`)
+  }
+
+  /** 끝까지 로그인한다. */
+  async login(user: FakeUser | string, returnTo?: string) {
+    const u = typeof user === 'string' ? { sub: user, name: user, email: `${user}@example.com` } : user
+    const request = await this.startLogin(returnTo)
+    const res = await this.callback(this.h.fake.approve(request, u), request.state)
+    if (res.status !== 303) throw new Error(`로그인 실패 ${res.status} ${res.text}`)
+    return res
+  }
+
+  async me(): Promise<{ id: string; name: string | null; email: string | null } | null> {
+    const res = await this.get('/api/me')
+    return res.status === 200 ? res.data : null
+  }
+
+  /** 실시간 경로에 연결한다. 열리면 socket, 거절되면 HTTP 상태 */
+  connect(path: string, origin: string | null = this.origin): Promise<{ socket: WebSocket } | { status: number }> {
+    const headers: Record<string, string> = {}
+    if (this.cookies.size) headers.cookie = this.cookieHeader
+    if (origin !== null) headers.origin = origin
+    const socket = new WebSocket(`${this.h.base.replace('http', 'ws')}${path}`, { headers })
+    return new Promise((resolve, reject) => {
+      socket.once('open', () => resolve({ socket }))
+      socket.once('unexpected-response', (_req, res) => {
+        resolve({ status: res.statusCode ?? 0 })
+        res.resume()
+        socket.terminate()
+      })
+      socket.once('error', (error) => {
+        if (socket.readyState !== WebSocket.CLOSED) reject(error)
+      })
+    })
+  }
+}
+
+/** 소켓이 닫힐 때까지 기다린다. 닫기 코드와 받은 메시지 */
+export function closed(socket: WebSocket, timeoutMs = 2000): Promise<{ code: number; messages: string[] }> {
+  const messages: string[] = []
+  socket.on('message', (data) => messages.push(String(data)))
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('닫히지 않았다')), timeoutMs)
+    socket.once('close', (code) => {
+      clearTimeout(timer)
+      resolve({ code, messages })
+    })
+  })
+}
+
+/** 공간 하나와 소유자, 쓰기, 읽기, 구성원 아닌 사람 */
+export async function fixture(h: Harness) {
+  const owner = new Browser(h)
+  const writer = new Browser(h)
+  const reader = new Browser(h)
+  const outsider = new Browser(h)
+  const anonymous = new Browser(h)
+  await owner.login('owner')
+  await writer.login('writer')
+  await reader.login('reader')
+  await outsider.login('outsider')
+  const space = await owner.request('POST', '/api/spaces', { json: { name: '우리 집' } })
+  const spaceId = space.data.id as string
+  const ids = {
+    owner: (await owner.me())!.id,
+    writer: (await writer.me())!.id,
+    reader: (await reader.me())!.id,
+    outsider: (await outsider.me())!.id,
+  }
+  // 링크로 들어오는 길(M3-11)이 아직 없어 저장소로 직접 넣는다.
+  await h.store.addMember({ spaceId, userId: ids.writer, role: 'writer', now: h.clock.now })
+  await h.store.addMember({ spaceId, userId: ids.reader, role: 'reader', now: h.clock.now })
+  return { owner, writer, reader, outsider, anonymous, spaceId, ids }
+}

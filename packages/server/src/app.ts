@@ -1,0 +1,241 @@
+import { allows } from '@home-renderer/sharing'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import type { Duplex } from 'node:stream'
+import { WebSocketServer } from 'ws'
+import { ANONYMOUS, authorize, resolveRole, type Principal } from './access.ts'
+import type { LoginProvider } from './auth/provider.ts'
+import type { ServerConfig } from './config.ts'
+import { clientAddress, parseCookies, RateLimiter, readForm, readJson } from './http/io.ts'
+import { checkAccess, HttpError, Router, type LiveRoute, type Reply, type RequestContext, type Route } from './http/router.ts'
+import { LiveConnections, type LiveContext, type LiveHandler } from './live.ts'
+import { authRoutes } from './routes/auth.ts'
+import { cookieNames, type AppDeps } from './routes/deps.ts'
+import { accountRoutes } from './routes/spaces.ts'
+import type { ServerStore, Session, User } from './store.ts'
+import { hashToken } from './tokens.ts'
+
+/** 실시간 편집 경로(M3-7이 방을 붙인다). 읽기 권한자는 열 수 없다(계획 2.5: 읽기 링크는 실시간 연결을 열지 않는다). */
+export const LIVE_ROUTES: readonly LiveRoute[] = [
+  { path: '/api/spaces/:spaceId/branches/:branchId/live', access: { kind: 'space', action: 'edit' } },
+]
+
+export type ServerLog = (event: string, detail?: Record<string, unknown>) => void
+
+export interface ServerOptions {
+  config: ServerConfig
+  store: ServerStore
+  provider: LoginProvider
+  /** 실시간 방(M3-7). 없으면 권한을 확인한 뒤 503으로 거절한다. */
+  live?: LiveHandler
+  /** 뒤 task가 더하는 경로. 등록할 때 권한 선언을 확인한다. */
+  routes?: (deps: AppDeps) => Route[]
+  now?: () => number
+  /** 기록. 토큰, 코드, 쿠키, 주소의 쿼리는 넘기지 않는다. */
+  log?: ServerLog
+  /** WebSocket 메시지 하나의 최대 크기(byte) */
+  liveMaxPayload?: number
+  /** 로그인 시작·콜백의 주소별 제한(1분에 몇 번) */
+  loginRatePerMinute?: number
+}
+
+export interface ServerApp {
+  readonly server: Server
+  readonly routes: readonly Route[]
+  readonly liveRoutes: readonly LiveRoute[]
+  readonly connections: LiveConnections
+  readonly deps: AppDeps
+  listen(port?: number, host?: string): Promise<AddressInfo>
+  close(): Promise<void>
+}
+
+const SECURITY_HEADERS: Record<string, string> = {
+  // 응답에는 개인 정보와 공간 내용이 있어 어떤 캐시에도 남기지 않는다.
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  // 링크 토큰(M3-11)이 다른 사이트로 새지 않게 한다.
+  'referrer-policy': 'no-referrer',
+  'x-frame-options': 'DENY',
+}
+
+/**
+ * 서버를 조립한다. 모든 HTTP 경로와 WebSocket 경로는 권한 선언을 거쳐야 등록되고,
+ * 요청마다 Origin(쓰기·WebSocket), 세션, 권한 함수(authorize)를 차례로 확인한다.
+ */
+export function createServerApp(options: ServerOptions): ServerApp {
+  const { config, store, provider } = options
+  if (provider.kind === 'fake' && (config.env === 'production' || config.login.provider !== 'fake')) {
+    throw new Error('운영 설정에서는 가짜 로그인을 켤 수 없다')
+  }
+  if (config.env === 'production' && !config.secureCookies) throw new Error('운영에서는 Secure 쿠키만 쓴다')
+  const now = options.now ?? Date.now
+  const log: ServerLog = options.log ?? (() => {})
+  const connections = new LiveConnections()
+  const deps: AppDeps = { config, store, provider, connections, now, cookies: cookieNames(config.secureCookies) }
+  const allowedOrigins = new Set(config.allowedOrigins)
+  const loginLimiter = new RateLimiter(options.loginRatePerMinute ?? 30, 60_000, now)
+
+  const router = new Router<Route>((r) => `${r.method} ${r.path}`)
+  for (const route of [...authRoutes(deps, log), ...accountRoutes(deps), ...(options.routes?.(deps) ?? [])]) {
+    checkAccess(route.path, route.access)
+    router.add(route)
+  }
+  const liveRouter = new Router<LiveRoute>((r) => r.path)
+  for (const route of LIVE_ROUTES) {
+    checkAccess(route.path, route.access)
+    liveRouter.add(route)
+  }
+
+  const originAllowed = (req: IncomingMessage) => {
+    const value = req.headers.origin
+    return typeof value === 'string' && allowedOrigins.has(value)
+  }
+
+  async function authenticate(req: IncomingMessage): Promise<{ principal: Principal; session: Session | null; user: User | null; tokenHash: string | null }> {
+    const token = parseCookies(req.headers.cookie).get(deps.cookies.session)
+    if (!token || token.length > 200) return { principal: ANONYMOUS, session: null, user: null, tokenHash: null }
+    const tokenHash = hashToken(token)
+    const session = await store.findSession(tokenHash, now())
+    const user = session ? await store.getUser(session.userId) : null
+    if (!session || !user || user.deletedAt !== null) return { principal: ANONYMOUS, session: null, user: null, tokenHash: null }
+    return { principal: { kind: 'user', userId: user.id, sessionId: session.id }, session, user, tokenHash }
+  }
+
+  function send(res: ServerResponse, reply: Reply) {
+    const headers: Record<string, string | string[]> = { ...SECURITY_HEADERS, ...reply.headers }
+    if (reply.cookies?.length) headers['set-cookie'] = reply.cookies
+    let body: string | undefined
+    if (reply.redirect !== undefined) {
+      headers.location = reply.redirect
+    } else if (reply.html !== undefined) {
+      headers['content-type'] = 'text/html; charset=utf-8'
+      headers['content-security-policy'] ??= "default-src 'none'; frame-ancestors 'none'"
+      body = reply.html
+    } else if (reply.json !== undefined) {
+      headers['content-type'] = 'application/json; charset=utf-8'
+      body = JSON.stringify(reply.json)
+    }
+    res.writeHead(reply.status, headers)
+    res.end(body)
+  }
+
+  const error = (status: number, code: string): Reply => ({ status, json: { error: code } })
+
+  async function dispatch(req: IncomingMessage): Promise<Reply> {
+    // Host 머리글은 믿지 않는다. 경로와 쿼리만 쓴다.
+    const url = new URL(req.url ?? '/', 'http://server.invalid')
+    const method = req.method ?? 'GET'
+    const found = router.match(url.pathname, (r) => r.method === method)
+    if (!found) return error(404, 'NOT_FOUND')
+    const route = found.value
+    // 쿠키로 인증하는 서버라 다른 사이트에서 보낸 쓰기 요청을 Origin으로 막는다. GET은 상태를 바꾸지 않는다.
+    if (method !== 'GET' && !originAllowed(req)) return error(403, 'BAD_ORIGIN')
+    if (route.path === '/auth/login' || route.path === '/auth/callback') {
+      if (!loginLimiter.hit(clientAddress(req, config.trustProxy))) return error(429, 'RATE')
+    }
+    const auth = await authenticate(req)
+    let role = null
+    if (route.access.kind === 'signedIn' && auth.principal.kind !== 'user') return error(401, 'SIGNED_OUT')
+    if (route.access.kind === 'space') {
+      const decision = await authorize(store, auth.principal, found.params.spaceId!, route.access.action)
+      if (!decision.ok) return error(decision.status, decision.error)
+      role = decision.role
+    }
+    const ctx: RequestContext = {
+      req, url, params: found.params, principal: auth.principal, session: auth.session, user: auth.user, role,
+      json: () => readJson(req),
+      form: () => readForm(req),
+    }
+    return route.handler(ctx)
+  }
+
+  const server = createServer((req, res) => {
+    dispatch(req).then(
+      (reply) => send(res, reply),
+      (err: unknown) => {
+        if (err instanceof HttpError) return send(res, error(err.status, err.code))
+        log('http.error', { message: err instanceof Error ? err.message : String(err) })
+        if (!res.headersSent) send(res, error(500, 'INTERNAL'))
+        else res.destroy()
+      },
+    )
+  })
+
+  const wss = new WebSocketServer({ noServer: true, maxPayload: options.liveMaxPayload ?? 4 * 1024 * 1024 })
+
+  function refuse(socket: Duplex, status: number) {
+    const text = { 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 503: 'Service Unavailable' }[status] ?? 'Error'
+    socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\nCache-Control: no-store\r\n\r\n`)
+    socket.destroy()
+  }
+
+  async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
+    const url = new URL(req.url ?? '/', 'http://server.invalid')
+    const found = liveRouter.match(url.pathname)
+    if (!found) return refuse(socket, 404)
+    // 다른 사이트의 페이지가 사용자의 쿠키로 연결하는 것(교차 사이트 WebSocket 탈취)을 막는다.
+    if (!originAllowed(req)) return refuse(socket, 403)
+    const auth = await authenticate(req)
+    const spaceId = found.params.spaceId!
+    const action = found.value.access.action
+    const decision = await authorize(store, auth.principal, spaceId, action)
+    if (!decision.ok) return refuse(socket, decision.status)
+    if (!options.live || auth.principal.kind !== 'user' || !auth.tokenHash) return refuse(socket, 503)
+    const principal = auth.principal
+    const tokenHash = auth.tokenHash
+    const recheck = async () => {
+      const session = await store.findSession(tokenHash, now())
+      if (!session || session.id !== principal.sessionId) return null
+      const role = await resolveRole(store, principal, spaceId)
+      return role !== null && allows(role, action) ? role : null
+    }
+    const { spaceId: _, ...params } = found.params
+    const context: LiveContext = {
+      spaceId, params, userId: principal.userId, sessionId: principal.sessionId, role: decision.role, recheck,
+    }
+    const handler = options.live
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      connections.add({ socket: ws, spaceId, userId: principal.userId, sessionId: principal.sessionId })
+      handler(ws, context)
+      // 확인과 연결 사이에 로그아웃이나 회수가 끝났으면 그 닫기를 놓쳤으므로 한 번 더 본다.
+      recheck().then((role) => {
+        if (role === null) connections.closeSocket(ws)
+      }, () => connections.closeSocket(ws))
+    })
+  }
+
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    socket.on('error', () => socket.destroy())
+    upgrade(req, socket, head).catch((err: unknown) => {
+      log('live.error', { message: err instanceof Error ? err.message : String(err) })
+      if (!socket.destroyed) refuse(socket, 503)
+    })
+  })
+
+  return {
+    server,
+    routes: router.all,
+    liveRoutes: liveRouter.all,
+    connections,
+    deps,
+    listen(port = config.port, host = config.host) {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(port, host, () => {
+          server.off('error', reject)
+          resolve(server.address() as AddressInfo)
+        })
+      })
+    },
+    async close() {
+      connections.closeAll()
+      for (const client of wss.clients) client.terminate()
+      await new Promise<void>((resolve) => wss.close(() => resolve()))
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve())
+        server.closeAllConnections()
+      })
+    },
+  }
+}
+
