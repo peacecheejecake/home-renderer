@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>history 데모</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { margin: 0; font: 14px system-ui, sans-serif; color: #1f2937; background: #e5e7eb; }
+      main { display: grid; grid-template-columns: minmax(280px, 420px) 1fr; gap: 12px; min-height: 100dvh; padding: 12px; box-sizing: border-box; }
+      @media (max-width: 700px) { main { grid-template-columns: 1fr; } }
+      .side { overflow: auto; }
+      .view { display: grid; gap: 8px; align-content: start; padding: 12px; background: #fff; border-radius: 8px; }
+      .view button { min-height: 40px; padding: 0 10px; border: 1px solid #9ca3af; border-radius: 6px; background: #fff; font: inherit; }
+      .past { padding: 8px; background: #fef3c7; border-radius: 6px; }
+      dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
+      dt { color: #6b7280; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
