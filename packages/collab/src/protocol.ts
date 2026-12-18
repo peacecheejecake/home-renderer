@@ -1,0 +1,182 @@
+import type { Actor, Change, Note, Rejection, Scene, WireChange } from '@home-renderer/scene-core'
+import { z } from 'zod'
+
+/**
+ * 실시간 편집의 메시지 형식. 서버가 순서를 정하는 변경 목록 방식이다(M3-1에서 확정).
+ *
+ * 클라이언트(탭)는 서버가 확정한 장면에 아직 확정되지 않은 자기 묶음을 얹어 그린다.
+ * 서버는 클라이언트마다 opNo 순서대로 묶음을 하나씩 checkBatch로 검사·적용하고, 번호(seq)를 붙여 모두에게 보낸다.
+ * - 이미 처리한 opNo(그 클라이언트의 lastOpNo 이하)는 버린다. 다시 보낸 묶음이 두 번 적용되지 않게 하기 위해서다.
+ * - 앞질러 온 opNo는 앞 번호가 올 때까지 기다린다. 버리면 다시 보낸 앞 번호가 "이미 처리함"이 되어 편집이 알림 없이 사라진다.
+ * - 묶음은 checkBatch(scene, changes, { conditional: batch.kind !== 'edit' })로 검사한다. 기본값은 일반 편집(false)이다.
+ *   일반 편집(edit)의 조건부 변경을 받으면 지워진 요소를 고치는 묶음이 거절되지 않고 반쪽만 적용될 수 있다.
+ * - 확정 전에 장면, seq, 변경 기록, lastOpNo, 최근 거절을 한 트랜잭션으로 저장한다(RoomStore.confirm).
+ * - 클라이언트는 seq 빈틈이 채워질 때까지 뒤의 확정을 적용하지 않는다. 오래 비면 hello를 다시 보낸다(GAP_TIMEOUT_MS).
+ */
+
+/** 형식이 바뀌면 올린다. 맞지 않으면 서버가 closed(PROTOCOL)로 닫고, 클라이언트는 대기 변경을 보존한 채 새로고침을 안내한다. */
+export const PROTOCOL_VERSION = 1
+
+export const COLLAB_LIMITS = {
+  /** 클라이언트마다 서버가 기억하는 최근 거절 수. 재연결 응답(welcome.rejects)으로 준다. */
+  recentRejects: 50,
+  /** 클라이언트 id, 묶음 id의 최대 글자 수 */
+  id: 100,
+  /** 묶음 이름의 최대 글자 수 */
+  label: 200,
+  /** 확정 번호의 빈틈을 이만큼 기다려도 채워지지 않으면 다시 hello를 보낸다(ms). 메시지를 잃은 경우에 대비한다. */
+  gapTimeoutMs: 5000,
+} as const
+
+/** 묶음의 종류. 실행 취소 기록을 어디에 쌓을지 정한다. */
+export type BatchKind = 'edit' | 'undo' | 'redo'
+
+export interface SubmittedBatch {
+  /** 묶음 id. 확정과 거절을 이 id로 돌려준다. */
+  id: string
+  label: string
+  /** 사람의 편집인지 에이전트의 편집인지. 서버는 연결의 사용자로 기록하고, 여기 적힌 사용자 id는 믿지 않는다. */
+  actor: Actor
+  kind: BatchKind
+  changes: WireChange[]
+}
+
+export interface Submit {
+  type: 'submit'
+  clientId: string
+  /** 클라이언트(탭)마다 1부터 하나씩 는다. */
+  opNo: number
+  /** 보낼 때 클라이언트가 알던 마지막 확정 번호. 겹침 알림(findConflicts)에만 쓴다. */
+  baseSeq: number
+  /** 클라이언트가 아는 세대. 서버와 다르면 적용하지 않고 거절한다(되돌리기 뒤에 늦게 온 변경). */
+  epoch: number
+  batch: SubmittedBatch
+}
+
+export interface Hello {
+  type: 'hello'
+  protocol: number
+  clientId: string
+  /** 빈틈없이 받은 마지막 확정 번호. 처음이면 0 */
+  lastSeq: number
+  epoch: number
+}
+
+export type ClientMessage = Submit | Hello
+
+/** 같은 요소를 다른 사람이 그사이 고쳤거나 지웠다. 양쪽에 알린다. */
+export interface Conflict {
+  kind: Change['kind']
+  id: string
+  /** 겹친 상대의 확정 */
+  otherClientId: string
+  otherSeq: number
+}
+
+/** 서버가 묶음을 확정했다. 모두에게 보낸다. */
+export interface Confirm {
+  type: 'confirm'
+  seq: number
+  clientId: string
+  /** 서버 안의 에이전트(MCP)가 만든 묶음이면 0 */
+  opNo: number
+  batchId: string
+  /** 서버가 연결에서 정한 사용자 id. 에이전트의 편집이면 토큰 주인이다. */
+  userId: string
+  actor: Actor
+  kind: BatchKind
+  label: string
+  /** 서버가 실제로 적용한 변경(checkBatch의 changes). 모든 클라이언트가 applyChanges로 그대로 적용한다. */
+  changes: Change[]
+  /** 보낸 사람에게 알릴 건너뛴 항목 */
+  notes: Note[]
+  conflicts: Conflict[]
+}
+
+/** 서버가 묶음을 거절했다. 보낸 사람에게만 보낸다. */
+export interface Reject {
+  type: 'reject'
+  clientId: string
+  opNo: number
+  batchId: string
+  rejection: Rejection | { code: 'EPOCH'; index: null; reason: string }
+}
+
+export interface Welcome {
+  type: 'welcome'
+  protocol: number
+  epoch: number
+  seq: number
+  /** 이 클라이언트의 묶음 중 처리를 끝낸(적용했거나 거절한) 마지막 번호. 이 이하의 대기 묶음은 다시 보내지 않는다. */
+  lastOpNo: number
+  /** lastSeq 뒤의 확정. 기록이 지워져 이을 수 없거나 세대가 다르면 비우고 snapshot을 준다. */
+  confirms: Confirm[]
+  snapshot?: { seq: number; scene: Scene }
+  /** 끊긴 사이 거절된 이 클라이언트의 묶음. 최근 COLLAB_LIMITS.recentRejects개까지 */
+  rejects: Reject[]
+}
+
+/**
+ * 세대가 바뀌었다(접속 중 되돌리기, 다른 브랜치의 커밋으로 바꾸기). 확정 장면을 통째로 바꾸고 실행 취소 기록을 비운다.
+ * 대기 묶음은 이전 세대의 것이므로 적용하지 않는다. autoCommitBranch가 있으면 거기로 옮기거나 버리게 한다.
+ */
+export interface Reset {
+  type: 'reset'
+  epoch: number
+  seq: number
+  scene: Scene
+  autoCommitBranch?: string
+}
+
+/** 서버가 연결을 닫는다. 이유를 보고 다시 연결할지 정한다. */
+export interface Closed {
+  type: 'closed'
+  reason:
+    /** 앱 버전이 맞지 않는다. 대기 변경을 보존하고 새로고침을 안내한다. */
+    | 'PROTOCOL'
+    /** 권한이 없거나 회수되었다. 다시 연결하지 않는다. */
+    | 'FORBIDDEN'
+    /** 브랜치가 지워졌다. */
+    | 'BRANCH_GONE'
+    /** 서버가 재시작한다. 다시 연결한다. */
+    | 'RESTART'
+    /** 너무 크거나 잦은 메시지 */
+    | 'RATE'
+}
+
+export type ServerMessage = Confirm | Reject | Welcome | Reset | Closed
+
+const id = z.string().min(1).max(COLLAB_LIMITS.id)
+const count = z.int().nonnegative()
+const actorSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('user') }),
+  z.strictObject({ type: z.literal('agent'), name: z.string().trim().min(1).max(COLLAB_LIMITS.label) }),
+])
+const helloSchema = z.strictObject({
+  type: z.literal('hello'), protocol: count, clientId: id, lastSeq: count, epoch: count,
+})
+const submitSchema = z.strictObject({
+  type: z.literal('submit'),
+  clientId: id,
+  opNo: z.int().positive(),
+  baseSeq: count,
+  epoch: count,
+  batch: z.strictObject({
+    id,
+    label: z.string().max(COLLAB_LIMITS.label),
+    actor: actorSchema,
+    kind: z.enum(['edit', 'undo', 'redo']),
+    // 변경 하나하나의 형식은 checkBatch가 보고 이유와 함께 거절한다. 여기서 막으면 묶음 id 없이 버려진다.
+    changes: z.array(z.unknown()),
+  }),
+})
+const clientMessageSchema = z.discriminatedUnion('type', [helloSchema, submitSchema])
+
+/**
+ * 클라이언트가 보낸 메시지의 겉 형식을 본다. 맞지 않으면 null이며, 서버는 그 메시지를 버린다.
+ * changes의 내용은 보지 않는다. checkBatch가 MALFORMED로 거절해 보낸 사람에게 묶음 id와 함께 알린다.
+ */
+export function parseClientMessage(input: unknown): ClientMessage | null {
+  const parsed = clientMessageSchema.safeParse(input)
+  return parsed.success ? parsed.data as ClientMessage : null
+}

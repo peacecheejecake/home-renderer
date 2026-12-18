@@ -36,9 +36,11 @@ const PROVENANCE = 'provenance.'
 const own = (fields: Fields | undefined, name: string) =>
   fields && Object.hasOwn(fields, name) ? fields[name] : undefined
 
-function readField(entity: Fields, field: string): unknown {
-  if (!field.startsWith(PROVENANCE)) return own(entity, field)
-  return own(entity.provenance as Fields | undefined, field.slice(PROVENANCE.length))
+/** 필드 값을 읽는다. `provenance.width` 꼴이면 그 필드의 출처 기록이다. */
+export function readField(entity: object, field: string): unknown {
+  const fields = entity as Fields
+  if (!field.startsWith(PROVENANCE)) return own(fields, field)
+  return own(fields.provenance as Fields | undefined, field.slice(PROVENANCE.length))
 }
 
 /** 사용자가 정했거나 일부러 비운 필드인지 */
@@ -47,7 +49,6 @@ export function isUserOwned(entity: EntityOf<Kind>, field: string): boolean {
   return recorded ? recorded.source === 'user' : readField(entity, field) !== undefined
 }
 
-/** patch에서 지금 이 요소에 실제로 적용할 필드만 남긴다. 값과 그 출처는 함께 남거나 빠진다. */
 /**
  * 함께 적용하거나 함께 건너뛸 필드. 가구 배치의 크기는 사본이 정하므로 가구(item)만 바뀌고 크기가 남거나
  * 그 반대가 되면 사본과 크기가 어긋난다.
@@ -60,7 +61,13 @@ export const FIELD_GROUPS: Partial<Record<Kind, readonly (readonly string[])[]>>
 export const fieldGroup = (kind: Kind, field: string): readonly string[] =>
   FIELD_GROUPS[kind]?.find((group) => group.includes(field)) ?? [field]
 
-function effective(entity: EntityOf<Kind>, change: Extract<Change, { type: 'patch' }>) {
+/**
+ * patch에서 지금 이 요소에 실제로 적용할 필드만 남긴다. 값과 그 출처는 함께 남거나 빠진다.
+ * origin이 있는 patch는 사용자가 정했거나 일부러 비운 필드를 뺀다. origin이 없으면 그대로다.
+ */
+export function effectivePatch(
+  entity: EntityOf<Kind>, change: Extract<Change, { type: 'patch' }>,
+): { set: Record<string, unknown>; unset: string[] } {
   const { set, unset, origin } = change
   if (!origin) return { set, unset }
   const bare = (field: string) => (field.startsWith(PROVENANCE) ? field.slice(PROVENANCE.length) : field)
@@ -99,9 +106,26 @@ function patchEntity(entity: Fields, set: Fields, unset: readonly string[]): Fie
  * patch는 무시하며, 가구 배치가 쓰는 사본의 remove도 무시한다. 그래서 사본이 없는 가구 배치는 이 함수로 생기지 않는다.
  */
 export function applyChanges(scene: Scene, changes: readonly Change[]): Scene {
+  const draft = draftScene(scene)
+  for (const change of changes) draft.apply(change)
+  return draft.scene
+}
+
+/**
+ * 변경을 하나씩 이어서 적용하는 작업본. 결과는 applyChanges와 같다.
+ * applyChanges를 변경마다 부르면 그때마다 표를 통째로 복사하므로, 변경마다 중간 장면을 봐야 하는 검사(checkBatch)가 쓴다.
+ * 원본 장면은 바꾸지 않는다. 표는 종류마다 처음 바꿀 때 한 번만 복사한다.
+ */
+export interface SceneDraft {
+  /** 지금까지 적용한 장면. 다음 apply가 이 객체의 표를 바꾸므로, 남겨 둘 장면은 applyChanges로 만든다. */
+  readonly scene: Scene
+  apply(change: Change): void
+}
+
+export function draftScene(scene: Scene): SceneDraft {
   const next = { ...scene }
   const copied = new Set<Kind>()
-  for (const change of changes) {
+  const apply = (change: Change) => {
     const { kind } = change
     if (!copied.has(kind)) {
       Object.assign(next, { [kind]: { ...next[kind] } })
@@ -112,18 +136,18 @@ export function applyChanges(scene: Scene, changes: readonly Change[]): Scene {
       const id = change.type === 'put' ? change.entity.id : change.id
       if (change.type === 'put' && !Object.hasOwn(table, id)) table[id] = change.entity
       else if (change.type === 'remove' && !versionInUse(next, id)) delete table[id]
-      continue
+      return
     }
     if (change.type === 'put') table[change.entity.id] = change.entity
     else if (change.type === 'remove') delete table[change.id]
     else {
       const current = findEntity(next, kind, change.id)
-      if (!current) continue
-      const { set, unset } = effective(current, change)
+      if (!current) return
+      const { set, unset } = effectivePatch(current, change)
       table[change.id] = patchEntity(current, set, unset) as EntityOf<Kind>
     }
   }
-  return next
+  return { scene: next, apply }
 }
 
 /**
@@ -155,7 +179,7 @@ export function invertChanges(scene: Scene, changes: readonly Change[]): Change[
     }
     if (change.type === 'patch') {
       if (before) {
-        const applied = effective(before, change)
+        const applied = effectivePatch(before, change)
         const set: Fields = {}
         const unset: string[] = []
         for (const field of [...Object.keys(applied.set), ...applied.unset]) {
