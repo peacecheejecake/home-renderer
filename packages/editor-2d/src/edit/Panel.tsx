@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode, type Ref } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { Point } from '@home-renderer/scene-core'
 import type { LengthBasis } from './edits.ts'
 
@@ -79,6 +79,8 @@ export interface PanelAction {
   note?: string | undefined
   onPress(): void
   danger?: boolean
+  /** 좁은 화면에서는 '더 보기'를 눌러야 보인다. */
+  extra?: boolean
 }
 
 export interface LengthField {
@@ -149,6 +151,14 @@ export function Panel({ size, quiet, guide, caption, lengths, message, field, on
     return () => observer.disconnect()
   }, [])
   const small = size !== 'wide'
+  const [more, setMore] = useState(false)
+  // 다른 요소를 고르면 다시 접는다.
+  useEffect(() => setMore(false), [guide])
+  const hidden = small && !more ? actions.filter((a) => a.extra).length : 0
+  const visible = hidden > 0 ? actions.filter((a) => !a.extra) : actions
+  const tools = small && actions.some((a) => a.extra)
+    ? [...visible, { label: more ? '접기' : '더 보기', onPress: () => setMore(!more) }]
+    : visible
   const shown = message?.text ? 'message' : caption || lengths ? 'status' : 'guide'
   const textClass = (part: typeof shown) => (!small ? '' : part === shown && !(part === 'guide' && (quiet || (size === 'short' && field))) ? ' hr2d-text' : ' hr2d-unseen')
   return (
@@ -204,9 +214,9 @@ export function Panel({ size, quiet, guide, caption, lengths, message, field, on
             )}
           </div>
         )}
-        {actions.length > 0 && (
+        {tools.length > 0 && (
           <div className="hr2d-group hr2d-tools">
-            {actions.map((action) => <Action key={action.label} action={action} stack={small} />)}
+            {tools.map((action) => <Action key={action.label} action={action} stack={small} />)}
           </div>
         )}
         <p id={messageId} role="status" className={`hr2d-message${textClass('message')}`} data-part="message" data-error={message?.error ? '' : undefined}>

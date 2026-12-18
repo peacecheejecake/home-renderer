@@ -98,12 +98,13 @@ const STYLE = `
 .hr2d-compact .hr2d-button { width: 32px; height: 32px; border-radius: 6px; }
 .hr2d-button:active { background: #e5e7eb; }
 @media (hover: hover) { .hr2d-button:hover { background: #f3f4f6; } }
+.hr2d-button[aria-pressed=true] { background: #2563eb; color: #fff; }
 .hr2d-button:focus-visible { outline: 3px solid #2563eb; outline-offset: 1px; }
 `
 
-export function IconButton({ label, path, onClick }: { label: string; path: string; onClick: () => void }) {
+export function IconButton({ label, path, onClick, pressed }: { label: string; path: string; onClick: () => void; pressed?: boolean }) {
   return (
-    <button type="button" className="hr2d-button" aria-label={label} title={label}
+    <button type="button" className="hr2d-button" aria-label={label} title={label} aria-pressed={pressed}
       onClick={(event) => {
         // Safari는 버튼을 눌러도 포커스를 주지 않아, 이어지는 키 입력이 갈 곳을 잃는다.
         event.currentTarget.focus({ preventScroll: true })

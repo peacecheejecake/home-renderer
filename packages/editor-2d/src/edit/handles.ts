@@ -61,13 +61,15 @@ export function handlesOf(scene: Scene, levelId: string, selection: Selection, v
       { target: { type: 'opening', id }, at: along(a, b, 0.5), shape: 'body' },
     ]
   }
-  if (kind === 'fixtures') {
-    const fixture = findEntity(scene, 'fixtures', id)
-    if (fixture?.levelId !== levelId) return []
-    const center = view.toScreen(fixture.position)
+  if (kind === 'fixtures' || kind === 'placements') {
+    const body = kind === 'fixtures' ? findEntity(scene, 'fixtures', id) : findEntity(scene, 'placements', id)
+    if (body?.levelId !== levelId) return []
+    // 가구의 크기는 사본이 정하므로 크기 손잡이가 없다. 빈 공간은 크기를 바꾼다.
+    const sized = !('item' in body) || body.item.type === 'void'
+    const center = view.toScreen(body.position)
     const out = (side: 'left' | 'right' | 'front' | 'back', extra: number) => {
-      const d = sideDirection(fixture.rotation, side)
-      const half = ((side === 'left' || side === 'right' ? fixture.size.width : fixture.size.depth) / 2) * view.scale
+      const d = sideDirection(body.rotation, side)
+      const half = ((side === 'left' || side === 'right' ? body.size.width : body.size.depth) / 2) * view.scale
       // 작은 설비에서도 네 손잡이와 가운데의 끌 자리가 겹치지 않게 한다.
       const reach = Math.max(half, SPACING) + extra
       const from = { x: center.x + d.x * half, y: center.y + d.y * half }
@@ -79,10 +81,18 @@ export function handlesOf(scene: Scene, levelId: string, selection: Selection, v
     // 돌리기는 잡은 자리에서 움직인 각도만큼이라 어느 쪽에 두어도 같다. 앞쪽이 화면 밖이면 뒤쪽에 둔다.
     const inside = ({ at }: { at: Point }) => at.x >= EDGE && at.x <= view.width - EDGE && at.y >= EDGE && at.y <= view.height - EDGE
     const [front, back] = [out('front', SPACING), out('back', SPACING)]
+    const rotate = inside(back) && !inside(front) ? back : front
+    if (kind === 'fixtures') {
+      return [
+        ...(['left', 'right', 'front', 'back'] as const).map((side): Handle => (
+          { target: { type: 'fixture-side', id, side }, shape: 'side', ...out(side, 0) })),
+        { target: { type: 'fixture-rotate', id }, shape: 'rotate', ...rotate },
+      ]
+    }
     return [
-      ...(['left', 'right', 'front', 'back'] as const).map((side): Handle => (
-        { target: { type: 'fixture-side', id, side }, shape: 'side', ...out(side, 0) })),
-      { target: { type: 'fixture-rotate', id }, shape: 'rotate', ...(inside(back) && !inside(front) ? back : front) },
+      ...(sized ? (['left', 'right', 'front', 'back'] as const).map((side): Handle => (
+        { target: { type: 'placement-side', id, side }, shape: 'side', ...out(side, 0) })) : []),
+      { target: { type: 'placement-rotate', id }, shape: 'rotate', ...rotate },
     ]
   }
   return []

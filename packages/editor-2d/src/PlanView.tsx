@@ -60,6 +60,8 @@ export interface PlanViewProps {
   insetTop?: number | undefined
   /** 주면 높이만 바뀔 때 그림을 위쪽 기준으로 제자리에 둔다. 더 올릴 거리(px)를 돌려준다. */
   settle?: ((view: PlanViewport) => number) | undefined
+  /** 확대·축소 버튼 옆에 더할 버튼 */
+  controls?: ReactNode
   ref?: Ref<ViewportHandle> | undefined
 }
 
@@ -83,7 +85,7 @@ export const PlanSpace = ({ children }: { children: ReactNode }) => (
 const REACH = { mouse: 6, pen: 6, touch: 10, keyboard: 6 }
 
 export function PlanView({
-  scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref, insetTop, settle,
+  scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref, insetTop, settle, controls,
   hint = '방향키 이동, +/- 확대·축소, 0 전체 보기, Enter 선택, Esc 선택 해제',
 }: PlanViewProps) {
   const plan = usePlan(scene, levelId)
@@ -123,7 +125,7 @@ export function PlanView({
   return (
     <Viewport ref={ref} label="평면도" resetKey={levelId} bounds={bounds} holdBounds handler={handler}
       status={name ? `선택: ${name}` : ''}
-      hint={hint} settle={settle} {...(insetTop !== undefined && { insetTop })}>
+      hint={hint} settle={settle} controls={controls} {...(insetTop !== undefined && { insetTop })}>
       {(view) => (
         <>
           <Space view={view} id={drawingId}>

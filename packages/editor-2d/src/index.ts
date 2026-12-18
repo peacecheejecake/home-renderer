@@ -5,5 +5,7 @@ export type { Destination } from './navigate.ts'
 export type { PlanViewport } from './camera.ts'
 export type { ViewportHandle } from './Viewport.tsx'
 export { PlanEditor } from './PlanEditor.tsx'
-export type { EditInfo, EditorSnapSettings, EditorTool, PlanEditorHandle, PlanEditorProps } from './PlanEditor.tsx'
+export type {
+  BodyGhost, BodyKind, EditInfo, EditorSnapSettings, EditorTool, MovingBody, PlaceItem, PlanEditorHandle, PlanEditorProps,
+} from './PlanEditor.tsx'
 export { fixtureCatalog, openingCatalog, type FixtureKind, type OpeningKind } from './edit/catalog.ts'

@@ -1,11 +1,12 @@
 import {
-  SceneError, TOLERANCE, addEntity, applyChanges, attachToWall, bodySnapLines, calibrateUnderlay, distance,
-  distanceToSegment, drawLine, findEntity, fitOpening, freeSpans, innerLengthEnd, joinOpenEnds, joinPoint, lineSnapTargets, linesPushedTogether, moveCorner, moveLine,
-  openingPosition, openingSpan, planToUnderlay, pushWalls, removeEntity, resizeOpening, roomRegions, roundPoint, sceneSnapLines,
-  settleRooms, snapLines, snapPoint, snapToGrid, snapValue, unitVector, updateEntity, validateScene, wallHeight, wallLengths,
-  type Change, type Divider, type ElementRef, type Fixture, type Issue, type IssueCode, type LineKind, type LineRef, type Opening,
-  type Point, type PointSnap, type Scene, type SnapGuide, type SnapSettings, type SnapType, type Wall,
-  type WallLengths, type WallSide,
+  SceneError, TOLERANCE, addEntity, applyChanges, attachToWall, calibrateUnderlay, distance,
+  distanceToSegment, drawLine, findEntity, fitOpening, freeSpans, innerLengthEnd, joinOpenEnds, joinPoint, lineSnapTargets, linesPushedTogether,
+  lockDrag, moveCorner, moveLine, moveWithStacked, openingPosition, openingSpan, placeBeside, placeFurniture, planToUnderlay, pushWalls,
+  removeEntity, resizeOpening, roomRegions, roundPoint, sceneSnapLines, settleRooms, snapBody, snapLines, snapPoint, snapToGrid, snapValue,
+  stackElevation, stackedOn, unitVector, updateEntity, validateScene, visibleWallFaces, wallHeight, wallLengths,
+  type AxisLock, type BodySide, type Change, type Divider, type ElementRef, type Fixture, type FurnitureVersion, type Issue, type IssueCode,
+  type LineKind, type LineRef, type Opening, type Placement, type Point, type PointSnap, type Scene, type Size, type SnapGuide,
+  type SnapSettings, type SnapType, type Wall, type WallFacePiece, type WallLengths, type WallSide,
 } from '@home-renderer/scene-core'
 import { fixtureCatalog, openingCatalog, withParticle, type FixtureKind, type OpeningKind } from './catalog.ts'
 
@@ -20,6 +21,10 @@ export interface EditContext {
   snap: SnapSettings
   /** 맞춤 거리(mm). 화면 거리를 배율로 나눈 값이다. */
   reach: number
+  /** 설비와 가구를 끌 때 고정할 방향. 없으면 고정하지 않는다. */
+  lock?: AxisLock | undefined
+  /** 설비와 가구를 옮기거나 돌릴 때 위에 얹힌 가구를 함께 옮길지. 기본은 함께 옮긴다. */
+  carry?: boolean | undefined
 }
 
 export interface Measure {
@@ -63,6 +68,10 @@ export type Target =
   | { type: 'fixture'; id: string }
   | { type: 'fixture-side'; id: string; side: 'left' | 'right' | 'front' | 'back' }
   | { type: 'fixture-rotate'; id: string }
+  | { type: 'placement'; id: string }
+  /** 빈 공간만 크기를 바꾼다. 가구의 크기는 사본이 정한다. */
+  | { type: 'placement-side'; id: string; side: BodySide }
+  | { type: 'placement-rotate'; id: string }
   | { type: 'underlay' }
 
 export const lineLabel: Record<LineKind, string> = { walls: '벽', dividers: '경계선' }
@@ -676,52 +685,94 @@ export function flipDoorEdit(scene: Scene, id: string, part: 'hinge' | 'side'): 
   return attempt(edit(label, []), () => updateEntity(scene, 'openings', id, { swing: next }))
 }
 
-// ── 고정 설비 ──
+// ── 설비와 가구 ──
+
+/** 설비와 배치(가구, 빈 공간). 옮기기, 돌리기, 벽에 붙이기를 같은 계산으로 한다. */
+export type BodyKind = 'fixtures' | 'placements'
+type Body = Fixture | Placement
 
 const sizeText = ({ size }: Pick<Fixture, 'size'>) => `${formatLength(size.width)} × ${formatLength(size.depth)}`
 const bodyMeasure = (body: Pick<Fixture, 'size' | 'position'>): Measure[] => [{ at: body.position, text: sizeText(body) }]
 
-/** 놓을 자리를 벽면과 다른 물체에 맞추고, 맞지 않은 방향은 격자에 맞춘다. */
-function snapBody(ctx: EditContext, body: Pick<Fixture, 'position' | 'rotation' | 'size'>, ignore: string[], fixed: Point | null = null) {
-  const { scene, levelId, snap, reach } = ctx
-  if (!snap.enabled) return { position: roundPoint(body.position), guides: [] as SnapGuide[] }
-  const targets = sceneSnapLines(scene, levelId, ignore).filter((l) => (l.extend === 0 ? snap.line : snap.axis))
-  const { delta, guides, normals } = snapLines(bodySnapLines(body), targets, reach)
-  // fixed는 이미 벽면에 붙은 방향이다. 그 방향으로는 다시 움직이지 않는다.
-  const allowed = fixed ? minus(delta, times(fixed, dot(delta, fixed))) : delta
-  const p = plus(body.position, allowed)
-  const free = (axis: Point) => [...normals, ...(fixed ? [fixed] : [])].every((n) => Math.abs(dot(n, axis)) < 1e-6)
-  if (free({ x: 1, y: 0 })) p.x = snapToGrid(p.x, snap, reach)
-  if (free({ x: 0, y: 1 })) p.y = snapToGrid(p.y, snap, reach)
-  return { position: roundPoint(p), guides }
+/** 화면에 쓸 이름 */
+export function bodyName(kind: BodyKind, body: Body): string {
+  if (body.name) return body.name
+  if (kind === 'fixtures') return '설비'
+  return (body as Placement).item.type === 'void' ? '빈 공간' : '가구'
 }
 
-function moveFixtureEdit(ctx: EditContext, id: string, from: Point, to: Point): Edit | null {
+const findBody = (scene: Scene, kind: BodyKind, id: string): Body | undefined => findEntity(scene, kind, id)
+
+const faceCache = new WeakMap<Scene, Map<string, WallFacePiece[]>>()
+/** 장면이 같으면 다시 계산하지 않는다. 끄는 동안에는 장면이 그대로이므로 한 번만 계산된다. */
+export function wallFaces(scene: Scene, levelId: string): WallFacePiece[] {
+  let byLevel = faceCache.get(scene)
+  if (!byLevel) faceCache.set(scene, (byLevel = new Map()))
+  let faces = byLevel.get(levelId)
+  if (!faces) byLevel.set(levelId, (faces = visibleWallFaces(scene, levelId)))
+  return faces
+}
+
+/**
+ * 놓을 자리를 벽면, 벽면의 가운데, 다른 물체에 맞추고, 맞지 않은 방향은 격자에 맞춘다(scene-core의 snapBody).
+ * 설비는 벽 가운데에 맞추지 않는다. 싱크대나 변기는 벽 가운데가 아니라 배관 자리에 놓이고, 지금까지의 설비 편집과 결과가 같아야 하기 때문이다.
+ */
+function snapAt(ctx: EditContext, kind: BodyKind, body: Pick<Fixture, 'position' | 'rotation' | 'size'>, ignore: readonly string[], fixed: Point | null = null) {
+  const { scene, levelId, snap, reach, lock = null } = ctx
+  const centers = kind === 'placements'
+  return snapBody(scene, levelId, body, {
+    snap, reach, ignore, fixed, lock, wallCenters: centers,
+    ...(centers && snap.enabled && { faces: wallFaces(scene, levelId) }),
+  })
+}
+
+/** 위에 얹혀 함께 움직일 배치 */
+const carriedBy = (ctx: Pick<EditContext, 'scene' | 'carry'>, id: string) => (ctx.carry === false ? [] : stackedOn(ctx.scene, id))
+
+/** 옮기거나 돌린 변경. 함께 옮기면 위에 얹힌 배치도 같이 움직인다. */
+function poseChanges(scene: Scene, kind: BodyKind, id: string, pose: { position?: Body['position']; rotation?: number }, carry: boolean): Change[] {
+  return carry ? moveWithStacked(scene, id, pose) : updateEntity(scene, kind, id, pose)
+}
+
+const carriedText = (count: number) => (count > 0 ? `, 위에 얹힌 ${count}개 함께` : '')
+const lockText = (lock: AxisLock | undefined) => (lock === 'x' ? ' (가로 고정)' : lock === 'y' ? ' (세로 고정)' : '')
+
+function moveBodyEdit(ctx: EditContext, kind: BodyKind, id: string, from: Point, to: Point): Edit | null {
   const { scene } = ctx
-  const fixture = findEntity(scene, 'fixtures', id)
-  if (!fixture) return null
-  const wanted = plus(fixture.position, minus(to, from))
-  const { position, guides } = snapBody(ctx, { ...fixture, position: { ...fixture.position, ...wanted } }, [id])
-  const next = { ...fixture.position, ...position }
-  const moved = !same(from, to) && !same(next, fixture.position)
-  return attempt(edit(`${fixture.name || '설비'} 옮기기`, [], {
-    guides, focus: next, caption: `${formatLength(distance(next, fixture.position))} 이동`,
-  }), () => (moved ? updateEntity(scene, 'fixtures', id, { position: next }) : []))
+  const body = findBody(scene, kind, id)
+  if (!body) return null
+  const carried = carriedBy(ctx, id)
+  // 방향을 고정하면 끈 끝점을 그 축 위로 옮긴다. 다른 축은 1mm도 움직이지 않는다.
+  const end = lockDrag(from, to, ctx.lock ?? null)
+  // 고정한 축이 아닌 쪽은 원래 값을 그대로 쓴다. (정수 + 실수) - 같은 실수는 부동소수점 때문에 정수로 돌아오지 않을 수 있다.
+  const lock = ctx.lock ?? null
+  const wanted = {
+    ...body.position,
+    x: lock === 'y' ? body.position.x : body.position.x + end.x - from.x,
+    y: lock === 'x' ? body.position.y : body.position.y + end.y - from.y,
+  }
+  const { position, guides } = snapAt(ctx, kind, { ...body, position: wanted }, [id, ...carried])
+  const next = { ...body.position, ...position }
+  const moved = !same(from, end) && !same(next, body.position)
+  return attempt(edit(`${bodyName(kind, body)} 옮기기`, [], {
+    guides, focus: next,
+    caption: `${formatLength(distance(next, body.position))} 이동${carriedText(moved ? carried.length : 0)}${lockText(ctx.lock)}`,
+  }), () => (moved ? poseChanges(scene, kind, id, { position: next }, ctx.carry !== false) : []))
 }
 
 const MIN_BODY = 10
-function resizeFixtureEdit(
-  ctx: EditContext, { id, side }: Extract<Target, { type: 'fixture-side' }>, from: Point, to: Point,
-): Edit | null {
+function resizeBodyEdit(ctx: EditContext, kind: BodyKind, id: string, side: BodySide, from: Point, to: Point): Edit | null {
   const { scene, levelId, snap, reach } = ctx
-  const fixture = findEntity(scene, 'fixtures', id)
-  if (!fixture) return null
+  const body = findBody(scene, kind, id)
+  if (!body) return null
+  const name = bodyName(kind, body)
+  if ('item' in body && body.item.type !== 'void') return refuse(edit(`${name} 크기 바꾸기`, []), '가구의 크기는 바꿀 수 없습니다. 다른 변형으로 바꿔 주세요.')
   const field = side === 'left' || side === 'right' ? 'width' : 'depth'
-  const out = sideDirection(fixture.rotation, side)
-  const old = fixture.size[field]
+  const out = sideDirection(body.rotation, side)
+  const old = body.size[field]
   let size = old + dot(minus(to, from), out)
-  const edge = plus(fixture.position, times(out, size - old / 2))
-  const along = times({ x: -out.y, y: out.x }, fixture.size[field === 'width' ? 'depth' : 'width'] / 2)
+  const edge = plus(body.position, times(out, size - old / 2))
+  const along = times({ x: -out.y, y: out.x }, body.size[field === 'width' ? 'depth' : 'width'] / 2)
   let guides: SnapGuide[] = []
   if (snap.enabled) {
     const targets = sceneSnapLines(scene, levelId, [id]).filter((l) => (l.extend === 0 ? snap.line : snap.axis))
@@ -731,66 +782,154 @@ function resizeFixtureEdit(
   }
   size = Math.max(MIN_BODY, Math.round(size))
   // 반대쪽 면은 제자리에 둔다. 중심이 mm 정수라 0.5mm까지 어긋날 수 있다.
-  const position = { ...fixture.position, ...roundPoint(plus(fixture.position, times(out, (size - old) / 2))) }
-  const next = { ...fixture, position, size: { ...fixture.size, [field]: size } }
-  return attempt(edit(`${fixture.name || '설비'} 크기 바꾸기`, [], {
+  const position = { ...body.position, ...roundPoint(plus(body.position, times(out, (size - old) / 2))) }
+  const next = { ...body, position, size: { ...body.size, [field]: size } }
+  return attempt(edit(`${name} 크기 바꾸기`, [], {
     guides, measures: bodyMeasure(next), caption: sizeText(next), focus: plus(position, times(out, size / 2)),
-  }), () => (size === old ? [] : updateEntity(scene, 'fixtures', id, { position, size: next.size })))
+  }), () => (size === old ? [] : updateEntity(scene, kind, id, { position, size: next.size })))
 }
 
 /** 물체의 한쪽 면이 향하는 방향. 회전이 0이면 앞면은 +y다. */
-export function sideDirection(rotation: number, side: 'left' | 'right' | 'front' | 'back'): Point {
+export function sideDirection(rotation: number, side: BodySide): Point {
   return unitVector(rotation + { right: 0, front: 90, left: 180, back: 270 }[side])
 }
 
 const ROTATION_STEP = 15
 const normalizeAngle = (degrees: number) => ((Math.round(degrees * 1000) / 1000) % 360 + 360) % 360
 
-function rotateFixtureEdit(ctx: EditContext, id: string, from: Point, to: Point): Edit | null {
-  const fixture = findEntity(ctx.scene, 'fixtures', id)
-  if (!fixture) return null
-  const angle = (p: Point) => (Math.atan2(p.y - fixture.position.y, p.x - fixture.position.x) * 180) / Math.PI
+function rotateBodyEdit(ctx: EditContext, kind: BodyKind, id: string, from: Point, to: Point): Edit | null {
+  const body = findBody(ctx.scene, kind, id)
+  if (!body) return null
+  const angle = (p: Point) => (Math.atan2(p.y - body.position.y, p.x - body.position.x) * 180) / Math.PI
   const step = ctx.snap.enabled ? ROTATION_STEP : 1
-  const turned = same(from, to) ? fixture.rotation
-    : normalizeAngle(Math.round((fixture.rotation + angle(to) - angle(from)) / step) * step)
-  return turnFixtureEdit(ctx.scene, id, turned)
+  const turned = same(from, to) ? body.rotation
+    : normalizeAngle(Math.round((body.rotation + angle(to) - angle(from)) / step) * step)
+  return turnBodyEdit(ctx.scene, kind, id, turned, ctx.carry !== false)
 }
 
-export function turnFixtureEdit(scene: Scene, id: string, rotation: number): Edit | null {
-  const fixture = findEntity(scene, 'fixtures', id)
-  if (!fixture) return null
+/** 제자리에서 돌린다. 가구는 위에 얹힌 것도 함께 돌린다. */
+export function turnBodyEdit(scene: Scene, kind: BodyKind, id: string, rotation: number, carry = true): Edit | null {
+  const body = findBody(scene, kind, id)
+  if (!body) return null
   const next = normalizeAngle(rotation)
   const text = `${next.toLocaleString('ko-KR')}°`
-  return attempt(edit(`${fixture.name || '설비'} 돌리기`, [], {
-    focus: fixture.position, caption: `회전 ${text}`, measures: [{ at: fixture.position, text }],
-  }), () => (next === fixture.rotation ? [] : updateEntity(scene, 'fixtures', id, { rotation: next })))
+  const count = carry && next !== body.rotation ? stackedOn(scene, id).length : 0
+  return attempt(edit(`${bodyName(kind, body)} 돌리기`, [], {
+    focus: body.position, caption: `회전 ${text}${carriedText(count)}`, measures: [{ at: body.position, text }],
+  }), () => (next === body.rotation ? [] : poseChanges(scene, kind, id, { rotation: next }, carry)))
 }
+
+export const turnFixtureEdit = (scene: Scene, id: string, rotation: number) => turnBodyEdit(scene, 'fixtures', id, rotation)
 
 /** 거리와 관계없이 가장 가까운 벽면에 뒷면을 붙인다. */
-export function attachFixtureEdit(scene: Scene, id: string): Edit | null {
-  const fixture = findEntity(scene, 'fixtures', id)
-  if (!fixture) return null
-  const base = edit(`${fixture.name || '설비'} 벽에 붙이기`, [])
-  const placed = attachToWall(scene, fixture.levelId, fixture.position, fixture.size, Infinity)
+export function attachBodyEdit(scene: Scene, kind: BodyKind, id: string, carry = true): Edit | null {
+  const body = findBody(scene, kind, id)
+  if (!body) return null
+  const base = edit(`${bodyName(kind, body)} 벽에 붙이기`, [])
+  const placed = attachToWall(scene, body.levelId, body.position, body.size, Infinity)
   if (!placed) return refuse(base, '붙일 벽이 없습니다.')
-  const position = { ...fixture.position, ...placed.position }
+  const position = { ...body.position, ...placed.position }
   const rotation = normalizeAngle(placed.rotation)
-  return attempt(base, () => (same(position, fixture.position) && rotation === fixture.rotation
-    ? [] : updateEntity(scene, 'fixtures', id, { position, rotation })))
+  return attempt(base, () => (same(position, body.position) && rotation === body.rotation
+    ? [] : poseChanges(scene, kind, id, { position, rotation }, carry)))
 }
 
-export function placeFixtureEdit(ctx: EditContext, kind: FixtureKind, raw: Point, id: string): Edit {
+export const attachFixtureEdit = (scene: Scene, id: string) => attachBodyEdit(scene, 'fixtures', id)
+
+/** 커서가 벽 가까이 있으면 뒷면을 벽에 붙여 앞면이 방을 보게 하고, 아니면 커서를 중심으로 놓는다. */
+function placeAt(ctx: EditContext, kind: BodyKind, size: Size, raw: Point) {
   const { scene, levelId, snap, reach } = ctx
-  const { label, size } = fixtureCatalog[kind]
-  // 커서가 벽 가까이 있으면 뒷면을 벽에 붙이고, 아니면 커서를 중심으로 놓는다.
   const wall = snap.enabled && snap.line ? attachToWall(scene, levelId, raw, size, reach * 2) : null
   const rotation = wall ? normalizeAngle(wall.rotation) : 0
   const start = { position: { ...(wall?.position ?? raw), elevation: 0 }, rotation, size }
-  const { position, guides } = snapBody(ctx, start, [], wall && sideDirection(rotation, 'back'))
-  const fixture = { id, levelId, kind, name: label, ...start, position: { ...position, elevation: 0 } }
+  const { position, guides } = snapAt({ ...ctx, lock: null }, kind, start, [], wall && sideDirection(rotation, 'back'))
+  return { position: { x: position.x, y: position.y }, rotation, guides }
+}
+
+export function placeFixtureEdit(ctx: EditContext, kind: FixtureKind, raw: Point, id: string): Edit {
+  const { scene, levelId } = ctx
+  const { label, size } = fixtureCatalog[kind]
+  const { position, rotation, guides } = placeAt(ctx, 'fixtures', size, raw)
+  const fixture = { id, levelId, kind, name: label, rotation, size, position: { ...position, elevation: 0 } }
   return attempt(edit(`${label} 놓기`, [], {
     guides, focus: position, measures: bodyMeasure(fixture), caption: sizeText(fixture), select: { kind: 'fixtures', id },
   }), () => addEntity(scene, 'fixtures', fixture))
+}
+
+/** 평면도에 놓을 것. 가구는 장면에 넣을 확정 사본으로 받는다(가구 목록에서 고른 변형). */
+export type PlaceItem =
+  | { type: 'furniture'; version: FurnitureVersion }
+  | { type: 'void'; size: Size; name?: string | undefined }
+
+export const placeItemName = (item: PlaceItem) => (item.type === 'furniture' ? item.version.name || '가구' : item.name || '빈 공간')
+
+/** 가구나 빈 공간을 놓는다. 가구는 사본과 배치가 한 변경 목록이다. elevation은 바닥에서의 높이다. */
+export function placeItemEdit(ctx: EditContext, item: PlaceItem, raw: Point, id: string, elevation = 0): Edit {
+  const { scene, levelId } = ctx
+  const name = placeItemName(item)
+  const size = item.type === 'furniture' ? item.version.size : item.size
+  const { position, rotation, guides } = placeAt(ctx, 'placements', size, raw)
+  const at = { ...position, elevation: Math.max(0, Math.round(elevation)) }
+  const body = { position: at, size }
+  return attempt(edit(`${name} 놓기`, [], {
+    guides, focus: position, measures: bodyMeasure(body), caption: sizeText(body), select: { kind: 'placements', id },
+  }), () => item.type === 'furniture'
+    ? placeFurniture(scene, item.version, { id, levelId, position: at, rotation })
+    : addEntity(scene, 'placements', { id, levelId, name, position: at, rotation, size: item.size, item: { type: 'void' } }))
+}
+
+/** 같은 가구를 옆에 하나 더 놓는다. 벽에 걸리지 않는 쪽을 오른쪽, 왼쪽, 앞, 뒤 순서로 찾는다. */
+export function duplicateEdit(scene: Scene, id: string, newId: string): Edit | null {
+  const body = findEntity(scene, 'placements', id)
+  if (!body) return null
+  const name = bodyName('placements', body)
+  const sides: BodySide[] = ['right', 'left', 'front', 'back']
+  const spots = sides.map((side) => placeBeside(scene, { targetId: id, side, size: body.size, gap: 0 }))
+  const spot = spots.find((s) => s.notes.length === 0) ?? spots[0]!
+  const copy = { id: newId, levelId: body.levelId, name: body.name, position: { ...spot.position, elevation: body.position.elevation }, rotation: spot.rotation }
+  return attempt(edit(`${name} 복제`, [], { select: { kind: 'placements', id: newId }, caption: `${withParticle(name, '을', '를')} 옆에 하나 더 놓았습니다.` }), () =>
+    body.item.type === 'furniture'
+      ? placeFurniture(scene, body.item.variantVersionId, copy)
+      : addEntity(scene, 'placements', { ...copy, size: body.size, item: { type: 'void' } }))
+}
+
+/** 아래에 있는 가구나 설비 중 가장 높은 윗면에 올린다. 위에 얹힌 것도 함께 올라간다. */
+export function stackUpEdit(scene: Scene, id: string): Edit | null {
+  const body = findEntity(scene, 'placements', id)
+  if (!body) return null
+  const name = bodyName('placements', body)
+  const above = new Set([id, ...stackedOn(scene, id)])
+  const bases = [...Object.values(scene.placements), ...Object.values(scene.fixtures)]
+    .filter((b) => b.levelId === body.levelId && !above.has(b.id))
+  let best: { id: string; elevation: number } | null = null
+  for (const base of bases) {
+    const elevation = stackElevation(scene, base.id, body)
+    if (elevation !== null && (!best || elevation > best.elevation)) best = { id: base.id, elevation }
+  }
+  const base = edit(`${name} 위에 올리기`, [])
+  if (!best) return refuse(base, '아래에 올릴 가구가 없습니다. 다른 가구 위로 옮긴 뒤 눌러 주세요.')
+  const { elevation } = best
+  const under = findEntity(scene, 'placements', best.id) ?? findEntity(scene, 'fixtures', best.id)!
+  return attempt({ ...base, caption: `${under.name || '아래 가구'} 윗면(바닥에서 ${formatLength(elevation)})에 올렸습니다.` }, () =>
+    elevation === body.position.elevation ? [] : moveWithStacked(scene, id, { position: { ...body.position, elevation } }))
+}
+
+/** 바닥에 내린다. 위에 얹힌 것도 함께 내려간다. */
+export function stackDownEdit(scene: Scene, id: string): Edit | null {
+  const body = findEntity(scene, 'placements', id)
+  if (!body) return null
+  return attempt(edit(`${bodyName('placements', body)} 바닥에 내리기`, []), () =>
+    body.position.elevation === 0 ? [] : moveWithStacked(scene, id, { position: { ...body.position, elevation: 0 } }))
+}
+
+/** 한 면의 간격이 wanted가 되도록 그 면의 방향으로 옮긴다. gap은 지금의 간격이다. */
+export function gapEdit(scene: Scene, id: string, face: BodySide, gap: number, wanted: number, carry = true): Edit | null {
+  const body = findEntity(scene, 'placements', id)
+  if (!body) return null
+  const out = sideDirection(body.rotation, face)
+  const position = { ...body.position, ...roundPoint(plus(body.position, times(out, gap - wanted))) }
+  return attempt(edit(`${bodyName('placements', body)} 간격 맞추기`, [], { focus: position }), () =>
+    same(position, body.position) ? [] : poseChanges(scene, 'placements', id, { position }, carry))
 }
 
 // ── 평면도 배경 ──
@@ -862,9 +1001,12 @@ export function dragEdit(ctx: EditContext, target: Target, from: Point, to: Poin
     case 'corner': return moveCornerEdit(ctx, target, from, to)
     case 'opening': return moveOpeningEdit(ctx, target.id, from, to)
     case 'opening-end': return resizeOpeningEdit(ctx, target.id, target.end, from, to)
-    case 'fixture': return moveFixtureEdit(ctx, target.id, from, to)
-    case 'fixture-side': return resizeFixtureEdit(ctx, target, from, to)
-    case 'fixture-rotate': return rotateFixtureEdit(ctx, target.id, from, to)
+    case 'fixture': return moveBodyEdit(ctx, 'fixtures', target.id, from, to)
+    case 'fixture-side': return resizeBodyEdit(ctx, 'fixtures', target.id, target.side, from, to)
+    case 'fixture-rotate': return rotateBodyEdit(ctx, 'fixtures', target.id, from, to)
+    case 'placement': return moveBodyEdit(ctx, 'placements', target.id, from, to)
+    case 'placement-side': return resizeBodyEdit(ctx, 'placements', target.id, target.side, from, to)
+    case 'placement-rotate': return rotateBodyEdit(ctx, 'placements', target.id, from, to)
     case 'underlay': return moveUnderlayEdit(ctx, from, to)
   }
 }
