@@ -5,6 +5,9 @@ import { useLibrary } from '@home-renderer/furniture/ui'
 import {
   createId, findEntity, updateEntity, validateScene, type Change, type ElementRef, type FurnitureVersion, type Selection,
 } from '@home-renderer/scene-core'
+import { placeOf } from '@home-renderer/mcp'
+import type { MemoNavigation, MemoStore } from '@home-renderer/memo/core'
+import { createHttpMemoStore } from '@home-renderer/server/memo-client'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { threeViewSize } from '../state/capture.ts'
 import type { HomeLibrary, OpenHome, Workspace } from '../state/desk.ts'
@@ -16,9 +19,13 @@ import { newConflicts, placementsUsing, replaceAll } from '../state/library-sync
 import { elementName, isFurnitureIssue, issueText, type IssueText } from '../state/names.ts'
 import { addPhotos, photosOf, removeElement } from '../state/properties.ts'
 import type { HomeSession, SaveState } from '../state/session.ts'
+import type { AccountState } from '../state/server/account.ts'
 import { changeSettings, settings } from '../state/settings.ts'
 import { Store, useStore } from '../state/store.ts'
 import { walkStart } from '../state/walk.ts'
+import { hasLevel, MEMO_JUMP_MS, memoJump, memoPermissions, selectionOfTarget, viewpointToward } from '../state/memos.ts'
+import { routeOf, viewRouteOf } from '../state/route.ts'
+import { serverMessage } from '../state/server/server-library.ts'
 import { AgentMenu, useAgentLink } from './Agent.tsx'
 import { surfaceName, type Surface } from './ColorSection.tsx'
 import { NumberField } from './fields.tsx'
@@ -26,11 +33,17 @@ import { DialogGuard } from './DialogGuard.tsx'
 import { FurnitureDialog, type FurnitureTask, type PlaceRequest } from './Furniture.tsx'
 import { Guard } from './Guard.tsx'
 import { Guide, type GuideActions } from './Guide.tsx'
+import { HistoryDialog, PastBanner, type PastView } from './History.tsx'
 import { Icon } from './icons.tsx'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { LicensesDialog } from './Licenses.tsx'
 import { ForbiddenScreen, LiveNotices, LiveStatus, PeopleMenu, useLive, usePresence } from './Live.tsx'
 import { Menu } from './Menu.tsx'
+import { MemoDialog } from './Memos.tsx'
+import { Modal } from './Modal.tsx'
+import type { ServerSide } from './Server.tsx'
+import { AgentBatchesDialog, AgentTokensDialog } from './ServerAgents.tsx'
+import { ShareDialog } from './Share.tsx'
 import { PhotoColorPicker, PhotoViewer, pickPhotos, storePhotos, useImages } from './Photos.tsx'
 import { LevelFields, Properties, type Apply, type FurnitureActions } from './Properties.tsx'
 import { SaveNotice } from './SaveNotice.tsx'
@@ -52,6 +65,7 @@ type Dialog =
   | { type: 'licenses' }
   | { type: 'furniture'; task: FurnitureTask }
   | { type: 'capture'; screen: { width: number; height: number } }
+  | { type: 'history' | 'share' | 'memos' | 'tokens' | 'batches' | 'trash' }
   | null
 
 /** 나란히 보려면 두 화면이 모두 쓸 만한 폭이어야 한다. CSS의 경계와 같다. */
@@ -59,6 +73,8 @@ const WIDE = '(min-width: 1100px)'
 /** 속성이 아래에서 펼쳐지는 화면. app.css의 '좁은 화면'과 같은 조건이다. 휴대폰을 눕히면 펼쳐 두었어도 속성이 옆으로 옮겨 간다. */
 const SHEET = '(max-width: 800px) and (min-height: 481px), (max-width: 560px)'
 const MAX_ISSUES = 100
+/** 서버 쪽이 없을 때(시험 등) 쓰는 로그아웃 상태 */
+const NO_ACCOUNT = new Store<AccountState>({ status: 'signedOut' })
 
 function useMatch(query: string) {
   const list = useMemo(() => matchMedia(query), [query])
@@ -79,7 +95,7 @@ const isTextInput = (target: EventTarget | null) =>
 const saveText: Record<SaveState['type'], string> = { saved: '저장됨', saving: '저장 중', failed: '저장 안 됨', conflict: '저장 멈춤' }
 
 export function Editor({
-  home: { session, images, tool: firstTool, library: homeLibrary }, workspace, files, temporary, onExport, onReload, onLeave, onMoved, onSignIn, onOpenBranch,
+  home: { session, images, tool: firstTool, library: homeLibrary }, workspace, files, temporary, onExport, onReload, onLeave, onMoved, onSignIn, onOpenBranch, server, memos,
 }: {
   home: OpenHome
   /** 집을 두는 곳. 가구 라이브러리도 여기에 있다. */
@@ -95,14 +111,42 @@ export function Editor({
   onSignIn?: (() => void) | undefined
   /** 서버 집의 다른 브랜치(되돌리기 전 자동 커밋 등)를 연다. */
   onOpenBranch?: ((spaceId: string, branchId: string) => void) | undefined
+  /** 서버 쪽 연결. 서버 집의 이력, 공유, 메모, 에이전트 화면이 쓴다. */
+  server?: ServerSide | undefined
+  /** 이 기기의 집의 메모 저장소. 서버 집은 그 집의 서버 저장소를 쓴다. */
+  memos: MemoStore
 }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot)
-  const { title, scene, selection, undo, redo, save, agentLast, live: liveState } = snapshot
+  const { title, undo, redo, save, agentLast, live: liveState } = snapshot
   /** 서버 집이면 실시간 편집(M3-14). 이 기기의 집이면 없다. */
   const { live } = session
-  const readOnly = liveState !== undefined && !liveState.canEdit
+  /**
+   * 이력에서 연 과거 시점(M3-4 기준 2). 그 커밋의 장면을 쥐고 보여주므로 다른 사람의 편집이 이 화면을 바꾸지 않는다.
+   * 과거 시점에서 고른 것은 지금 장면의 선택과 따로 둔다. 지금 장면에 없는 요소일 수 있다.
+   */
+  const [past, setPast] = useState<PastView | null>(null)
+  const [pastSelection, setPastSelection] = useState<Selection>(null)
+  const scene = past?.scene ?? snapshot.scene
+  const selection = past ? (pastSelection && findEntity(past.scene, pastSelection.kind, pastSelection.id) ? pastSelection : null) : snapshot.selection
+  /** 끊겼거나 권한이 없거나(M3-14) 과거 시점이면 고칠 수 없다. 속성 창, 단축키, 도구를 모두 막는다. */
+  const readOnly = (liveState !== undefined && !liveState.canEdit) || past !== null
+  // 이 기기의 집은 로그인 상태와 관계없다. 로그인 확인이 끝날 때 편집 화면을 다시 그리지 않게 서버 집에서만 구독한다.
+  const account = useStore((live && server?.account) || NO_ACCOUNT)
+  const userId = account.status === 'signedIn' ? account.user.id : null
+  const memoStore = useMemo(() => (live
+    ? createHttpMemoStore({ spaceId: live.spaceId, branch: () => live.branchId, retryFor: 5_000 })
+    : memos), [live, memos])
+  const role = live?.role ?? null
   /** 볼 권한이 없어진 서버 집. 장면을 보여 주거나 꺼낼 수 있는 것은 모두 감춘다(기준 4). */
   const sealed = liveState?.status === 'forbidden'
+  // 편집 중에 읽기 권한으로 바뀌면 편집 연결은 막히지만 마지막 커밋은 볼 수 있다. 막힌 뒤 지금 역할을 물어 보기 화면으로 안내한다.
+  const [readerNow, setReaderNow] = useState(false)
+  useEffect(() => {
+    if (!sealed || !live || !server) return
+    let alive = true
+    server.api.space(live.spaceId).then((space) => { if (alive) setReaderNow(space.role === 'reader') }, () => {})
+    return () => { alive = false }
+  }, [sealed, live, server])
   const agent = useAgentLink()
   const { snap, underlayOpacity, guide, walked } = useStore(settings)
   const getImage = useImages(images)
@@ -141,7 +185,8 @@ export function Editor({
     return null
   }
   const select = (next: Selection) => {
-    session.select(next)
+    if (past) setPastSelection(next)
+    else session.select(next)
     if (!next) setSheet(false)
   }
   const show = (target: ElementRef) => {
@@ -186,7 +231,7 @@ export function Editor({
     }
   }
   const deleteSelection = () => {
-    if (!selection) return
+    if (!selection || readOnly) return
     const name = elementName(scene, selection)
     const before = Object.keys(scene.openings).length
     session.edit(removeElement(scene, selection), `${name} 삭제`)
@@ -364,16 +409,49 @@ export function Editor({
     setView(wide ? 'split' : '3d')
   }
 
+  // ── 메모 ──
+  /**
+   * 메모 목록에서 누른 곳으로 간다(M3-15 기준 3): 그 층을 열고 대상을 고른 뒤 3D 걷기로 그 위치를 바라본다.
+   * 지금 브랜치에 대상이 없으면(다른 브랜치에만 있거나 지워짐) '대상 없음'을 알리고 마지막으로 알던 위치로 간다.
+   */
+  const goToMemo = (navigation: MemoNavigation) => {
+    setDialog(null)
+    setPast(null)
+    const now = session.getSnapshot().scene
+    const { target } = navigation.memo
+    const found = target.kind === 'home' ? null : placeOf(now, target)
+    const missing = target.kind !== 'home' && found === null
+    const at = found?.place ? { levelId: found.place.levelId, point: found.place.point } : navigation.at
+    if (missing) notify('대상 없음: 메모를 단 것이 지금 브랜치에 없습니다. 다른 브랜치에만 있거나 지워졌습니다.' + (at ? ' 마지막으로 알던 위치로 갑니다.' : ''), { error: true })
+    session.select(found ? selectionOfTarget(target) : null)
+    if (!at || !hasLevel(now, at.levelId)) return
+    setChosenLevel(at.levelId)
+    three.set({ mode: 'first-person', viewpoint: viewpointToward(now, at.levelId, at.point) })
+    entered.current = true
+    setSheet(false)
+    setView(wide ? 'split' : '3d')
+  }
+  // 모든 메모 화면에서 누르고 이 집을 열었으면 그 메모로 간다.
+  const jumpKey = live ? `server:${live.spaceId}/${live.branchId}` : `home:${snapshot.id}`
+  const jump = useStore(memoJump)
+  useEffect(() => {
+    if (!jump || jump.key !== jumpKey) return
+    memoJump.set(null)
+    if (Date.now() - jump.at <= MEMO_JUMP_MS) goToMemo(jump.navigation)
+  }, [jump, jumpKey])
+
   // ── 단축키 ──
   const onKey = useEffectEvent((event: KeyboardEvent) => {
     if (event.defaultPrevented || isTextInput(event.target) || document.querySelector('dialog[open]')) return
     if ((event.ctrlKey || event.metaKey) && !event.altKey) {
       // 한글 입력 상태에서도 통하도록 글자가 아니라 키의 위치를 본다.
-      if (event.code === 'KeyZ') (event.shiftKey ? session.redo : session.undo)()
-      else if (event.code === 'KeyY' && !event.shiftKey) session.redo()
-      else return
+      if (event.code !== 'KeyZ' && !(event.code === 'KeyY' && !event.shiftKey)) return
       event.preventDefault()
-    } else if ((event.key === 'Delete' || event.key === 'Backspace') && selection
+      // 과거 시점이나 고칠 수 없는 상태에서는 지금 장면을 바꾸는 단축키가 통하지 않는다.
+      if (readOnly) return
+      if (event.code === 'KeyZ') (event.shiftKey ? session.redo : session.undo)()
+      else session.redo()
+    } else if ((event.key === 'Delete' || event.key === 'Backspace') && selection && !readOnly
       && event.target instanceof Element && (event.target === document.body || event.target.closest('.three'))) {
       event.preventDefault()
       deleteSelection()
@@ -412,7 +490,7 @@ export function Editor({
     skip: (step) => setSkipped([...skipped, step]),
     hide: () => changeSettings({ guide: false }),
   }
-  const guideCard = guide && current && <Guide list={steps} current={current} actions={guideActions} />
+  const guideCard = guide && current && !readOnly && <Guide list={steps} current={current} actions={guideActions} />
 
   const underlayUrl = underlay ? getImage(underlay.imageId) : null
   const name = selection && elementName(scene, selection)
@@ -429,7 +507,8 @@ export function Editor({
       }}>
       <header className="top">
         <button type="button" className="icon" aria-label="내 집 목록으로" title="내 집 목록으로" onClick={onLeave}><Icon name="back" /></button>
-        <TitleInput title={title} onRename={session.rename} readOnly={live !== undefined} />
+        <TitleInput title={title} onRename={session.rename} readOnly={readOnly}
+          hint={past ? '과거 시점에서는 이름을 바꿀 수 없습니다' : readOnly ? '지금은 이 집을 고칠 수 없어 이름도 바꿀 수 없습니다' : undefined} />
         {!sealed && <div className="segments views" role="group" aria-label="보기">
           <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>평면도</button>
           {wide && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
@@ -469,17 +548,23 @@ export function Editor({
         </button>}
         {!live && <AgentMenu session={session} snapshot={snapshot} onShow={show} />}
         {!sealed && <>
-        <button type="button" className="icon undo" aria-label="실행 취소" title={undo ? `실행 취소: ${undo}` : '실행 취소'} disabled={!undo} onClick={session.undo}><Icon name="undo" /></button>
-        <button type="button" className="icon" aria-label="다시 실행" title={redo ? `다시 실행: ${redo}` : '다시 실행'} disabled={!redo} onClick={session.redo}><Icon name="redo" /></button>
+        <button type="button" className="icon undo" aria-label="실행 취소" title={undo ? `실행 취소: ${undo}` : '실행 취소'} disabled={!undo || readOnly} onClick={session.undo}><Icon name="undo" /></button>
+        <button type="button" className="icon" aria-label="다시 실행" title={redo ? `다시 실행: ${redo}` : '다시 실행'} disabled={!redo || readOnly} onClick={session.redo}><Icon name="redo" /></button>
         </>}
         <Menu label="메뉴" className="end" button={<Icon name="menu" />}>
           {(close) => (
             <>
+              {live && server && !sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'history' }) }}>이력: 커밋, 브랜치, 되돌리기</button>}
+              {live && server && role === 'owner' && !sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'share' }) }}>공유: 링크와 구성원</button>}
+              {!sealed && (!live || role !== 'reader') && <button type="button" onClick={() => { close(); setDialog({ type: 'memos' }) }}>메모</button>}
+              {live && server && !sealed && role !== 'reader' && <button type="button" onClick={() => { close(); setDialog({ type: 'batches' }) }}>에이전트가 바꾼 것</button>}
+              {live && server && !sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'tokens' }) }}>에이전트 토큰</button>}
               {!sealed && <button type="button" onClick={() => { close(); setSheet(false); setDialog({ type: 'capture', screen: threeViewSize() }) }}>이미지·PDF로 저장</button>}
               {!live && <button type="button" onClick={() => { close(); void onExport() }}>백업 파일로 내보내기</button>}
               {!sealed && <button type="button" onClick={() => { close(); changeSettings({ guide: !guide }); setSkipped([]) }}>{guide ? '다음 할 일 안내 끄기' : '다음 할 일 안내 켜기'}</button>}
               {!live && <button type="button" onClick={() => { close(); agent.dialog.set(true) }}>에이전트 연결</button>}
               <button type="button" onClick={() => { close(); setDialog({ type: 'licenses' }) }}>오픈소스 라이선스</button>
+              {live && server && role === 'owner' && !sealed && <button type="button" className="danger" onClick={() => { close(); setDialog({ type: 'trash' }) }}>이 집 지우기</button>}
             </>
           )}
         </Menu>
@@ -492,12 +577,18 @@ export function Editor({
         </div>
       )}
       <SaveNotice session={session} save={save} onExport={onExport} onReload={onReload} onMoved={onMoved} onLeave={onLeave} />
+      <div className="editor-notices">
       {live && liveState && (
         <LiveNotices live={liveState} controls={live} title={title} onLeave={onLeave} onSignIn={onSignIn}
           onOpenBranch={onOpenBranch && ((branchId) => onOpenBranch(live.spaceId, branchId))} />
       )}
+      {past && <PastBanner past={past} onClose={() => { setPast(null); setPastSelection(null) }} onHistory={() => setDialog({ type: 'history' })} />}
+      </div>
 
-      {live && liveState?.status === 'forbidden' ? <ForbiddenScreen live={liveState} controls={live} title={title} onLeave={onLeave} /> : (<>
+      {live && liveState?.status === 'forbidden' ? (
+        <ForbiddenScreen live={liveState} controls={live} title={title} onLeave={onLeave}
+          onView={readerNow ? () => { location.hash = viewRouteOf(live.spaceId) } : undefined} />
+      ) : (<>
       <div className="stage">
         <div className="pane plan" hidden={view === '3d'}>
           <Guard what="평면도">
@@ -543,6 +634,7 @@ export function Editor({
         </button>
         {guideCard}
         {wallOptions && <div className="wall-options">{wallOptions}</div>}
+        {/* 고칠 수 없으면 속성을 보기만 한다(M3-14에서 넘어온 것: 브랜치가 지워졌거나 새 버전이 필요할 때도). 층 고르기와 사진 보기는 된다. */}
         <div className="side-body">
           {/* 다른 것을 고르면 새로 그린다. */}
           <Guard key={selection ? `${selection.kind}:${selection.id}` : levelId} what="속성">
@@ -552,7 +644,7 @@ export function Editor({
               <Properties furniture={furniture} scene={scene} levelId={levelId} selection={selection} apply={apply} images={images} photoProgress={photoProgress}
                 onAddPhotos={(roomId) => void choosePhotos(roomId)} onDelete={deleteSelection}
                 onOpenPhoto={(roomId, photoId) => setDialog({ type: 'photo', roomId, photoId })}
-                onColorFromPhoto={(roomId, surface) => setDialog({ type: 'color', roomId, surface })} />
+                onColorFromPhoto={(roomId, surface) => setDialog({ type: 'color', roomId, surface })} readOnly={readOnly} />
             </>
           ) : (
             <>
@@ -565,7 +657,9 @@ export function Editor({
                   </select>
                 </div>
               )}
-              <LevelFields key={levelId} scene={scene} levelId={levelId} apply={apply} />
+              <fieldset className="properties" disabled={readOnly}>
+                <LevelFields key={levelId} scene={scene} levelId={levelId} apply={apply} />
+              </fieldset>
               <p className="hint">벽, 문, 방, 설비를 누르면 여기에서 크기와 이름을 고칠 수 있습니다.</p>
             </>
           )}
@@ -592,7 +686,7 @@ export function Editor({
         )}
         {dialog?.type === 'photo' && findEntity(scene, 'rooms', dialog.roomId) && (
           <PhotoViewer photos={photosOf(scene, dialog.roomId)} start={dialog.photoId} room={scene.rooms[dialog.roomId]!.name || '방'} images={images}
-            onClose={() => setDialog(null)} onDelete={(id) => {
+            onClose={() => setDialog(null)} onDelete={readOnly ? undefined : (id) => {
               session.edit([{ type: 'remove', kind: 'photos', id }], '사진 지우기')
               notify('사진을 지웠습니다.', { action: undoAction() })
               if (photosOf(session.getSnapshot().scene, dialog.roomId).length === 0) setDialog(null)
@@ -605,12 +699,69 @@ export function Editor({
               setDialog(null)
             }} />
         )}
+        {dialog?.type === 'history' && live && liveState && server && (
+          <HistoryDialog api={server.api} live={live} liveState={liveState} role={role} viewing={past?.commit.id ?? null}
+            onView={(next) => {
+              setPast(next)
+              setPastSelection(null)
+              setTool({ type: 'select' })
+              // 과거 시점을 보는 동안에는 창을 닫아 화면을 보이게 한다. 위의 알림 줄에서 다시 열거나 닫는다.
+              if (next) setDialog(null)
+            }}
+            onSwitchBranch={(branchId) => {
+              setDialog(null)
+              onOpenBranch?.(live.spaceId, branchId)
+            }} onClose={() => setDialog(null)} />
+        )}
+        {dialog?.type === 'share' && live && server && (
+          <ShareDialog api={server.api} spaceId={live.spaceId} title={title} me={userId} onClose={() => setDialog(null)} />
+        )}
+        {dialog?.type === 'memos' && (
+          <MemoDialog store={memoStore} homeId={live ? live.spaceId : snapshot.id} title={title} scene={scene} selection={past ? null : selection}
+            permissions={live ? memoPermissions(userId, role) : undefined} canWrite={!past && (!live || (role !== 'reader' && liveState?.status !== 'forbidden'))}
+            onNavigate={goToMemo} onClose={() => setDialog(null)} />
+        )}
+        {dialog?.type === 'batches' && live && server && (
+          <AgentBatchesDialog api={server.api} spaceId={live.spaceId} branchId={live.branchId} me={userId} role={role} onClose={() => setDialog(null)} />
+        )}
+        {dialog?.type === 'tokens' && live && server && (
+          <AgentTokensDialog api={server.api} homes={{ [live.spaceId]: title }} currentSpaceId={live.spaceId} onClose={() => setDialog(null)} />
+        )}
+        {dialog?.type === 'trash' && live && server && (
+          <TrashSpaceDialog title={title} onClose={() => setDialog(null)} onDelete={async () => {
+            try {
+              const purgeAfter = await server.api.deleteSpace(live.spaceId)
+              notify(`‘${title}’을(를) 휴지통에 넣었습니다. ${new Date(purgeAfter).toLocaleDateString('ko-KR')}까지 첫 화면의 ‘지운 집’에서 복구할 수 있습니다.`)
+              location.hash = routeOf(null)
+            } catch (error) {
+              notify(serverMessage(error), { error: true })
+            }
+          }} />
+        )}
       </DialogGuard>
     </div>
   )
 }
 
-function TitleInput({ title, onRename, readOnly = false }: { title: string; onRename(title: string): void; readOnly?: boolean }) {
+/** 서버 집 지우기(소유자). 바로 지우지 않고 휴지통에 넣으며, 구성원의 연결도 닫힌다. */
+function TrashSpaceDialog({ title, onDelete, onClose }: { title: string; onDelete(): Promise<void>; onClose(): void }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <Modal title={`‘${title}’을(를) 지울까요?`} onClose={onClose} actions={(
+      <>
+        <button type="button" autoFocus onClick={onClose}>취소</button>
+        <button type="button" className="danger" disabled={busy} onClick={() => {
+          setBusy(true)
+          void onDelete().finally(() => setBusy(false))
+        }}>휴지통에 넣기</button>
+      </>
+    )}>
+      <p>모든 구성원이 이 집을 더 볼 수 없게 되고, 공유 링크도 열리지 않습니다. 정해진 기간 안에는 첫 화면의 ‘지운 집’에서 복구할 수 있습니다.</p>
+    </Modal>
+  )
+}
+
+function TitleInput({ title, onRename, readOnly = false, hint }: { title: string; onRename(title: string): void; readOnly?: boolean; hint?: string | undefined }) {
   // 적는 동안 에이전트가 이름을 바꿔도 적던 글을 지킨다. 적지 않는 동안에는 언제나 지금 이름을 보여준다.
   const [draft, setDraft] = useState<string | null>(null)
   const commit = () => {
@@ -619,7 +770,7 @@ function TitleInput({ title, onRename, readOnly = false }: { title: string; onRe
   }
   return (
     <input className="title" aria-label="집 이름" value={draft ?? title} maxLength={MAX_TITLE} readOnly={readOnly}
-      title={readOnly ? '서버 집의 이름은 아직 여기서 바꿀 수 없습니다' : undefined} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+      title={readOnly ? hint : undefined} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return
         if (e.key === 'Enter') e.currentTarget.blur()

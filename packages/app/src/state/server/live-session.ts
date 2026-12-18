@@ -75,6 +75,8 @@ export interface ServerSessionOptions {
   checkSignedIn(): Promise<boolean | null>
   /** 볼 권한이 없어졌을 때 이 기기에 둔 그 공간의 장면 사본을 지운다. 보내지 못한 변경은 남긴다. */
   forgetScenes?(): Promise<void>
+  /** 서버 집의 이름을 바꾸고 바뀐 이름을 돌려준다(M3-15). 없으면 이름을 바꾸지 않는다. */
+  renameSpace?(name: string): Promise<string>
   now?: () => number
   /** 옮긴 변경의 확정을 기다리는 최대 시간 */
   moveWaitMs?: number
@@ -327,8 +329,25 @@ export class ServerHomeSession implements HomeSession {
     else this.notice({ text: `${kind === 'undo' ? '실행 취소' : '다시 실행'}를 하지 못했습니다. ${blockedReason(reason)}`, error: true })
   }
 
-  /** 서버 집의 이름을 바꾸는 경로는 아직 없다(M3-15 이후). 편집 화면은 이름 칸을 읽기 전용으로 둔다. */
-  rename = () => {}
+  /**
+   * 서버 집의 이름을 바꾼다(M3-15). 이름은 장면이 아니라 공간의 자료라 실행 취소와 커밋에 들지 않는다.
+   * 다른 사람의 화면에는 집을 다시 열 때 보인다. 실패하면 알리고 이름을 그대로 둔다.
+   */
+  rename = (title: string) => {
+    const name = title.trim()
+    const rename = this.options.renameSpace
+    if (!rename || !name || name === this.snapshot.title || this.isClosed) return
+    const before = this.snapshot.title
+    this.set({ title: name })
+    void this.hold(() => rename(name)).then(
+      (saved) => { if (!this.isClosed) this.set({ title: saved }) },
+      (error: unknown) => {
+        if (this.isClosed) return
+        if (this.snapshot.title === name) this.set({ title: before })
+        this.notice({ text: `집 이름을 바꾸지 못했습니다. ${renameProblem(error)}`, error: true })
+      },
+    )
+  }
 
   get unsaved() { return this.client.state.storage === 'failed' && (this.client.state.pending > 0 || this.client.state.stranded > 0) }
   get busy() { return this.works > 0 }
@@ -417,6 +436,13 @@ export class ServerHomeSession implements HomeSession {
     const waiting = ids.filter((id) => id !== null && !rejected.has(id) && !confirmed.has(id)).length
     return { branchId, moved: batches.length - keep.size, kept: keep.size, waiting }
   }
+}
+
+function renameProblem(error: unknown): string {
+  const status = (error as { status?: unknown } | null)?.status
+  if (status === 403) return '이 집을 고칠 권한이 없습니다.'
+  if (status === 400) return '이름이 너무 길거나 쓸 수 없는 글자가 있습니다.'
+  return '서버에 닿지 않았거나 집이 없어졌습니다. 다시 해 주세요.'
 }
 
 function blockedReason(reason: 'loading' | 'outdated' | 'forbidden' | 'branch-gone' | 'closed' | 'waiting' | 'nothing'): string {

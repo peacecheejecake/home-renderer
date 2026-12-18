@@ -1,3 +1,6 @@
+import type { Branch, Commit, CommitPage } from '@home-renderer/history/core'
+import type { ShareOptions } from '@home-renderer/sharing'
+
 /**
  * 서버(packages/server)와 주고받는 HTTP 요청. 앱과 서버는 같은 출처다(개발은 Vite proxy, 운영은 같은 주소).
  * 그래서 로그인 쿠키와 Origin은 브라우저가 붙이며, 이 파일은 쿠키를 다루지 않는다.
@@ -142,9 +145,159 @@ export class ServerApi {
     return await this.call('POST', `/api/spaces/${spaceId}/move/finish`, { json: { requestId, sceneToken } }) as unknown as ServerMove
   }
 
-  /** 커밋과 저장된 장면 원본 */
-  async commit(spaceId: string, commitId: string): Promise<{ commit: Record<string, unknown>; scene: unknown }> {
-    return await this.call('GET', `/api/spaces/${spaceId}/commits/${commitId}`) as { commit: Record<string, unknown>; scene: unknown }
+  /**
+   * 커밋과 저장된 장면 원본. 읽기 링크로 보면 장면은 고르지 않은 것을 뺀 것이고, 남은 이미지의 주소와 링크의 선택이 함께 온다(M3-11).
+   */
+  async commit(spaceId: string, commitId: string): Promise<CommitView> {
+    return await this.call('GET', `${space(spaceId)}/commits/${encodeURIComponent(commitId)}`) as unknown as CommitView
+  }
+
+  /** 서버 집의 이름을 바꾼다(쓰기 권한). 바뀐 이름을 돌려준다. */
+  async renameSpace(spaceId: string, name: string): Promise<string> {
+    return (await this.call('PATCH', space(spaceId), { json: { name } })).name as string
+  }
+
+  /** 공간을 휴지통에 넣는다(소유자). 이 시각이 지나면 복구할 수 없다. */
+  async deleteSpace(spaceId: string): Promise<number> {
+    return (await this.call('DELETE', space(spaceId))).purgeAfter as number
+  }
+
+  async trash(): Promise<TrashedSpace[]> {
+    return (await this.call('GET', '/api/trash')).spaces as TrashedSpace[]
+  }
+
+  async restoreSpace(spaceId: string): Promise<void> {
+    await this.call('POST', `/api/trash/${encodeURIComponent(spaceId)}/restore`)
+  }
+
+  // ---- 이력(M3-10)
+
+  async branches(spaceId: string): Promise<Branch[]> {
+    return (await this.call('GET', `${space(spaceId)}/branches`)).branches as Branch[]
+  }
+
+  async commits(spaceId: string, from: string, limit: number): Promise<CommitPage> {
+    const query = `from=${encodeURIComponent(from)}&limit=${limit}`
+    return await this.call('GET', `${space(spaceId)}/commits?${query}`) as unknown as CommitPage
+  }
+
+  /** 작업본을 커밋한다. seq·epoch는 커밋한 장면의 번호와 세대다(다시 보낸 요청이면 없다). */
+  async commitWork(spaceId: string, branchId: string, message: string, requestId: string): Promise<CommitWorkResult> {
+    return await this.call('POST', `${branch(spaceId, branchId)}/commits`, { json: { message, requestId } }) as unknown as CommitWorkResult
+  }
+
+  async createBranch(spaceId: string, name: string, from: string, requestId: string): Promise<Branch> {
+    return (await this.call('POST', `${space(spaceId)}/branches`, { json: { name, from, requestId } })).branch as Branch
+  }
+
+  async deleteBranch(spaceId: string, branchId: string): Promise<void> {
+    await this.call('DELETE', branch(spaceId, branchId))
+  }
+
+  async previewRevert(spaceId: string, branchId: string, target: RevertTarget): Promise<RevertPreview> {
+    return await this.call('POST', `${branch(spaceId, branchId)}/revert/preview`, { json: { target } }) as unknown as RevertPreview
+  }
+
+  /** 되돌린다. 확인한 뒤 다른 커밋이나 되돌리기가 있었으면 ServerError(409 CONFLICT, data.branch에 지금 브랜치) */
+  async revert(spaceId: string, branchId: string, target: RevertTarget, expectedHead: string | null, requestId: string): Promise<RevertResult> {
+    return await this.call('POST', `${branch(spaceId, branchId)}/revert`, { json: { target, expectedHead, requestId } }) as unknown as RevertResult
+  }
+
+  // ---- 공유(M3-11)
+
+  async links(spaceId: string): Promise<ShareLinkInfo[]> {
+    return (await this.call('GET', `${space(spaceId)}/links`)).links as ShareLinkInfo[]
+  }
+
+  /** 링크를 만든다. 토큰은 이 응답에만 있다. */
+  async createLink(spaceId: string, input: NewShareLink): Promise<{ link: ShareLinkInfo; token: string }> {
+    return await this.call('POST', `${space(spaceId)}/links`, { json: input }) as unknown as { link: ShareLinkInfo; token: string }
+  }
+
+  async setLinkExpiry(spaceId: string, linkId: string, expiresAt: number | null): Promise<ShareLinkInfo> {
+    return (await this.call('PATCH', `${space(spaceId)}/links/${encodeURIComponent(linkId)}`, { json: { expiresAt } })).link as ShareLinkInfo
+  }
+
+  /** 링크를 폐기한다. 쓰기 링크는 removeJoined면 그 링크로 들어온 사람도 내보낸다. */
+  async revokeLink(spaceId: string, linkId: string, removeJoined: boolean): Promise<{ removed: string[]; kept: string[] }> {
+    return await this.call('POST', `${space(spaceId)}/links/${encodeURIComponent(linkId)}/revoke`, { json: { removeJoined } }) as unknown as { removed: string[]; kept: string[] }
+  }
+
+  // ---- 탈퇴(A안: 유예 뒤 삭제, 유예 안에 다시 로그인하면 취소)
+
+  /** 탈퇴하면 생길 일과, 다시 로그인해 탈퇴가 취소되었다는 안내 */
+  async withdrawal(): Promise<{ preview: WithdrawalPreview; notice: WithdrawalNotice | null }> {
+    return await this.call('GET', '/api/me/withdrawal') as unknown as { preview: WithdrawalPreview; notice: WithdrawalNotice | null }
+  }
+
+  /** 탈퇴한다. 세션 쿠키가 지워진다. 유예가 끝나는 시각과 삭제를 예약한 공간 */
+  async withdraw(): Promise<{ purgeAfter: number; spaceIds: string[] }> {
+    return await this.call('DELETE', '/api/me') as unknown as { purgeAfter: number; spaceIds: string[] }
+  }
+
+  async dismissWithdrawalNotice(): Promise<void> {
+    await this.call('DELETE', '/api/me/withdrawal/notice')
+  }
+
+  async members(spaceId: string): Promise<SpaceMember[]> {
+    return (await this.call('GET', `${space(spaceId)}/members`)).members as SpaceMember[]
+  }
+
+  async setMemberRole(spaceId: string, userId: string, role: ServerRole): Promise<void> {
+    await this.call('PATCH', `${space(spaceId)}/members/${encodeURIComponent(userId)}`, { json: { role } })
+  }
+
+  /** 구성원을 내보낸다(회수). 같은 쓰기 링크로 다시 들어오지 못한다. */
+  async removeMember(spaceId: string, userId: string): Promise<void> {
+    await this.call('DELETE', `${space(spaceId)}/members/${encodeURIComponent(userId)}`)
+  }
+
+  async blocks(spaceId: string): Promise<ShareBlock[]> {
+    return (await this.call('GET', `${space(spaceId)}/blocks`)).blocks as ShareBlock[]
+  }
+
+  /** 회수한 사람을 다시 허용한다. 다시 들어오려면 살아 있는 쓰기 링크를 다시 열어야 한다. */
+  async unblock(spaceId: string, userId: string): Promise<void> {
+    await this.call('DELETE', `${space(spaceId)}/blocks/${encodeURIComponent(userId)}`)
+  }
+
+  /** 공유 주소의 토큰을 서버에 넘긴다. 토큰은 본문으로만 보낸다(주소에 넣지 않는다). */
+  async openShare(token: string): Promise<ShareOpened> {
+    return await this.call('POST', '/api/share/open', { json: { token } }) as unknown as ShareOpened
+  }
+
+  /** 로그인 전에 연 쓰기 링크로 들어온다. */
+  async joinShared(): Promise<{ joined: { spaceId: string; name: string; role: ServerRole }[]; refused: { error: string }[] }> {
+    return await this.call('POST', '/api/share/join') as unknown as { joined: { spaceId: string; name: string; role: ServerRole }[]; refused: { error: string }[] }
+  }
+
+  /** 메모를 넣기로 고른 읽기 링크나 쓰기 권한자의 메모 읽기 */
+  async spaceMemos(spaceId: string): Promise<unknown[]> {
+    return (await this.call('GET', `${space(spaceId)}/memos`)).memos as unknown[]
+  }
+
+  // ---- 에이전트(M3-16)
+
+  async agentTokens(): Promise<{ tokens: AgentTokenInfo[]; mcpUrl: string }> {
+    return await this.call('GET', '/api/agent-tokens') as unknown as { tokens: AgentTokenInfo[]; mcpUrl: string }
+  }
+
+  /** 토큰을 만든다. 비밀값(secret)은 이 응답에만 있다. */
+  async createAgentToken(input: NewAgentToken): Promise<{ token: AgentTokenInfo; secret: string; mcpUrl: string }> {
+    return await this.call('POST', '/api/agent-tokens', { json: input }) as unknown as { token: AgentTokenInfo; secret: string; mcpUrl: string }
+  }
+
+  async revokeAgentToken(tokenId: string): Promise<void> {
+    await this.call('DELETE', `/api/agent-tokens/${encodeURIComponent(tokenId)}`)
+  }
+
+  async agentBatches(spaceId: string, branchId: string): Promise<AgentBatchInfo[]> {
+    return (await this.call('GET', `${branch(spaceId, branchId)}/agent-batches`)).batches as AgentBatchInfo[]
+  }
+
+  /** 에이전트 묶음을 통째로 되돌린다. 그 뒤 사람이 고친 값은 남는다(notes). */
+  async undoAgentBatch(spaceId: string, branchId: string, batchId: string): Promise<{ applied: boolean; notes: unknown[] }> {
+    return await this.call('POST', `${branch(spaceId, branchId)}/agent-batches/${encodeURIComponent(batchId)}/undo`) as unknown as { applied: boolean; notes: unknown[] }
   }
 
   /** 공간(spaceId)이나 내 라이브러리(null)의 이미지 주소. 없는 것은 missing이다. */
@@ -177,4 +330,137 @@ export class ServerApi {
   }
 }
 
+const space = (spaceId: string) => `/api/spaces/${encodeURIComponent(spaceId)}`
+const branch = (spaceId: string, branchId: string) => `${space(spaceId)}/branches/${encodeURIComponent(branchId)}`
+
 const imageBase = (spaceId: string | null) => (spaceId === null ? '/api/library/images' : `/api/spaces/${spaceId}/images`)
+
+/** 커밋 하나. 읽기 링크로 받으면 images(남은 이미지의 주소)와 options(링크가 고른 것)가 함께 온다. */
+export interface CommitView {
+  commit: Commit
+  scene: unknown
+  images?: Record<string, ImageUrlStatus>
+  options?: ShareOptions
+}
+
+export interface TrashedSpace { id: string; name: string; deletedAt: number; purgeAfter: number }
+
+export type CommitWorkResult =
+  | { status: 'created'; commit: Commit; branch: Branch; seq: number; epoch: number }
+  | { status: 'unchanged'; branch: Branch; seq: number; epoch: number }
+  | { status: 'created'; commit: Commit; branch: Branch; recalled: true }
+
+export interface RevertTarget { commitId: string; branchId: string }
+
+export interface RevertPreview {
+  branch: Branch
+  type: 'unchanged' | 'revert' | 'replace'
+  autoCommit: boolean
+  lines: string[]
+  seq: number
+  epoch: number
+}
+
+export type RevertResult =
+  | { status: 'unchanged'; branch: Branch }
+  | { status: 'done'; type: 'revert' | 'replace'; branch: Branch; commits: Commit[]; autoCommitBranch?: string; epoch?: number }
+
+export interface LinkJoinInfo { userId: string; name: string | null; joinedAt: number; role: ServerRole | null; blocked: boolean }
+
+export interface ShareLinkInfo {
+  id: string
+  spaceId: string
+  kind: 'read' | 'write'
+  label: string | null
+  options: ShareOptions
+  createdAt: number
+  expiresAt: number | null
+  revokedAt: number | null
+  status: 'active' | 'expired' | 'revoked'
+  joined?: LinkJoinInfo[]
+}
+
+export interface NewShareLink {
+  kind: 'read' | 'write'
+  label?: string | null
+  expiresAt?: number | null
+  include?: Partial<ShareOptions>
+}
+
+export interface SpaceMember {
+  userId: string
+  name: string | null
+  role: ServerRole
+  joinedAt: number
+  email?: string | null
+  /** 탈퇴 유예 중인 사람. 다시 로그인하면 돌아온다. */
+  withdrawing?: boolean
+}
+
+/** 탈퇴 전에 보여 줄 것(서버 accounts/withdrawals.ts와 같은 모양) */
+export interface WithdrawalPreview {
+  graceMs: number
+  purgeAfter: number
+  /** 혼자 소유한 공간. 유예 뒤 지운다. memberCount는 나를 뺀 구성원 수 */
+  deleting: { id: string; name: string; memberCount: number }[]
+  /** 이미 휴지통에 넣은 혼자 소유한 공간 */
+  trashed: { id: string; name: string; purgeAfter: number }[]
+  /** 다른 소유자가 있는 공간. 구성원에서만 빠진다 */
+  leaving: { id: string; name: string; role: ServerRole }[]
+  libraryItems: number
+  agentTokens: number
+}
+
+export interface WithdrawalNotice {
+  requestedAt: number
+  cancelledAt: number
+  restored: { id: string; name: string }[]
+}
+export interface ShareBlock { userId: string; name: string | null; blockedAt: number }
+
+export type ShareOpened =
+  | { kind: 'read'; spaceId: string; name: string; options: ShareOptions }
+  | { kind: 'write'; signedIn: false }
+  | { kind: 'write'; signedIn: true; spaceId: string; name: string; role: ServerRole }
+
+export interface AgentTokenInfo {
+  id: string
+  name: string
+  homes: 'all' | string[]
+  access: 'read' | 'write'
+  photos: boolean
+  library: 'none' | 'read' | 'write'
+  createdAt: number
+  expiresAt: number
+  revokedAt: number | null
+  lastUsedAt: number | null
+}
+
+export interface NewAgentToken {
+  name: string
+  homes: 'all' | string[]
+  access: 'read' | 'write'
+  photos: boolean
+  library: 'none' | 'read' | 'write'
+  expiresInDays: number
+}
+
+export interface AgentFieldChange { field: string; before: unknown; after: unknown }
+export interface AgentBatchItem {
+  kind: string
+  id: string
+  name: string | null
+  change: 'added' | 'removed' | 'changed'
+  fields: AgentFieldChange[]
+}
+export interface AgentBatchInfo {
+  batchId: string
+  seq: number
+  userId: string
+  agent: string
+  label: string
+  at: number
+  items: AgentBatchItem[]
+  undoneAt: number | null
+  undoable: boolean
+}

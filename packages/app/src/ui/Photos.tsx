@@ -49,7 +49,8 @@ export function PhotoViewer({ photos, start, room, images, onDelete, onClose }: 
   start: string
   room: string
   images: HomeImages
-  onDelete(id: string): void
+  /** 없으면 지우기를 감춘다(과거 시점과 고칠 수 없는 상태) */
+  onDelete?: ((id: string) => void) | undefined
   onClose(): void
 }) {
   const [index, setIndex] = useState(Math.max(0, photos.findIndex((p) => p.id === start)))
@@ -60,7 +61,7 @@ export function PhotoViewer({ photos, start, room, images, onDelete, onClose }: 
   return (
     <Modal title={`${room} 사진 ${at + 1}/${photos.length}`} className="wide" onClose={onClose} actions={(
       <>
-        <button type="button" className="danger" onClick={() => onDelete(photo.id)}>사진 지우기</button>
+        {onDelete && <button type="button" className="danger" onClick={() => onDelete(photo.id)}>사진 지우기</button>}
         {photos.length > 1 && <button type="button" onClick={() => move(-1)}>이전</button>}
         {photos.length > 1 && <button type="button" onClick={() => move(1)}>다음</button>}
         <button type="button" className="main" autoFocus onClick={onClose}>닫기</button>
@@ -235,7 +236,8 @@ export function PhotoGrid({ photos, room, images, onOpen, onAdd, progress }: {
   room: string
   images: HomeImages
   onOpen(id: string): void
-  onAdd(): void
+  /** 없으면 올리기를 감춘다(과거 시점과 고칠 수 없는 상태) */
+  onAdd?: (() => void) | undefined
   progress: string | null
 }) {
   return (
@@ -245,7 +247,7 @@ export function PhotoGrid({ photos, room, images, onOpen, onAdd, progress }: {
           <PhotoImage photo={photo} images={images} alt="" />
         </button>
       ))}
-      <button type="button" className="photo-add" disabled={progress !== null} onClick={onAdd}><Icon name="plus" />{progress ?? '사진 올리기'}</button>
+      {onAdd && <button type="button" className="photo-add" disabled={progress !== null} onClick={onAdd}><Icon name="plus" />{progress ?? '사진 올리기'}</button>}
     </div>
   )
 }

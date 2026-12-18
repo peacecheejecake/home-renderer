@@ -4,13 +4,15 @@ import type { AssetStore, DocumentStore, FilePicker } from '@home-renderer/platf
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { documentName, parseHome } from '../state/homes.ts'
 import type { Account } from '../state/server/account.ts'
-import type { ServerApi, ServerSpace } from '../state/server/api.ts'
+import type { ServerApi, ServerSpace, TrashedSpace } from '../state/server/api.ts'
 import { moveLibrary } from '../state/server/library-move.ts'
 import { READER_TEXT } from '../state/server/live-text.ts'
 import { MoveMismatchError, listMoveRecords, moveHome, type ImageProblem, type ImageUse, type MemoMove, type MoveProgress, type MoveRecord } from '../state/server/move.ts'
 import { ServerLibrary, serverMessage } from '../state/server/server-library.ts'
 import { useStore } from '../state/store.ts'
 import { Modal } from './Modal.tsx'
+import { InAppNotice } from './ShareEntry.tsx'
+import { WithdrawalCancelled, WithdrawalDialog } from './Withdrawal.tsx'
 import { notify } from './toasts.tsx'
 
 /** 서버 쪽 연결. main.tsx에서 탭마다 하나 만든다. */
@@ -61,12 +63,16 @@ export function useServerHomes(server: ServerSide, documents: DocumentStore) {
 const ROLE: Record<ServerSpace['role'], string> = { owner: '소유자', writer: '쓰기', reader: '읽기' }
 
 /** 첫 화면의 서버 부분: 로그인 상태와 서버의 집 목록 */
-export function ServerSection({ server, state, onMoveLibrary, onOpen }: {
+export function ServerSection({ server, state, onMoveLibrary, onOpen, onView, onAgentTokens }: {
   server: ServerSide
   state: ReturnType<typeof useServerHomes>
   onMoveLibrary(): void
   /** 서버 집의 편집 화면을 연다(M3-14). */
   onOpen(spaceId: string): void
+  /** 읽기 권한인 집의 보기 화면(마지막 커밋)을 연다(M3-15). */
+  onView(spaceId: string): void
+  /** 에이전트 토큰 창을 연다(M3-15). */
+  onAgentTokens(): void
 }) {
   const { account, homes, problem } = state
   if (account.status === 'checking') return null
@@ -85,6 +91,7 @@ export function ServerSection({ server, state, onMoveLibrary, onOpen }: {
         <h2 id="server">서버의 집</h2>
         <p>Google로 로그인하면 집을 {server.region}에 있는 서버로 옮겨 다른 기기와 사람과 함께 볼 수 있습니다. 로그인하지 않아도 이 기기의 집은 그대로 씁니다.</p>
         <div><button type="button" className="main" onClick={() => server.account.signIn(location)}>Google로 로그인</button></div>
+        <InAppNotice url={location.href} />
       </section>
     )
   }
@@ -97,28 +104,83 @@ export function ServerSection({ server, state, onMoveLibrary, onOpen }: {
         <button type="button" onClick={() => {
           server.account.signOut().catch((error: unknown) => notify(serverMessage(error), { error: true }))
         }}>로그아웃</button>
+        <WithdrawButton server={server} />
       </p>
+      <WithdrawalCancelled server={server} userId={user.id} onRestored={() => void state.reload()} />
       {problem && <p role="alert">서버의 집 목록을 읽지 못했습니다. {problem} <button type="button" onClick={() => void state.reload()}>다시 읽기</button></p>}
       {homes && homes.length === 0 && <p>아직 서버에 집이 없습니다. 위의 집 목록에서 ‘서버로’를 누르면 옮길 수 있습니다.</p>}
       {homes && homes.length > 0 && (
         <ul className="homes server-homes" aria-label="서버의 집 목록">
           {homes.map((home) => {
-            const openable = !home.moving && home.role !== 'reader' && server.live !== undefined
+            const reader = home.role === 'reader'
+            const openable = !home.moving && (reader || server.live !== undefined)
             const detail = home.moving ? '옮기는 중입니다. 옮기던 기기에서 이어서 옮길 수 있습니다'
-              : home.role === 'reader' ? READER_TEXT : '눌러서 함께 편집'
+              : reader ? READER_TEXT : '눌러서 함께 편집'
             const body = <><b>{home.name}</b><span>{ROLE[home.role]} · {detail}</span></>
             return (
               <li key={home.id}>
                 {openable
-                  ? <button type="button" className="home-open" aria-label={`${home.name} 열기`} onClick={() => onOpen(home.id)}>{body}</button>
+                  ? <button type="button" className="home-open" aria-label={`${home.name} 열기`} onClick={() => (reader ? onView(home.id) : onOpen(home.id))}>{body}</button>
                   : <div className="home-open">{body}</div>}
               </li>
             )
           })}
         </ul>
       )}
-      <div><button type="button" onClick={onMoveLibrary}>이 기기의 가구 라이브러리를 서버로 옮기기</button></div>
+      <TrashList server={server} onRestored={() => void state.reload()} />
+      <div>
+        <button type="button" onClick={onMoveLibrary}>이 기기의 가구 라이브러리를 서버로 옮기기</button>
+        <button type="button" onClick={onAgentTokens}>에이전트 토큰</button>
+      </div>
     </section>
+  )
+}
+
+const dayFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' })
+
+function WithdrawButton({ server }: { server: ServerSide }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button type="button" className="quiet" onClick={() => setOpen(true)}>탈퇴</button>
+      {open && <WithdrawalDialog server={server} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+/** 공간 휴지통(M3-10): 소유자가 지운 집. 완전히 지우기 전까지 복구할 수 있다. 비어 있으면 보이지 않는다. */
+function TrashList({ server, onRestored }: { server: ServerSide; onRestored(): void }) {
+  const [spaces, setSpaces] = useState<TrashedSpace[]>([])
+  const [busy, setBusy] = useState<string | null>(null)
+  const load = useEffectEvent(async () => {
+    setSpaces(await server.api.trash().catch(() => []))
+  })
+  useEffect(() => { void load() }, [])
+  if (spaces.length === 0) return null
+  return (
+    <details className="trash">
+      <summary>지운 집 {spaces.length}개</summary>
+      <ul className="share-list">
+        {spaces.map((space) => (
+          <li key={space.id} className="share-member">
+            <div><b>{space.name}</b><span>{dayFormat.format(space.purgeAfter)}에 완전히 지웁니다</span></div>
+            <button type="button" disabled={busy !== null} aria-label={`${space.name} 복구`} onClick={async () => {
+              setBusy(space.id)
+              try {
+                await server.api.restoreSpace(space.id)
+                notify(`‘${space.name}’을(를) 복구했습니다.`)
+                onRestored()
+                await load()
+              } catch (error) {
+                notify(serverMessage(error), { error: true })
+              } finally {
+                setBusy(null)
+              }
+            }}>복구</button>
+          </li>
+        ))}
+      </ul>
+    </details>
   )
 }
 

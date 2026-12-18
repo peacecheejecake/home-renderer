@@ -4,6 +4,7 @@ import type { Platform } from '@home-renderer/platform'
 import { downloadBackup } from '../browser.ts'
 import { Cleanup } from './cleanup.ts'
 import { Library } from './library.ts'
+import { localMemoStore, memoExtensions, memoryMemoStore } from './local-memos.ts'
 import { homeImages } from './homes.ts'
 import { ImageUrls, type HomeImages } from './images.ts'
 import { sceneImages } from './scene-images.ts'
@@ -150,13 +151,15 @@ export class Desk extends Store<OpenHome | null> {
    * 이미지를 한 장씩 읽는 동안 집에서 나가면 집이 쥔 것이 풀리므로 따로 쥔다. 그 집의 마지막 사본일 수 있다.
    */
   backup = async (): Promise<number> => {
-    const { assets } = this.workspace.get().platform
+    const { platform: { assets }, temporary } = this.workspace.get()
     const home = this.get()!.session.getSnapshot()
+    // 메모도 함께 넣는다(M3-3 기준 7). 메모를 읽지 못하면 집만이라도 백업하지 않고 멈춘다. 메모를 잃은 백업을 믿게 하지 않으려는 것이다.
+    const extensions = await memoExtensions(temporary ? memoryMemoStore() : localMemoStore(), home.id)
     const hold = assets.hold()
     try {
       // 쥐지 못해도 열려 있는 동안에는 집이 쥐고 있다. 백업을 포기할 까닭은 아니다.
       await hold.add(sceneImages(home.scene).map(({ imageId }) => imageId)).catch(() => {})
-      return await downloadBackup(home, assets.get)
+      return await downloadBackup(home, assets.get, extensions)
     } finally {
       void hold.release().then(this.clean)
     }

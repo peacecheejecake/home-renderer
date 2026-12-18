@@ -142,6 +142,17 @@ export function serverMessage(error: unknown): string {
     if (error.code === 'METADATA') return '위치 같은 부가 정보가 든 이미지라 서버가 받지 않았습니다.'
     if (error.code === 'TOO_LARGE') return '서버에 올리기에는 너무 큰 이미지입니다.'
     if (error.status >= 500) return '서버에 문제가 생겼습니다. 잠시 뒤 다시 시도해 주세요.'
+    // 이력·공유·토큰 경로(M3-15)의 오류
+    if (error.code === 'LAST_OWNER') return '소유자가 한 명은 남아야 합니다.'
+    if (error.code === 'DUPLICATE') return '같은 이름이 이미 있습니다.'
+    if (error.code === 'CONFLICT') return '그사이 다른 사람이 바꿨습니다. 지금 상태를 다시 확인해 주세요.'
+    if (error.code === 'TOO_MANY') return '살아 있는 링크가 너무 많습니다. 쓰지 않는 링크를 폐기한 뒤 다시 해 주세요.'
+    if (error.code === 'LIMIT') return '토큰을 더 만들 수 없습니다. 쓰지 않는 토큰을 회수한 뒤 다시 해 주세요.'
+    if (error.code === 'GONE') return '이미 폐기했거나 만료된 링크입니다.'
+    if (error.code === 'REVOKED') return '이 집에서 내보내진 계정이라 다시 들어갈 수 없습니다. 소유자에게 다시 허용해 달라고 해 주세요.'
+    if (error.status === 403) return '이 일을 할 권한이 없습니다.'
+    if (error.status === 404) return '없거나 볼 수 없는 집입니다. 지워졌거나 권한이 회수되었을 수 있습니다.'
+    if (error.status === 422 || error.status === 400) return typeof error.data.message === 'string' ? error.data.message : '입력한 값을 서버가 받지 않았습니다.'
     return '서버가 요청을 받지 않았습니다.'
   }
   return errorMessage(error)

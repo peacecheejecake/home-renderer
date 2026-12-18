@@ -1,4 +1,4 @@
-import { BACKUP_EXTENSION, createBackup } from './state/backup.ts'
+import { BACKUP_EXTENSION, createBackup, type BackupExtensions } from './state/backup.ts'
 import type { Home } from './state/homes.ts'
 import { LIBRARY_FILE_EXTENSION, createLibraryFile } from './state/library-file.ts'
 import type { FurnitureItem } from '@home-renderer/furniture'
@@ -25,8 +25,8 @@ const today = () => {
 }
 
 /** 백업 파일을 내려받게 한다. 찾지 못해 뺀 이미지의 수를 돌려준다. */
-export async function downloadBackup(home: Home, getImage: (id: string) => Promise<Blob | undefined>): Promise<number> {
-  const { file, missing } = await createBackup(home, getImage)
+export async function downloadBackup(home: Home, getImage: (id: string) => Promise<Blob | undefined>, extensions?: BackupExtensions): Promise<number> {
+  const { file, missing } = await createBackup(home, getImage, extensions)
   const name = home.title.replaceAll(/[\\/:*?"<>|\p{Cc}]/gu, '_')
   download(file, `${name}-${today()}${BACKUP_EXTENSION}`)
   return missing

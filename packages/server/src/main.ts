@@ -18,6 +18,7 @@ import { createStorage } from './storage.ts'
 import { createMemoService } from './memos/routes.ts'
 import { historyBranches } from './memos/branches.ts'
 import { createAgentService } from './agents/service.ts'
+import { spaceNameRoutes } from './routes/space-name.ts'
 
 /** 서버 실행: `pnpm --filter @home-renderer/server start`(운영 설정) 또는 `dev`(가짜 로그인). 설정은 환경 변수로만 받는다. */
 let config
@@ -62,6 +63,7 @@ const app = createServerApp({
     ...memos.routes(),
     ...moveRoutes({ db: store.db, rooms, history, images: storage.images })(deps),
     ...agents.routes(deps),
+    ...spaceNameRoutes({ db: store.db }),
   ],
   live: rooms.handler, liveRoutes: [memos.live], liveMaxPayload: rooms.limits.maxMessageBytes,
 })

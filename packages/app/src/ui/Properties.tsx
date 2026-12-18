@@ -48,6 +48,8 @@ interface Props {
   onOpenPhoto(roomId: string, photoId: string): void
   onColorFromPhoto(roomId: string, surface: Surface): void
   onDelete(): void
+  /** 고칠 수 없으면(과거 시점, 권한·연결 문제) 값을 바꾸는 칸을 잠근다. 사진 보기 같은 탐색은 된다. */
+  readOnly?: boolean | undefined
 }
 
 const deletes: Partial<Record<string, string>> = {
@@ -55,18 +57,30 @@ const deletes: Partial<Record<string, string>> = {
 }
 
 export function Properties(props: Props) {
-  const { scene, selection: { kind, id }, onDelete } = props
+  const { scene, selection: { kind, id }, onDelete, readOnly = false, images, photoProgress, onAddPhotos, onOpenPhoto } = props
+  const room = kind === 'rooms' ? findEntity(scene, 'rooms', id) : undefined
   return (
     // 다른 요소를 고르면 적던 값과 안내가 남지 않게 새로 만든다.
     <div className="properties" key={`${kind}:${id}`}>
-      <Fields {...props} />
-      {kind !== 'levels' && <button type="button" className="danger delete" onClick={onDelete}>{deletes[kind]}</button>}
-      {kind === 'rooms' && photosOf(scene, id).length > 0 && <p className="hint">방을 지우면 붙인 사진도 함께 지워집니다.</p>}
+      {/* 값을 바꾸는 칸만 잠근다. 잠근 fieldset 안의 단추는 모두 눌리지 않으므로 사진 보기는 밖에 둔다. */}
+      <fieldset className="properties" disabled={readOnly}>
+        <Fields {...props} />
+      </fieldset>
+      {room && (
+        <section aria-labelledby="photos">
+          <h3 id="photos">사진</h3>
+          <PhotoGrid photos={photosOf(scene, id)} room={room.name || '방'} images={images} progress={photoProgress}
+            onAdd={readOnly ? undefined : () => onAddPhotos(id)} onOpen={(photo) => onOpenPhoto(id, photo)} />
+          {readOnly && photosOf(scene, id).length === 0 && <p className="hint">붙인 사진이 없습니다.</p>}
+        </section>
+      )}
+      {kind !== 'levels' && !readOnly && <button type="button" className="danger delete" onClick={onDelete}>{deletes[kind]}</button>}
+      {kind === 'rooms' && !readOnly && photosOf(scene, id).length > 0 && <p className="hint">방을 지우면 붙인 사진도 함께 지워집니다.</p>}
     </div>
   )
 }
 
-function Fields({ furniture, scene, levelId, selection, apply, images, photoProgress, onAddPhotos, onOpenPhoto, onColorFromPhoto }: Props): ReactNode {
+function Fields({ furniture, scene, levelId, selection, apply, onColorFromPhoto }: Props): ReactNode {
   const { id } = selection
   switch (selection.kind) {
     case 'walls': {
@@ -115,7 +129,6 @@ function Fields({ furniture, scene, levelId, selection, apply, images, photoProg
     case 'rooms': {
       const room = findEntity(scene, 'rooms', id)
       if (!room) return null
-      const name = room.name || '방'
       return (
         <>
           <RoomArea scene={scene} levelId={levelId} id={id} />
@@ -130,11 +143,6 @@ function Fields({ furniture, scene, levelId, selection, apply, images, photoProg
           }, '방 종류 바꾸기')} />
           <ColorSection room={room} onPhoto={(surface) => onColorFromPhoto(id, surface)}
             onPick={(surface, color) => apply((s) => editEntity(s, 'rooms', id, { [surface]: color }), `${surfaceName(surface)} 색 바꾸기`)} />
-          <section aria-labelledby="photos">
-            <h3 id="photos">사진</h3>
-            <PhotoGrid photos={photosOf(scene, id)} room={name} images={images} progress={photoProgress}
-              onAdd={() => onAddPhotos(id)} onOpen={(photo) => onOpenPhoto(id, photo)} />
-          </section>
         </>
       )
     }

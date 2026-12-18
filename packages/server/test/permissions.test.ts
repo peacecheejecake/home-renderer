@@ -23,6 +23,7 @@ import { inProcessRunner } from '../src/agents/pool.ts'
 import { createAgentService, type AgentService } from '../src/agents/service.ts'
 import { principalOfToken } from '../src/agents/tokens.ts'
 import { createMemoService } from '../src/memos/routes.ts'
+import { spaceNameRoutes } from '../src/routes/space-name.ts'
 
 type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
 const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
@@ -88,6 +89,9 @@ const TABLE: Record<string, Case> = {
   'POST /api/spaces': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/spaces', json: { name: '새 집' } }), expect: signedIn },
   'GET /api/spaces/:spaceId': {
     access: { kind: 'space', action: 'view' }, request: (s) => ({ path: `/api/spaces/${s}` }), expect: viewers,
+  },
+  'PATCH /api/spaces/:spaceId': {
+    access: { kind: 'space', action: 'edit' }, request: (s) => ({ path: `/api/spaces/${s}`, json: { name: `새 이름 ${++seed}` } }), expect: writers,
   },
   'GET /api/spaces/:spaceId/members': {
     access: { kind: 'space', action: 'viewMembers' }, request: (s) => ({ path: `/api/spaces/${s}/members` }), expect: writers,
@@ -471,7 +475,7 @@ beforeEach(async () => {
         db: store.db, accounts: store, rooms, memos: createMemoService({ db: store.db, accounts: store, now }), publicOrigin: ORIGIN,
         trustProxy: false, now, runner: inProcessRunner(),
       })
-      return (deps) => [...historyPart(deps), ...share(deps), ...movePart(deps), ...agents.routes(deps)]
+      return (deps) => [...historyPart(deps), ...share(deps), ...movePart(deps), ...agents.routes(deps), ...spaceNameRoutes({ db: store.db })]
     },
   })
 })

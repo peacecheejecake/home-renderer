@@ -111,10 +111,15 @@ async function spaceInfo(deps: LiveDeps, spaceId: string): Promise<ServerSpace |
   }
 }
 
-/** 서버 집을 편집 화면으로 연다(M3-14). 이 기기의 집과 같은 편집 화면을 쓴다. */
+/** 읽기 권한만 있는 집. 편집 화면 대신 마지막 커밋 보기 화면(M3-15)으로 연다. */
+export class ReaderOnlyError extends UserError {
+  override name = 'ReaderOnlyError'
+}
+
+/** 서버 집을 편집 화면으로 연다(M3-14). 이 기기의 집과 같은 편집 화면을 쓴다. 읽기 권한이면 ReaderOnlyError */
 export async function openServerHome(deps: LiveDeps, spaceId: string, branchId: string): Promise<ServerHomeSession> {
   const info = await spaceInfo(deps, spaceId)
-  if (info?.role === 'reader') throw new UserError(READER_TEXT)
+  if (info?.role === 'reader') throw new ReaderOnlyError(READER_TEXT)
   const client = await connectRoom(deps, spaceId, branchId)
   const images = new ServerImages(deps.api, spaceId)
   return new ServerHomeSession({
@@ -122,6 +127,7 @@ export async function openServerHome(deps: LiveDeps, spaceId: string, branchId: 
     openBranch: (other) => connectRoom({ ...deps, cancelled: () => false }, spaceId, other),
     attach: (ids) => deps.api.attachImages(spaceId, ids),
     forgetScenes: () => forgetSpaceScenes(deps.store, spaceId),
+    renameSpace: (name) => deps.api.renameSpace(spaceId, name),
     checkSignedIn: async () => {
       try {
         return (await deps.api.session()) !== null

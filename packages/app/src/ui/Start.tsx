@@ -10,14 +10,16 @@ import { errorMessage, isBlocked, isConflict } from '../state/errors.ts'
 import { placeUnderlay } from '../state/guide.ts'
 import { MAX_TITLE, blankScene, documentName, listHomes, renameHome, uniqueTitle, type Home, type HomeSummary } from '../state/homes.ts'
 import { ImageUrls } from '../state/images.ts'
+import { localMemoStore, memoryMemoStore, restoreMemoExtensions } from '../state/local-memos.ts'
 import { useStore } from '../state/store.ts'
 import { AgentLine, useAgentLink } from './Agent.tsx'
 import { DialogGuard } from './DialogGuard.tsx'
 import { LicensesDialog } from './Licenses.tsx'
 import { Modal } from './Modal.tsx'
+import { AgentTokensDialog } from './ServerAgents.tsx'
 import { formatTime } from './time.ts'
 import { UploadDialog, pickPlan } from './UploadDialog.tsx'
-import { serverRouteOf } from '../state/route.ts'
+import { MEMOS_ROUTE, serverRouteOf, viewRouteOf } from '../state/route.ts'
 import { LibraryMoveDialog, MoveDialog, ServerSection, useServerHomes, type ServerSide } from './Server.tsx'
 import { notify, notifyError } from './toasts.tsx'
 
@@ -36,7 +38,7 @@ const leftovers: Record<ImageReport['state'], string> = {
 /** 두 번 누르기로 보는 간격(ms) */
 const DOUBLE_PRESS = 700
 
-type Dialog = { type: 'rename' | 'delete' | 'move'; home: HomeSummary } | { type: 'upload'; file: File } | { type: 'licenses' } | { type: 'library' } | null
+type Dialog = { type: 'rename' | 'delete' | 'move'; home: HomeSummary } | { type: 'upload'; file: File } | { type: 'licenses' } | { type: 'library' } | { type: 'tokens' } | null
 
 export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
   desk: Desk
@@ -131,9 +133,20 @@ export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
       const [file] = await settled(files.pick({ accept: [] }))
       if (!file) return
       setRestoring(true)
-      const id = await restoreBackup(platform, file, titles, decodeImage)
+      let memos = 0
+      let memoProblem: string | null = null
+      const id = await restoreBackup(platform, file, titles, decodeImage, async (homeId, extensions) => {
+        // 메모를 읽지 못해도 집은 이미 저장했다. 집을 잃게 하지 않고 메모만 빠졌다고 알린다.
+        try {
+          memos = await restoreMemoExtensions(temporary ? memoryMemoStore() : localMemoStore(), homeId, extensions)
+        } catch (error) {
+          memoProblem = errorMessage(error)
+        }
+      })
       desk.listed.set(desk.listed.get() + 1)
-      notify(here.current ? '백업 파일을 새 집으로 불러왔습니다.' : '백업 파일을 새 집으로 불러왔습니다. 내 집 목록에서 열 수 있습니다.')
+      const withMemos = memos > 0 ? ` 메모 ${memos}개도 함께 불러왔습니다.` : ''
+      notify(here.current ? `백업 파일을 새 집으로 불러왔습니다.${withMemos}` : `백업 파일을 새 집으로 불러왔습니다.${withMemos} 내 집 목록에서 열 수 있습니다.`)
+      if (memoProblem) notify(`백업의 메모는 불러오지 못했습니다. ${memoProblem}`, { error: true })
       if (here.current) onOpen(id)
     } catch (error) {
       notifyError(error)
@@ -222,7 +235,8 @@ export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
       )}
 
       {!temporary && <ServerSection server={server} state={remote} onMoveLibrary={() => setDialog({ type: 'library' })}
-        onOpen={(spaceId) => { location.hash = serverRouteOf(spaceId) }} />}
+        onOpen={(spaceId) => { location.hash = serverRouteOf(spaceId) }} onView={(spaceId) => { location.hash = viewRouteOf(spaceId) }}
+        onAgentTokens={() => setDialog({ type: 'tokens' })} />}
 
       <footer>
         <p>만든 집과 사진은 {temporary ? '이 창의 메모리에만 있고' : '이 기기의 브라우저에만 저장되고'} {agentOn ? '앱이 따로 보내지 않습니다. 에이전트 연결을 켜 두었으므로 사진을 뺀 집 정보는 에이전트의 AI 서비스로 전송될 수 있습니다.' : '밖으로 보내지 않습니다.'}{!temporary && ' 로그인한 뒤 ‘서버로 옮기기’를 고른 집만 서버로 보냅니다.'} 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>
@@ -234,6 +248,7 @@ export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
         )}
         <div>
           <button type="button" disabled={restoring || !homes} onClick={once(() => void restore())}>{restoring ? '불러오는 중…' : '백업 파일 불러오기'}</button>
+          <button type="button" onClick={() => { location.hash = MEMOS_ROUTE }}>모든 메모</button>
           <button type="button" onClick={() => agent.dialog.set(true)}>에이전트 연결</button>
           <button type="button" className="quiet" onClick={() => setDialog({ type: 'licenses' })}>오픈소스 라이선스</button>
         </div>
@@ -242,6 +257,10 @@ export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
       <DialogGuard current={dialog} onClose={() => setDialog(null)}>
         {dialog?.type === 'upload' && <UploadDialog file={dialog.file} onDone={startFromPlan} onCancel={() => setDialog(null)} />}
         {dialog?.type === 'licenses' && <LicensesDialog onClose={() => setDialog(null)} />}
+        {dialog?.type === 'tokens' && (
+          <AgentTokensDialog api={server.api} onClose={() => setDialog(null)}
+            homes={Object.fromEntries((remote.homes ?? []).filter((h) => h.role !== 'reader' && !h.moving).map((h) => [h.id, h.name]))} />
+        )}
         {dialog?.type === 'move' && (
           <MoveDialog server={server} documents={documents} assets={assets} homeId={dialog.home.id} moved={remote.records.get(dialog.home.id)}
             onClose={() => {

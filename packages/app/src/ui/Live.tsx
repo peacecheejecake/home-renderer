@@ -239,18 +239,22 @@ export function LiveNotices({ live, controls, title, onLeave, onSignIn, onOpenBr
  * 편집하던 중 권한이 회수되면 집을 더 보여주지 않고(기준 4), 보내지 못한 변경을 어떻게 할지 묻는다.
  * 권한이 없으면 다른 브랜치로 옮길 수 없으므로 파일로 저장하거나 버린다.
  */
-export function ForbiddenScreen({ live, controls, title, onLeave }: {
+export function ForbiddenScreen({ live, controls, title, onLeave, onView }: {
   live: LiveSnapshot
   controls: LiveControls
   title: string
   onLeave(): void
+  /** 읽기 권한으로 바뀌었으면 마지막 커밋 보기 화면으로 간다(M3-15). 볼 수 없으면 없다. */
+  onView?: (() => void) | undefined
 }) {
   return (
     <div className="part-message forbidden" role="alert">
       <h2>이 집을 더 볼 수 없습니다</h2>
       <p>소유자가 권한을 회수했거나, 읽기 권한으로 바뀌었거나, 집이 지워졌습니다.</p>
       <StrandedActions live={live} controls={controls} title={title} />
-      <button type="button" className="main" onClick={onLeave}>내 집 목록으로</button>
+      {onView && <p>읽기 권한으로 바뀌어 마지막 커밋은 볼 수 있습니다.</p>}
+      {onView && <button type="button" className="main" onClick={onView}>마지막 커밋 보기</button>}
+      <button type="button" className={onView ? '' : 'main'} onClick={onLeave}>내 집 목록으로</button>
     </div>
   )
 }

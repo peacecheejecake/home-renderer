@@ -5,8 +5,11 @@ import { commitInput, discardHome, openHome, type Desk, type OpenHome } from './
 import { errorMessage } from './state/errors.ts'
 import type { Home } from './state/homes.ts'
 import { ImageUrls } from './state/images.ts'
-import { routeId, routeKey, routeOf, serverRoute, serverRouteOf } from './state/route.ts'
-import { openServerHome } from './state/server/open-server.ts'
+import { localMemoStore, memoryMemoStore } from './state/local-memos.ts'
+import { memoJump } from './state/memos.ts'
+import { pageRoute, routeId, routeKey, routeOf, serverRoute, serverRouteOf, viewRouteOf, type PageRoute } from './state/route.ts'
+import { takeShareToken } from './state/share-entry.ts'
+import { openServerHome, ReaderOnlyError } from './state/server/open-server.ts'
 import { ServerLibrary } from './state/server/server-library.ts'
 import { LocalHomeSession, type HomeSession } from './state/session.ts'
 import { useStore } from './state/store.ts'
@@ -14,7 +17,10 @@ import { AgentDialog } from './ui/Agent.tsx'
 import { Editor } from './ui/Editor.tsx'
 import { DialogGuard } from './ui/DialogGuard.tsx'
 import { Guard } from './ui/Guard.tsx'
+import { MemosPage } from './ui/Memos.tsx'
 import { Modal } from './ui/Modal.tsx'
+import { ReadView } from './ui/ReadView.tsx'
+import { JoinScreen, ShareEntryScreen, shareProblem, type ShareEntry } from './ui/ShareEntry.tsx'
 import { Start } from './ui/Start.tsx'
 import { Notices, notify, notifyError } from './ui/toasts.tsx'
 import type { ServerSide } from './ui/Server.tsx'
@@ -33,6 +39,11 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
   const [state, setState] = useState<'ready' | 'loading' | { problem: string }>(routeKey() === null ? 'ready' : 'loading')
   const { serial } = desk
   const [leaving, setLeaving] = useState<'unsaved' | 'busy' | null>(null)
+  /** 집을 열지 않는 화면(보기, 모든 메모, 링크로 들어오기) */
+  const [page, setPage] = useState<PageRoute | null>(null)
+  /** 공유 주소로 연 링크의 처리 */
+  const [share, setShare] = useState<ShareEntry | null>(null)
+  const memoStore = temporary ? memoryMemoStore() : localMemoStore()
 
   const show = (next: OpenHome | null) => {
     desk.show(next)
@@ -42,7 +53,11 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
   const follow = useEffectEvent(async () => {
     const mine = ++desk.turn
     const key = routeKey()
+    // 메모 목록에서 누른 이동은 그 집을 여는 주소에서만 쓴다. 다른 곳으로 가면 버린다(열지 못한 집을 나중에 열 때 옛 위치로 가지 않게).
+    if (memoJump.get() && memoJump.get()!.key !== key) memoJump.set(null)
     const now = desk.get()
+    // 보기·메모·들어오기 화면에서 첫 화면으로 돌아올 때도(열린 집이 없어 아래에서 바로 끝난다) 페이지를 바꿔야 한다.
+    setPage(pageRoute())
     if ((now && homeKey(now.session) === key) || (!now && key === null)) {
       if (!now) setState('ready')
       return
@@ -57,7 +72,8 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
         return
       }
     }
-    if (key === null) return show(null)
+    const nextPage = pageRoute()
+    if (key === null || nextPage) return show(null)
     setState('loading')
     const remote = serverRoute()
     if (remote) return void openRemote(remote.spaceId, remote.branchId, mine)
@@ -80,16 +96,52 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
       const library = new ServerLibrary(server.api, platform.files, (name, message) => notify(`${name}: ${message}`, { error: true }))
       show({ session, images: session.live.images, tool: 'select', library: library.forHome() })
     } catch (error) {
-      if (mine === desk.turn) setState({ problem: errorMessage(error) })
+      if (mine !== desk.turn) return
+      // 읽기 권한이면 편집 화면 대신 마지막 커밋을 보는 화면으로 바꾼다. 뒤로 가기가 다시 여기로 오지 않게 바꿔 넣는다.
+      memoJump.set(null)
+      if (error instanceof ReaderOnlyError) return location.replace(viewRouteOf(spaceId))
+      setState({ problem: errorMessage(error) })
+    }
+  }
+  /**
+   * 공유 주소(#share=<토큰>)를 연다(M3-11, M3-15). 토큰은 주소에서 지우고 서버에 본문으로만 보낸다.
+   * 읽기 링크는 보기 화면, 로그인한 사람의 쓰기 링크는 그 집의 편집 화면, 로그인 전이면 로그인 안내로 간다.
+   */
+  const openShare = async (token: string) => {
+    setShare({ phase: 'opening' })
+    try {
+      const opened = await server.api.openShare(token)
+      if (opened.kind === 'read') {
+        setShare(null)
+        location.hash = viewRouteOf(opened.spaceId)
+      } else if (!opened.signedIn) {
+        setShare({ phase: 'signIn', token })
+      } else {
+        notify(`‘${opened.name}’ 집에 들어왔습니다.`)
+        setShare(null)
+        void server.account.refresh()
+        location.hash = opened.role === 'reader' ? viewRouteOf(opened.spaceId) : serverRouteOf(opened.spaceId)
+      }
+    } catch (error) {
+      setShare({ phase: 'failed', message: shareProblem(error) })
     }
   }
   useEffect(() => {
+    const token = takeShareToken()
     const onHash = () => void follow()
     onHash()
+    if (token) void openShare(token)
     // 창을 닫거나 새로 고쳐서 지난번에 정리하지 못한 이미지를 지운다.
     desk.clean()
-    window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
+    const onChange = () => {
+      // 공유 주소를 다시 열면(같은 탭에 다른 링크를 붙여 넣는 등) 그 링크를 처리한다.
+      const again = takeShareToken()
+      if (again) void openShare(again)
+      else setShare(null)
+      onHash()
+    }
+    window.addEventListener('hashchange', onChange)
+    return () => window.removeEventListener('hashchange', onChange)
   }, [])
 
   const create = (home: Home, images = new ImageUrls(platform.assets), tool: OpenHome['tool'] = 'select') => {
@@ -129,14 +181,20 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
     <>
       {/* 열린 집과 떠나기 전 물음은 이 컴포넌트와 Desk가 쥐고, 그리는 일은 모두 Guard 안에서 한다. 화면이 잘못되어도 집은 남는다. */}
       <Guard key={serial} what={open ? '편집 화면' : '첫 화면'}
-        {...(open && { close: { label: '내 집 목록으로', run: () => { location.hash = routeOf(null) } } })}>
+        {...((open || page) && { close: { label: '내 집 목록으로', run: () => { location.hash = routeOf(null) } } })}>
         {open ? (
           <Editor key={serial} home={open} workspace={workspace} files={platform.files} temporary={temporary} onExport={exportHome} onReload={reload}
+            server={server} memos={memoStore}
             onLeave={() => { location.hash = routeOf(null) }}
             onMoved={(id) => { if (desk.get()?.session.getSnapshot().id === id) history.replaceState(null, '', routeOf(id)) }}
             onSignIn={() => server.account.signIn(location)}
             onOpenBranch={(spaceId, branchId) => { location.hash = serverRouteOf(spaceId, branchId) }} />
-        ) : state === 'loading' ? <p className="part-message" role="status">{serverRoute() ? '서버의 집을 여는 중입니다. 연결되면 바로 보입니다…' : '집을 여는 중입니다…'}</p>
+        ) : share ? <ShareEntryScreen entry={share} server={server} onLeave={() => { setShare(null); location.hash = routeOf(null) }} />
+          : page && state === 'ready' ? (
+            page.type === 'view' ? <ReadView key={page.spaceId} api={server.api} spaceId={page.spaceId} onLeave={() => { location.hash = routeOf(null) }} />
+              : page.type === 'memos' ? <MemosPage server={server} documents={platform.documents} localStore={memoStore} onLeave={() => { location.hash = routeOf(null) }} />
+              : <JoinScreen server={server} onLeave={() => { location.hash = routeOf(null) }} />
+          ) : state === 'loading' ? <p className="part-message" role="status">{serverRoute() ? '서버의 집을 여는 중입니다. 연결되면 바로 보입니다…' : '집을 여는 중입니다…'}</p>
           : state !== 'ready' ? (
             <div className="part-message" role="alert">
               <p>{state.problem}</p>

@@ -23,10 +23,23 @@ export interface MemoBoardProps {
   /** 거르기 상태를 앱이 가질 때 */
   filter?: MemoFilter
   onFilterChange?: (filter: MemoFilter) => void
+  /**
+   * 메모마다 보일 동작. 없으면 모두 보인다(이 기기의 집). 서버 집은 내용 고치기는 작성자, 지우기는 작성자와 소유자,
+   * 완료는 쓰기 권한자 모두다(M3-12). 읽기 링크는 모두 false로 주어 읽기만 한다. 서버가 다시 판정하므로 화면에서 감추는 것이다.
+   */
+  permissions?: (memo: Memo) => MemoPermissions
 }
 
+export interface MemoPermissions {
+  edit: boolean
+  remove: boolean
+  done: boolean
+}
+
+const ALL_PERMISSIONS: MemoPermissions = { edit: true, remove: true, done: true }
+
 /** 메모 목록과 거르기. 완료 처리, 고치기, 지우기를 여기서 한다. */
-export function MemoBoard({ store, homes, homeId, resolve, onNavigate, filter: controlled, onFilterChange }: MemoBoardProps) {
+export function MemoBoard({ store, homes, homeId, resolve, onNavigate, filter: controlled, onFilterChange, permissions }: MemoBoardProps) {
   const { memos, loading, error } = useMemos(store, homeId)
   const [own, setOwn] = useState<MemoFilter>({})
   const filter = controlled ?? own
@@ -83,6 +96,7 @@ export function MemoBoard({ store, homes, homeId, resolve, onNavigate, filter: c
     <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 8 }}>
       {items.map(({ view, deleted }) => (
         <MemoItem key={view.memo.id} view={view} deleted={deleted} store={store} onNavigate={onNavigate}
+          can={permissions?.(view.memo) ?? ALL_PERMISSIONS}
           draft={drafts[view.memo.id] ?? null} onDraftChange={(draft) => setDraft(view.memo.id, draft)} />
       ))}
     </ul>
@@ -194,6 +208,7 @@ interface MemoItemProps {
   deleted: boolean
   store: MemoStore
   onNavigate: ((navigation: MemoNavigation) => void) | undefined
+  can: MemoPermissions
   draft: Draft | null
   onDraftChange: (draft: Draft | null) => void
 }
@@ -210,7 +225,7 @@ interface Draft {
   newId: string
 }
 
-function MemoItem({ view, deleted, store, onNavigate, draft: editing, onDraftChange }: MemoItemProps) {
+function MemoItem({ view, deleted, store, onNavigate, can, draft: editing, onDraftChange }: MemoItemProps) {
   const { memo, place, missing } = view
   const setEditing = (next: Draft | null | ((old: Draft | null) => Draft | null)) =>
     onDraftChange(typeof next === 'function' ? next(editing) : next)
@@ -281,15 +296,17 @@ function MemoItem({ view, deleted, store, onNavigate, draft: editing, onDraftCha
         고치는 사이 다른 곳에서 이 메모를 지웠습니다. 쓰던 글을 새 메모로 저장하거나 버리세요.</p>}
       {error && <p role="alert" data-part="memo-error" style={{ margin: 0, color: '#b91c1c' }}>{error}</p>}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-        <label style={{ display: 'flex', gap: 4, alignItems: 'center', minHeight: 40 }}>
-          <input type="checkbox" checked={doneDraft ?? memo.done} disabled={busy || deleted}
-            onChange={(e) => {
-              const done = e.target.checked
-              setDoneDraft(done)
-              void act(() => store.setDone(memo.id, done)).then(() => setDoneDraft(null))
-            }} />
-          완료
-        </label>
+        {can.done ? (
+          <label style={{ display: 'flex', gap: 4, alignItems: 'center', minHeight: 40 }}>
+            <input type="checkbox" checked={doneDraft ?? memo.done} disabled={busy || deleted}
+              onChange={(e) => {
+                const done = e.target.checked
+                setDoneDraft(done)
+                void act(() => store.setDone(memo.id, done)).then(() => setDoneDraft(null))
+              }} />
+            완료
+          </label>
+        ) : <span data-part="memo-done">{memo.done ? '완료' : '할 일'}</span>}
         {onNavigate && !editing && (
           <button type="button" style={buttonStyle} onClick={() => onNavigate(navigationOf(view))}>위치로 이동</button>
         )}
@@ -303,11 +320,11 @@ function MemoItem({ view, deleted, store, onNavigate, draft: editing, onDraftCha
               setError('')
             }}>{deleted ? '버리기' : '취소'}</button>
           </>
-        ) : (
+        ) : can.edit && (
           <button type="button" style={buttonStyle} disabled={busy}
             onClick={() => setEditing({ draft: memo.text, base: memo.text, snapshot: memo, newId: newMemoId() })}>고치기</button>
         )}
-        {!editing && (confirming ? (
+        {!editing && can.remove && (confirming ? (
           <>
             <button type="button" style={{ ...buttonStyle, color: '#b91c1c' }} disabled={busy}
               onClick={() => void act(() => store.remove(memo.id)).then(() => setConfirming(false))}>정말 지우기</button>
