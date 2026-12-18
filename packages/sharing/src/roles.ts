@@ -28,6 +28,8 @@ export const ACTIONS = [
   'manageSharing',
   /** 브랜치 지우기 */
   'deleteBranch',
+  /** 공간의 사진을 완전히 지우기. 과거 커밋에서도 "삭제된 사진"이 된다(M3-6 기준 6) */
+  'purgeImage',
   /** 공간 지우기 */
   'deleteSpace',
 ] as const
@@ -45,6 +47,7 @@ export const REQUIRED_ROLE: Readonly<Record<Action, Role>> = {
   revert: 'writer',
   manageSharing: 'owner',
   deleteBranch: 'owner',
+  purgeImage: 'owner',
   deleteSpace: 'owner',
 }
 

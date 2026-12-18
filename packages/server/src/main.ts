@@ -2,12 +2,17 @@ import { createServerApp } from './app.ts'
 import { createFakeLoginProvider } from './auth/fake.ts'
 import { createGoogleLoginProvider } from './auth/google.ts'
 import { ConfigError, loadConfig } from './config.ts'
+import { loadImageConfig } from './images/config.ts'
+import { createDiskImageFiles } from './images/files.ts'
 import { createSqliteStore } from './sqlite-store.ts'
+import { createStorage } from './storage.ts'
 
 /** 서버 실행: `pnpm --filter @home-renderer/server start`(운영 설정) 또는 `dev`(가짜 로그인). 설정은 환경 변수로만 받는다. */
 let config
+let imageConfig
 try {
   config = loadConfig(process.env)
+  imageConfig = loadImageConfig(process.env, config.env)
 } catch (error) {
   if (!(error instanceof ConfigError)) throw error
   console.error(`설정 오류: ${error.message}`)
@@ -21,7 +26,14 @@ if (store.migrations.unknown.length > 0) log('db.newer', { unknown: store.migrat
 const provider = config.login.provider === 'google'
   ? createGoogleLoginProvider({ clientId: config.login.clientId, clientSecret: config.login.clientSecret })
   : createFakeLoginProvider({ publicOrigin: config.publicOrigin })
-const app = createServerApp({ config, store, provider, log })
+const storage = createStorage({ db: store.db, files: createDiskImageFiles(imageConfig.dir), signingKey: imageConfig.signingKey })
+const app = createServerApp({ config, store, provider, log, routes: () => storage.routes() })
+// 공간 참조(작업본, 커밋)를 알려줄 곳(M3-7, M3-10)이 붙기 전까지는 라이브러리 사진만 정리된다.
+const cleanup = () => storage.cleanup().then(
+  (result) => log('images.cleanup', { unlinked: result.unlinked, deleted: result.deleted.length, stray: result.strayFiles.length }),
+  (error: unknown) => log('images.cleanup.error', { message: error instanceof Error ? error.message : String(error) }),
+)
+setInterval(cleanup, 6 * 60 * 60 * 1000).unref()
 const address = await app.listen()
 log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider })
 

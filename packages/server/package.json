@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./library-client": "./src/library/client.ts"
   },
   "scripts": {
     "start": "node src/main.ts",
@@ -14,6 +15,7 @@
   },
   "dependencies": {
     "@home-renderer/collab": "workspace:*",
+    "@home-renderer/furniture": "workspace:*",
     "@home-renderer/sharing": "workspace:*",
     "ws": "8.23.3",
     "zod": "^4.6.7"

@@ -2,7 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { checkAccess, type Access, type Route } from '../src/http/router.ts'
 import { createServerApp } from '../src/app.ts'
 import { createFakeLoginProvider } from '../src/auth/fake.ts'
+import { sampleItem } from '@home-renderer/furniture/testing'
+import { createSqliteLibraryStore } from '../src/library/store.ts'
+import { LIBRARY_IMAGE_LIMITS, SPACE_IMAGE_LIMITS } from '../src/images/format.ts'
 import { Browser, closed, fixture, ORIGIN, startServer, type Harness } from './helpers.ts'
+import { png } from './image-fixtures.ts'
 
 type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
 const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
@@ -10,12 +14,25 @@ const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
 /** 기대: 허용(ok)이면 처리기까지 가고, 아니면 그 상태로 막힌다. */
 type Expect = 'ok' | 401 | 403 | 404
 
+interface Req { path: string; json?: unknown; body?: string | Uint8Array; contentType?: string }
+
 interface Case {
   access: Access
-  /** 경로와 본문. ids는 fixture의 사용자 id */
-  request(spaceId: string, ids: Record<string, string>): { path: string; json?: unknown; body?: string }
+  /** 경로와 본문. ids는 fixture의 사용자 id, who는 요청할 사람(서명한 이미지 주소처럼 사람마다 다른 요청) */
+  request(spaceId: string, ids: Record<string, string>, who: Who): Req | Promise<Req>
   expect: Record<Who, Expect>
 }
+
+let seed = 0
+const ANY_HASH = 'a'.repeat(64)
+/** 공간에 이미지를 하나 올려 해시를 돌려준다. 없는 공간이면 아무 해시 */
+async function spaceImage(spaceId: string): Promise<string> {
+  if (spaceId === MISSING_SPACE) return ANY_HASH
+  return (await h.storage.images.upload({ kind: 'space', spaceId }, png({ seed: ++seed }), SPACE_IMAGE_LIMITS)).hash
+}
+const principalOf = (ids: Record<string, string>, who: Who) =>
+  who === 'anonymous' ? { kind: 'anonymous' as const } : { kind: 'user' as const, userId: ids[who]!, sessionId: '' }
+
 
 const signedIn: Record<Who, Expect> = { anonymous: 401, outsider: 'ok', reader: 'ok', writer: 'ok', owner: 'ok' }
 const everyone: Record<Who, Expect> = { anonymous: 'ok', outsider: 'ok', reader: 'ok', writer: 'ok', owner: 'ok' }
@@ -58,6 +75,78 @@ const TABLE: Record<string, Case> = {
   'POST /api/spaces/:spaceId/leave': {
     access: { kind: 'space', action: 'view' }, request: (s) => ({ path: `/api/spaces/${s}/leave` }), expect: viewers,
   },
+  'POST /api/spaces/:spaceId/images': {
+    access: { kind: 'space', action: 'edit' },
+    request: (s) => ({ path: `/api/spaces/${s}/images`, body: png({ seed: ++seed }), contentType: 'image/png' }),
+    expect: writers,
+  },
+  'POST /api/spaces/:spaceId/images/urls': {
+    access: { kind: 'space', action: 'view' },
+    request: async (s) => ({ path: `/api/spaces/${s}/images/urls`, json: { ids: [await spaceImage(s)] } }),
+    expect: viewers,
+  },
+  'POST /api/spaces/:spaceId/images/attach': {
+    access: { kind: 'space', action: 'edit' },
+    request: (s) => ({ path: `/api/spaces/${s}/images/attach`, json: { ids: [ANY_HASH] } }),
+    expect: writers,
+  },
+  'GET /api/spaces/:spaceId/images/:hash': {
+    access: { kind: 'space', action: 'view' },
+    async request(s, ids, who) {
+      const hash = await spaceImage(s)
+      const url = s === MISSING_SPACE ? null : h.storage.images.url({ kind: 'space', spaceId: s }, hash, principalOf(ids, who))
+      return { path: url ?? `/api/spaces/${s}/images/${hash}` }
+    },
+    expect: viewers,
+  },
+  'DELETE /api/spaces/:spaceId/images/:hash': {
+    access: { kind: 'space', action: 'purgeImage' },
+    request: async (s) => ({ path: `/api/spaces/${s}/images/${await spaceImage(s)}` }),
+    expect: owners,
+  },
+  'DELETE /api/spaces/:spaceId/images/:hash/deleted': {
+    access: { kind: 'space', action: 'purgeImage' },
+    async request(s, ids) {
+      const hash = await spaceImage(s)
+      if (s !== MISSING_SPACE) await h.storage.images.purge(s, hash, ids.owner!)
+      return { path: `/api/spaces/${s}/images/${hash}/deleted` }
+    },
+    expect: owners,
+  },
+  'POST /api/library/images': {
+    access: { kind: 'signedIn' },
+    request: () => ({ path: '/api/library/images', body: png({ seed: ++seed }), contentType: 'image/png' }),
+    expect: signedIn,
+  },
+  'POST /api/library/images/urls': {
+    access: { kind: 'signedIn' }, request: () => ({ path: '/api/library/images/urls', json: { ids: [ANY_HASH] } }), expect: signedIn,
+  },
+  'GET /api/library/images/:hash': {
+    access: { kind: 'signedIn' },
+    async request(_s, ids, who) {
+      if (who === 'anonymous') return { path: `/api/library/images/${ANY_HASH}` }
+      const owner = { kind: 'library' as const, userId: ids[who]! }
+      const { hash } = await h.storage.images.upload(owner, png({ seed: ++seed }), LIBRARY_IMAGE_LIMITS)
+      return { path: h.storage.images.url(owner, hash, principalOf(ids, who))! }
+    },
+    expect: signedIn,
+  },
+  'GET /api/library': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/library' }), expect: signedIn },
+  'GET /api/library/item': {
+    access: { kind: 'signedIn' },
+    async request(_s, ids, who) {
+      const id = `item-${++seed}`
+      if (who !== 'anonymous') await createSqliteLibraryStore(h.store.db, ids[who]!).save(sampleItem(id), null)
+      return { path: `/api/library/item?id=${id}` }
+    },
+    expect: signedIn,
+  },
+  'POST /api/library/item': {
+    access: { kind: 'signedIn' },
+    request: () => ({ path: '/api/library/item', json: { item: { id: 'x' }, base: null } }),
+    expect: signedIn,
+  },
+  'DELETE /api/library/item': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/library/item?id=a' }), expect: signedIn },
 }
 
 /** 실시간 경로의 권한표. 읽기 권한자는 실시간 연결을 열 수 없다. */
@@ -78,6 +167,11 @@ afterEach(async () => {
 })
 
 const keyOf = (r: Route) => `${r.method} ${r.path}`
+const init = (r: Req) => ({
+  ...(r.json !== undefined ? { json: r.json } : {}),
+  ...(r.body !== undefined ? { body: r.body } : {}),
+  ...(r.contentType !== undefined ? { contentType: r.contentType } : {}),
+})
 
 describe('경로 권한표(M3-5 기준 4)', () => {
   it('서버의 모든 경로가 권한표에 있고 선언이 표와 같다', () => {
@@ -107,8 +201,8 @@ describe('경로 권한표(M3-5 기준 4)', () => {
         // 경로마다 새 공간을 만들어 앞의 요청(내보내기, 나가기)이 뒤에 영향을 주지 않게 한다.
         const f = await fixture(h)
         const browser = f[who]
-        const req = c.request(f.spaceId, f.ids)
-        const res = await browser.request(method, req.path, { ...(req.json !== undefined ? { json: req.json } : {}), ...(req.body !== undefined ? { body: req.body } : {}) })
+        const req = await c.request(f.spaceId, f.ids, who)
+        const res = await browser.request(method, req.path, init(req))
         const expected = c.expect[who]
         if (expected === 'ok') {
           expect([401, 403, 404], `${key} ${who} -> ${res.status} ${res.text}`).not.toContain(res.status)
@@ -125,9 +219,8 @@ describe('경로 권한표(M3-5 기준 4)', () => {
       if (c.access.kind !== 'space') continue
       const method = key.split(' ')[0]!
       for (const who of ['anonymous', 'outsider', 'reader', 'writer', 'owner'] as const) {
-        const missing = c.request(MISSING_SPACE, f.ids)
-        const real = c.request(f.spaceId, f.ids)
-        const init = (r: typeof real) => ({ ...(r.json !== undefined ? { json: r.json } : {}) })
+        const missing = await c.request(MISSING_SPACE, f.ids, who)
+        const real = await c.request(f.spaceId, f.ids, who)
         const a = await f[who].request(method, missing.path, init(missing))
         expect(a.status, `${key} ${who} 없는 공간`).toBe(404)
         if (who === 'anonymous' || who === 'outsider') {

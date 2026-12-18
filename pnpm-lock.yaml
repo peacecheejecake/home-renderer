@@ -465,6 +465,9 @@ importers:
       '@home-renderer/collab':
         specifier: workspace:*
         version: link:../collab
+      '@home-renderer/furniture':
+        specifier: workspace:*
+        version: link:../furniture
       '@home-renderer/sharing':
         specifier: workspace:*
         version: link:../sharing

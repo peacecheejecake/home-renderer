@@ -104,13 +104,15 @@ export function createServerApp(options: ServerOptions): ServerApp {
   function send(res: ServerResponse, reply: Reply) {
     const headers: Record<string, string | string[]> = { ...SECURITY_HEADERS, ...reply.headers }
     if (reply.cookies?.length) headers['set-cookie'] = reply.cookies
-    let body: string | undefined
+    let body: string | Uint8Array | undefined
     if (reply.redirect !== undefined) {
       headers.location = reply.redirect
     } else if (reply.html !== undefined) {
       headers['content-type'] = 'text/html; charset=utf-8'
       headers['content-security-policy'] ??= "default-src 'none'; frame-ancestors 'none'"
       body = reply.html
+    } else if (reply.body !== undefined) {
+      body = reply.body
     } else if (reply.json !== undefined) {
       headers['content-type'] = 'application/json; charset=utf-8'
       body = JSON.stringify(reply.json)

@@ -37,6 +37,8 @@ export interface Reply {
   status: number
   json?: unknown
   html?: string
+  /** 그대로 보낼 바이트(이미지). Content-Type은 headers에 넣는다. */
+  body?: Uint8Array
   /** 303으로 보낸다. 늘 서버가 만든 주소만 넣는다. */
   redirect?: string
   cookies?: string[]

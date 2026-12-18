@@ -15,6 +15,7 @@ describe('역할과 동작(요구사항 4.9 권한 범위)', () => {
       manageSharing: [false, false, true],
       deleteBranch: [false, false, true],
       deleteSpace: [false, false, true],
+      purgeImage: [false, false, true],
     }
     expect(Object.keys(table).sort()).toEqual([...ACTIONS].sort())
     for (const action of ACTIONS) {

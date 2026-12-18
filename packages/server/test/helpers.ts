@@ -3,7 +3,9 @@ import { createServerApp, type ServerApp, type ServerOptions } from '../src/app.
 import { createFakeLoginProvider, type FakeLoginProvider, type FakeUser } from '../src/auth/fake.ts'
 import { loadConfig, type ServerConfig } from '../src/config.ts'
 import type { LiveHandler } from '../src/live.ts'
+import { createMemoryImageFiles } from '../src/images/files.ts'
 import { createSqliteStore, type SqliteStore } from '../src/sqlite-store.ts'
+import { createStorage, type Storage } from '../src/storage.ts'
 
 export const ORIGIN = 'http://localhost:5331'
 export const APP_ORIGIN = 'http://localhost:5304'
@@ -15,6 +17,9 @@ export interface Harness {
   config: ServerConfig
   base: string
   clock: { now: number }
+  /** 이미지와 라이브러리(M3-6). 파일은 메모리에 둔다. */
+  storage: Storage
+  files: ReturnType<typeof createMemoryImageFiles>
   close(): Promise<void>
 }
 
@@ -35,11 +40,16 @@ export async function startServer(options: {
   })
   const store = createSqliteStore(':memory:', { now })
   const fake = createFakeLoginProvider({ publicOrigin: config.publicOrigin, now })
+  const files = createMemoryImageFiles(now)
+  const storage = createStorage({ db: store.db, files, now })
   // 시험은 같은 주소에서 많이 로그인하므로 제한을 풀어 둔다. 제한 자체는 따로 시험한다.
-  const app = createServerApp({ config, store, provider: fake, now, loginRatePerMinute: 100_000, ...(options.live ? { live: options.live } : {}), ...options.extra })
+  const app = createServerApp({
+    config, store, provider: fake, now, loginRatePerMinute: 100_000, routes: () => storage.routes(),
+    ...(options.live ? { live: options.live } : {}), ...options.extra,
+  })
   const address = await app.listen(0, '127.0.0.1')
   return {
-    app, store, fake, config, clock,
+    app, store, fake, config, clock, storage, files,
     base: `http://127.0.0.1:${address.port}`,
     async close() {
       await app.close()
@@ -65,12 +75,15 @@ export class Browser {
     return [...this.cookies].map(([k, v]) => `${k}=${v}`).join('; ')
   }
 
-  async request(method: string, path: string, init: { json?: unknown; body?: string; contentType?: string; origin?: string | null } = {}) {
+  async request(method: string, path: string, init: {
+    json?: unknown; body?: string | Uint8Array; contentType?: string; origin?: string | null; headers?: Record<string, string>
+  } = {}) {
     const headers: Record<string, string> = {}
     if (this.cookies.size) headers.cookie = this.cookieHeader
     const origin = init.origin === undefined ? this.origin : init.origin
     if (origin !== null && method !== 'GET') headers.origin = origin
-    let body: string | undefined
+    Object.assign(headers, init.headers)
+    let body: string | Uint8Array | undefined
     if (init.json !== undefined) {
       headers['content-type'] = 'application/json'
       body = JSON.stringify(init.json)
@@ -88,10 +101,11 @@ export class Browser {
       if (attrs.some((a) => a.trim().toLowerCase() === 'max-age=0')) this.cookies.delete(name)
       else this.cookies.set(name, value)
     }
-    const text = await res.text()
+    const bytes = Buffer.from(await res.arrayBuffer())
+    const text = bytes.toString('utf8')
     let data: unknown = null
     if (res.headers.get('content-type')?.startsWith('application/json')) data = JSON.parse(text)
-    return { status: res.status, data: data as any, text, headers: res.headers, location: res.headers.get('location') }
+    return { status: res.status, data: data as any, text, bytes, headers: res.headers, location: res.headers.get('location') }
   }
 
   get(path: string) {
