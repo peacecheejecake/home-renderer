@@ -1,6 +1,14 @@
 import { defineConfig } from '@playwright/test'
+import { rmSync } from 'node:fs'
+import { resolve } from 'node:path'
 
 const port = Number(process.env.PORT ?? 5304)
+/** 시험용 서버(packages/server). 앱 주소의 /api, /auth를 Vite proxy가 이 서버로 보낸다. */
+const serverPort = Number(process.env.SERVER_PORT ?? port + 1)
+const data = resolve(import.meta.dirname, `node_modules/.cache/test-server-${serverPort}`)
+
+// 실행마다 빈 DB로 시작한다. 설정 파일은 시험 작업자마다 다시 읽히므로 처음 읽을 때(작업자가 아닐 때)만 지운다.
+if (process.env.TEST_WORKER_INDEX === undefined) rmSync(data, { recursive: true, force: true })
 
 // 사용자가 쓰는 것과 같은 빌드 결과를 시험한다. 외부 요청을 막는 정책도 빌드 결과에만 있다.
 export default defineConfig({
@@ -13,6 +21,22 @@ export default defineConfig({
   use: {
     baseURL: `http://localhost:${port}`, browserName: 'chromium', locale: 'ko-KR', viewport: { width: 1360, height: 850 },
     launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] },
+    // WEBKIT_PATH(실행 파일)를 주면 WebKit으로 돈다. 설치된 WebKit이 Playwright 버전과 맞지 않을 수 있어 경로를 직접 준다.
+    ...(process.env.WEBKIT_PATH ? { browserName: 'webkit' as const, launchOptions: { executablePath: process.env.WEBKIT_PATH } } : {}),
   },
-  webServer: { command: 'npx vite preview', url: `http://localhost:${port}`, reuseExistingServer: false, env: { PORT: String(port) } },
+  webServer: [
+    {
+      command: 'npx vite preview', url: `http://localhost:${port}`, reuseExistingServer: false,
+      env: { PORT: String(port), HOME_RENDERER_SERVER: `http://127.0.0.1:${serverPort}` },
+    },
+    {
+      // 가짜 로그인을 쓰는 개발 설정. 시험마다 빈 DB와 이미지 폴더로 시작한다.
+      command: 'node ../server/src/main.ts', url: `http://127.0.0.1:${serverPort}/api/health`, reuseExistingServer: false,
+      env: {
+        HOME_RENDERER_ENV: 'development', HOME_RENDERER_LOGIN: 'fake', HOME_RENDERER_PORT: String(serverPort),
+        HOME_RENDERER_PUBLIC_ORIGIN: `http://localhost:${port}`, HOME_RENDERER_APP_ORIGIN: `http://localhost:${port}`,
+        HOME_RENDERER_DB: resolve(data, 'server.sqlite'), HOME_RENDERER_IMAGE_DIR: resolve(data, 'images'),
+      },
+    },
+  ],
 })

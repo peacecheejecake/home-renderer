@@ -239,6 +239,8 @@ test('가구 사진은 위치정보를 지우고 긴 변 2048로 줄여 저장�
   expect(cut.imageId).not.toBe(first.imageId)
   const cropped = await storedImage(page, cut.imageId, [[0, 0], [300, 200], [599, 399]])
   expect([cropped.width, cropped.height]).toEqual([600, 400])
+  // Safari는 캔버스 JPEG에 EXIF를 넣는다. 서버가 받지 않으므로 자른 사진에서도 뺀다(M3-13).
+  expect(cropped.text).not.toContain('Exif')
   const [corner, middle, far] = cropped.colors as [number[], number[], number[]]
   expect(corner[1]).toBeGreaterThan(200)
   expect(middle[0]).toBeGreaterThan(200)

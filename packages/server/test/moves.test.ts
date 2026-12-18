@@ -1,0 +1,177 @@
+import type { Scene } from '@home-renderer/scene-core'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { historyRoutes } from '../src/history/routes.ts'
+import { HistoryService, historyFirstScene } from '../src/history/service.ts'
+import { createHistoryStores } from '../src/history/store.ts'
+import { SpaceTrash } from '../src/history/trash.ts'
+import { MOVE_COMMIT_MESSAGE, moveRoutes } from '../src/moves/routes.ts'
+import { RoomManager } from '../src/rooms/manager.ts'
+import { Browser, startServer, type Harness } from './helpers.ts'
+import { png } from './image-fixtures.ts'
+import { LEVEL, smallScene } from './rooms/helpers.ts'
+
+let h: Harness
+let rooms: RoomManager
+let trash: SpaceTrash
+let owner: Browser
+let other: Browser
+let seq = 0
+const requestId = () => `move-test-${++seq}-abcdef`
+
+beforeEach(async () => {
+  h = await startServer({
+    withRoutes: (store, now) => {
+      const stores = createHistoryStores(store.db, { now })
+      rooms = new RoomManager({ db: store.db, now, firstScene: historyFirstScene(stores) })
+      const history = new HistoryService({ db: store.db, rooms, stores, now, noticeMs: 0 })
+      trash = new SpaceTrash({ db: store.db, now })
+      const historyPart = historyRoutes({ history, trash, rooms })
+      const movePart = moveRoutes({ db: store.db, rooms, history, images: { status: (s, i) => h.storage.images.status(s, i) } })
+      return (deps) => [...historyPart(deps), ...movePart(deps)]
+    },
+  })
+  owner = new Browser(h)
+  other = new Browser(h)
+  await owner.login('owner')
+  await other.login('other')
+})
+afterEach(async () => {
+  await rooms.close()
+  await h.close()
+})
+
+/** 평면도 배경 이미지가 깔린 장면 */
+function sceneWithPhoto(imageId: string): Scene {
+  const scene = smallScene()
+  scene.levels[LEVEL] = { ...scene.levels[LEVEL]!, underlay: { imageId, width: 4, height: 3, position: { x: 0, y: 0 }, mmPerPixel: 10 } }
+  return scene
+}
+
+async function upload(b: Browser, spaceId: string, bytes: Buffer) {
+  const res = await b.request('POST', `/api/spaces/${spaceId}/images`, { body: bytes, contentType: 'image/png' })
+  expect([200, 201]).toContain(res.status)
+  return res.data.id as string
+}
+
+describe('집 옮기기(M3-13)', () => {
+  it('같은 요청 id로 여러 번 시작해도 공간은 하나다', async () => {
+    const id = requestId()
+    const results = await Promise.all([1, 2, 3].map(() => owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })))
+    const spaceIds = new Set(results.map((r) => r.data.spaceId))
+    expect(spaceIds.size).toBe(1)
+    expect(results.map((r) => r.status).sort()).toEqual([200, 200, 201])
+    const spaces = await owner.get('/api/spaces')
+    expect(spaces.data.spaces).toHaveLength(1)
+    expect(spaces.data.spaces[0]).toMatchObject({ name: '우리 집', role: 'owner' })
+    // 다른 사람의 같은 요청 id는 다른 옮기기다.
+    const theirs = await other.request('POST', '/api/moves', { json: { requestId: id, name: '남의 집' } })
+    expect(theirs.status).toBe(201)
+    expect(theirs.data.spaceId).not.toBe([...spaceIds][0])
+  })
+
+  it('장면을 넣고 끝내면 첫 커밋에 같은 장면이 있고, 끝낸 뒤 다시 보내도 같은 결과다', async () => {
+    const id = requestId()
+    const { spaceId } = (await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data
+    const imageId = await upload(owner, spaceId, png({ seed: 3 }))
+    const scene = sceneWithPhoto(imageId)
+    const put = await owner.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: id, scene } })
+    expect(put.status).toBe(200)
+    const finish = await owner.request('POST', `/api/spaces/${spaceId}/move/finish`, { json: { requestId: id, sceneToken: put.data.sceneToken } })
+    expect(finish.status).toBe(200)
+    expect(finish.data).toMatchObject({ state: 'done', spaceId })
+    const commit = await owner.get(`/api/spaces/${spaceId}/commits/${finish.data.commitId}`)
+    expect(commit.data.commit.message).toBe(MOVE_COMMIT_MESSAGE)
+    expect(commit.data.scene).toEqual(scene)
+    const again = await owner.request('POST', `/api/spaces/${spaceId}/move/finish`, { json: { requestId: id, sceneToken: put.data.sceneToken } })
+    expect(again.data).toEqual(finish.data)
+    // 끝난 뒤에는 장면을 바꿀 수 없다.
+    const late = await owner.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: id, scene } })
+    expect(late.status).toBe(409)
+    expect(late.data.error).toBe('DONE')
+    const moves = await owner.get('/api/moves')
+    expect(moves.data.moves).toEqual([finish.data])
+    expect((await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data).toEqual(finish.data)
+  })
+
+  it('끝내기 전에는 장면을 다시 보내 바꿀 수 있고, 마지막에 보낸 장면이 아니면 끝내지 않는다', async () => {
+    const id = requestId()
+    const { spaceId } = (await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data
+    const first = await owner.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: id, scene: smallScene() } })
+    // 첫 장면이 들어간 뒤 방이 열려 있어도 바꾼다.
+    expect(await rooms.open(spaceId, 'main')).not.toBeNull()
+    const changed = smallScene()
+    changed.walls.w2 = { id: 'w2', levelId: LEVEL, start: { x: 0, y: 1000 }, end: { x: 3000, y: 1000 }, thickness: 100 }
+    const second = await owner.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: id, scene: changed } })
+    expect(second.status).toBe(200)
+    expect(second.data.sceneToken).not.toBe(first.data.sceneToken)
+    const stale = await owner.request('POST', `/api/spaces/${spaceId}/move/finish`, { json: { requestId: id, sceneToken: first.data.sceneToken } })
+    expect(stale.status).toBe(409)
+    expect(stale.data.error).toBe('SCENE_CHANGED')
+    const done = await owner.request('POST', `/api/spaces/${spaceId}/move/finish`, { json: { requestId: id, sceneToken: second.data.sceneToken } })
+    const commit = await owner.get(`/api/spaces/${spaceId}/commits/${done.data.commitId}`)
+    expect(Object.keys(commit.data.scene.walls).sort()).toEqual(['w1', 'w2'])
+  })
+
+  it('장면이 가리키는 이미지가 공간에 없으면 받지 않는다', async () => {
+    const id = requestId()
+    const { spaceId } = (await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data
+    // 다른 공간에 올린 이미지는 이 공간의 것이 아니다(M3-6 기준 3).
+    const elsewhere = (await other.request('POST', '/api/moves', { json: { requestId: requestId(), name: '남의 집' } })).data.spaceId
+    const foreign = await upload(other, elsewhere, png({ seed: 9 }))
+    const res = await owner.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: id, scene: sceneWithPhoto(foreign) } })
+    expect(res.status).toBe(409)
+    expect(res.data).toEqual({ error: 'MISSING_IMAGES', ids: [foreign] })
+  })
+
+  it('형식이 틀리거나 층이 없거나 너무 큰 장면은 받지 않는다', async () => {
+    const id = requestId()
+    const { spaceId } = (await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data
+    const send = (scene: unknown) => owner.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: id, scene } })
+    expect((await send({ schemaVersion: 2 })).data.error).toBe('INVALID_SCENE')
+    expect((await send({ ...smallScene(), levels: {}, walls: {} })).data.error).toBe('INVALID_SCENE')
+    expect((await send({ ...smallScene(), schemaVersion: 99 })).data.error).toBe('NEWER')
+    const big = smallScene()
+    for (let i = 0; i < 700; i++) big.walls[`x${i}`] = { id: `x${i}`, levelId: LEVEL, start: { x: i * 10, y: 5000 }, end: { x: i * 10, y: 6000 }, thickness: 100 }
+    const res = await send(big)
+    expect(res.status).toBe(422)
+    expect(res.data).toEqual({ error: 'TOO_BIG', problem: 'lines' })
+  })
+
+  it('남의 옮기기에는 장면을 넣거나 끝낼 수 없다', async () => {
+    const id = requestId()
+    const { spaceId } = (await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data
+    // 구성원이 아니면 공간이 없는 것과 같다.
+    const res = await other.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: id, scene: smallScene() } })
+    expect(res.status).toBe(404)
+    // 다른 요청 id로는 이 공간을 옮기지 않는다.
+    const wrong = await owner.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: requestId(), scene: smallScene() } })
+    expect(wrong.status).toBe(409)
+    expect(wrong.data.error).toBe('NOT_MOVING')
+  })
+
+  it('옮기던 공간을 지우면 같은 요청으로 이어 가지 않고 목록에서도 빠진다', async () => {
+    const id = requestId()
+    const { spaceId } = (await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data
+    trash.trash(spaceId, (await owner.me())!.id)
+    const res = await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })
+    expect(res.status).toBe(410)
+    expect((await owner.get('/api/moves')).data.moves).toEqual([])
+  })
+
+  it('첫 장면 요청은 기본 본문 한도(16KB)보다 커도 받는다', async () => {
+    const id = requestId()
+    const { spaceId } = (await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data
+    const scene = smallScene()
+    for (let i = 0; i < 300; i++) scene.walls[`x${i}`] = { id: `x${i}`, levelId: LEVEL, start: { x: i * 10, y: 5000 }, end: { x: i * 10 + 5, y: 5000 }, thickness: 100 }
+    expect(JSON.stringify(scene).length).toBeGreaterThan(16 * 1024)
+    const res = await owner.request('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId: id, scene } })
+    expect(res.status).toBe(200)
+  })
+
+  it('로그인 상태는 로그인하지 않아도 200으로 알린다', async () => {
+    const anonymous = new Browser(h)
+    expect(await anonymous.get('/api/session')).toMatchObject({ status: 200, data: { user: null } })
+    const me = await owner.get('/api/session')
+    expect(me.data.user).toMatchObject({ name: 'owner', email: 'owner@example.com' })
+  })
+})

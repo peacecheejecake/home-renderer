@@ -8,6 +8,7 @@ import { createDiskImageFiles } from './images/files.ts'
 import { combineReferences } from './images/service.ts'
 import { loadHistoryConfig } from './history/config.ts'
 import { historyRoutes } from './history/routes.ts'
+import { moveRoutes } from './moves/routes.ts'
 import { HistoryService, historyFirstScene } from './history/service.ts'
 import { createHistoryStores } from './history/store.ts'
 import { SpaceTrash } from './history/trash.ts'
@@ -56,6 +57,7 @@ const app = createServerApp({
     ...historyRoutes({ history, trash, rooms, linkView: linkCommitView(storage.images) })(deps),
     ...sharingRoutes({ sharing, log })(deps),
     ...memos.routes(),
+    ...moveRoutes({ db: store.db, rooms, history, images: storage.images })(deps),
   ],
   live: rooms.handler, liveRoutes: [memos.live], liveMaxPayload: rooms.limits.maxMessageBytes,
 })

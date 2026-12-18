@@ -33,6 +33,8 @@ export async function serveVariant(page: Pick<Page, 'route'>, name: string) {
   const out = outOf(name)
   await page.route(/^http:\/\/localhost:/, async (route) => {
     const path = new URL(route.request().url()).pathname
+    // 서버 요청(M3-13)은 바꾸지 않고 그대로 보낸다.
+    if (/^\/(api|auth)\//.test(path)) return route.fallback()
     const file = resolve(out, path === '/' ? 'index.html' : `.${path}`)
     try {
       await route.fulfill({ body: await readFile(file), contentType: types[extname(file)] ?? 'application/octet-stream' })

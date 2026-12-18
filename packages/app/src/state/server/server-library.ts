@@ -1,0 +1,140 @@
+import type { LibraryPhoto, LibraryStore } from '@home-renderer/furniture'
+import type { CropRect, PhotoInput } from '@home-renderer/furniture/ui'
+import type { FilePicker } from '@home-renderer/platform'
+import { createHttpLibraryStore } from '@home-renderer/server/library-client'
+import { UserError, errorMessage } from '../errors.ts'
+import { cropImage } from '../library-photos.ts'
+import { OfflineError, ServerError, type ServerApi } from './api.ts'
+
+/** 라이브러리 사진의 긴 변. 서버 한도(LIBRARY_IMAGE_LIMITS)와 이 기기의 라이브러리(LibraryPhotos)와 같다. */
+const PHOTO_SIDE = 2048
+/** 서명한 주소는 한 시간 쓴다(M3-6). 조금 일찍 새로 받는다. */
+const URL_REFRESH_MS = 50 * 60 * 1000
+
+/**
+ * 로그인한 사람의 서버 라이브러리(M3-13). 가구는 createHttpLibraryStore, 사진은 서버의 내 라이브러리 이미지 경로를 쓴다.
+ * 서버 집(M3-14)의 가구 화면에 넣는다. 이 기기에만 있는 집은 사진을 이 기기에 두어야 하므로 계속 이 기기의 라이브러리를 쓴다.
+ * 서버 집에 가구를 놓을 때는 사본의 대표 사진을 attach로 공간에 먼저 잇는다(M3-6).
+ */
+export class ServerLibrary {
+  readonly store: LibraryStore
+  readonly photos: ServerLibraryPhotos
+  private readonly api: ServerApi
+
+  constructor(api: ServerApi, files: FilePicker, onFailed: (name: string, message: string) => void = () => {}) {
+    this.api = api
+    this.store = createHttpLibraryStore({ baseUrl: api.baseUrl, fetch: api.fetch })
+    this.photos = new ServerLibraryPhotos(api, files, onFailed)
+  }
+
+  /** 내 라이브러리의 사진을 서버 공간에 잇는다. 이어진 id를 돌려준다. 내 라이브러리에 없는 사진은 빠진다. */
+  attach(spaceId: string, imageIds: readonly string[]): Promise<string[]> {
+    return this.api.attachImages(spaceId, imageIds)
+  }
+}
+
+/** 서버 라이브러리의 사진 입력(furniture/ui PhotoInput). */
+export class ServerLibraryPhotos implements PhotoInput {
+  private readonly api: ServerApi
+  private readonly files: FilePicker
+  private readonly onFailed: (name: string, message: string) => void
+  private readonly urls = new Map<string, { url: string | null; at: number }>()
+  private readonly wanted = new Set<string>()
+  private readonly listeners = new Set<() => void>()
+  private scheduled = false
+
+  constructor(api: ServerApi, files: FilePicker, onFailed: (name: string, message: string) => void) {
+    this.api = api
+    this.files = files
+    this.onFailed = onFailed
+  }
+
+  subscribe = (listener: () => void) => {
+    this.listeners.add(listener)
+    return () => { this.listeners.delete(listener) }
+  }
+
+  /** 읽는 중이면 undefined, 서버의 내 라이브러리에 없으면 null. 한꺼번에 물은 것은 한 요청으로 받는다. */
+  url = (imageId: string): string | null | undefined => {
+    const known = this.urls.get(imageId)
+    if (!known || Date.now() - known.at > URL_REFRESH_MS) this.request(imageId)
+    return known?.url
+  }
+
+  private request(imageId: string) {
+    this.wanted.add(imageId)
+    if (this.scheduled) return
+    this.scheduled = true
+    queueMicrotask(() => {
+      this.scheduled = false
+      const ids = [...this.wanted]
+      this.wanted.clear()
+      // 같은 사진을 받는 중에 다시 묻지 않게 먼저 적어 둔다. 실패하면 지워 다음에 다시 묻는다.
+      const now = Date.now()
+      for (const id of ids) if (!this.urls.has(id)) this.urls.set(id, { url: null, at: now })
+      this.api.imageUrls(null, ids).then((result) => {
+        for (const id of ids) {
+          const entry = result[id]
+          this.urls.set(id, { url: entry?.status === 'ok' ? this.api.baseUrl + entry.url : null, at: now })
+        }
+        for (const listener of [...this.listeners]) listener()
+      }, () => {
+        for (const id of ids) if (this.urls.get(id)?.url === null) this.urls.delete(id)
+      })
+    })
+  }
+
+  /** 고른 사진을 다시 그려(메타데이터 없음) 서버에 올린다. 올리지 못한 사진은 알리고 건너뛴다. */
+  pick = async (): Promise<LibraryPhoto[]> => {
+    const list = await this.files.pick({ accept: ['image/*', '.heic', '.heif'], multiple: true })
+    const stored: LibraryPhoto[] = []
+    let first: unknown = null
+    for (const file of list) {
+      try {
+        const { convertImageFile } = await import('@home-renderer/floorplan')
+        const { blob, width, height } = await convertImageFile(file, { maxSide: PHOTO_SIDE })
+        stored.push({ imageId: await this.upload(blob), width, height })
+      } catch (error) {
+        first ??= error
+        this.onFailed(file.name, serverMessage(error))
+      }
+    }
+    if (stored.length === 0 && first !== null) throw new UserError(serverMessage(first), { cause: first })
+    return stored
+  }
+
+  crop = async (photo: LibraryPhoto, rect: CropRect): Promise<LibraryPhoto> => {
+    const url = (await this.api.imageUrls(null, [photo.imageId]))[photo.imageId]
+    if (url?.status !== 'ok') throw new UserError('사진을 찾을 수 없습니다.')
+    let blob: Blob
+    try {
+      const res = await this.api.fetch(this.api.baseUrl + url.url, { credentials: 'same-origin' })
+      if (!res.ok) throw new ServerError(res.status, 'IMAGE')
+      blob = await res.blob()
+    } catch (cause) {
+      throw new UserError('사진을 받지 못했습니다. 연결을 확인해 주세요.', { cause })
+    }
+    const cropped = await cropImage(blob, photo, rect)
+    return { imageId: await this.upload(cropped.blob), width: cropped.width, height: cropped.height }
+  }
+
+  private async upload(blob: Blob): Promise<string> {
+    const id = await this.api.uploadImage(null, blob)
+    this.urls.delete(id)
+    return id
+  }
+}
+
+/** 서버 요청의 오류를 화면 문구로 바꾼다. */
+export function serverMessage(error: unknown): string {
+  if (error instanceof OfflineError) return '서버에 닿지 못했습니다. 연결을 확인한 뒤 다시 시도해 주세요.'
+  if (error instanceof ServerError) {
+    if (error.status === 401) return '로그인이 풀렸습니다. 다시 로그인해 주세요.'
+    if (error.status === 429) return '잠시 요청이 많습니다. 조금 뒤에 다시 시도해 주세요.'
+    if (error.code === 'METADATA') return '위치 같은 부가 정보가 든 이미지라 서버가 받지 않았습니다.'
+    if (error.code === 'TOO_LARGE') return '서버에 올리기에는 너무 큰 이미지입니다.'
+    if (error.status >= 500) return '서버에 문제가 생겼습니다. 잠시 뒤 다시 시도해 주세요.'
+    return '서버가 요청을 받지 않았습니다.'
+  }
+  return errorMessage(error)
+}

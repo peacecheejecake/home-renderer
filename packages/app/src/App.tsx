@@ -15,8 +15,9 @@ import { Guard } from './ui/Guard.tsx'
 import { Modal } from './ui/Modal.tsx'
 import { Start } from './ui/Start.tsx'
 import { Notices, notify, notifyError } from './ui/toasts.tsx'
+import type { ServerSide } from './ui/Server.tsx'
 
-export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platform }) {
+export function App({ desk, server, createMemory }: { desk: Desk; server: ServerSide; createMemory(): Platform }) {
   const workspace = useStore(desk.workspace)
   const { platform, temporary } = workspace
   const open = useStore(desk)
@@ -115,7 +116,7 @@ export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platfo
               <p>{state.problem}</p>
               <button type="button" className="main" onClick={() => { location.hash = routeOf(null) }}>내 집 목록으로</button>
             </div>
-          ) : <Start key={String(temporary)} desk={desk} onWorkWithoutSaving={() => desk.workWithoutSaving(createMemory())} onCreate={create} onOpen={(id) => { location.hash = routeOf(id) }} />}
+          ) : <Start key={String(temporary)} desk={desk} server={server} onWorkWithoutSaving={() => desk.workWithoutSaving(createMemory())} onCreate={create} onOpen={(id) => { location.hash = routeOf(id) }} />}
       </Guard>
       <DialogGuard current={leaving} onClose={() => setLeaving(null)}>
         {leaving === 'busy' && open && (

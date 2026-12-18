@@ -396,3 +396,10 @@ input[role=switch]:checked::after { left: 18px; }
   .three-bar { left: 8px; top: 8px; }
   .upload-guide { display: none; }
 }
+
+/* 서버의 집(M3-13) */
+.server { display: grid; gap: 10px; }
+.server > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.server-account { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.server-homes .home-open { cursor: default; }
+.move-contents, .move-problems { margin: 0; padding-left: 20px; display: grid; gap: 4px; }

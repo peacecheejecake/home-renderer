@@ -157,7 +157,11 @@ export function authRoutes(deps: AppDeps, log: (event: string, detail?: Record<s
             .map(([k, v]) => `<input type="hidden" name="${k}" value="${escapeHtml(v)}">`).join('')
           return {
             status: 200,
-            headers: { 'content-security-policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'" },
+            headers: {
+              'content-security-policy': "default-src 'none'; form-action 'self'; frame-ancestors 'none'",
+              // no-referrer(기본)면 브라우저가 이 양식의 POST에 Origin: null을 붙여 BAD_ORIGIN으로 막힌다(M3-13에서 발견).
+              'referrer-policy': 'same-origin',
+            },
             html: page('가짜 로그인(시험용)', `<h1>가짜 로그인(시험용)</h1>
 <p>개발과 시험에서만 나오는 화면입니다.</p>
 <form method="post" action="/auth/fake/authorize">${hidden}

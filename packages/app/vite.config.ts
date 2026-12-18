@@ -7,6 +7,17 @@ const root = import.meta.dirname
 const packages = resolve(root, '..')
 const port = Number(process.env.PORT ?? 5304)
 
+/**
+ * 서버(packages/server). 앱과 같은 출처로 묶어 로그인 쿠키가 그대로 붙게 한다(M3-5에서 정함).
+ * 서버의 HOME_RENDERER_PUBLIC_ORIGIN과 HOME_RENDERER_APP_ORIGIN은 이 앱의 주소로 둔다(로그인 콜백도 이 주소로 온다).
+ */
+const serverTarget = process.env.HOME_RENDERER_SERVER ?? 'http://127.0.0.1:5331'
+// changeOrigin을 켜지 않는다. 서버가 Origin 머리글로 다른 사이트의 쓰기 요청을 막으므로 브라우저가 보낸 값을 그대로 넘긴다.
+const proxy = {
+  '/api': { target: serverTarget, ws: true },
+  '/auth': { target: serverTarget },
+}
+
 /** 이 컴퓨터의 에이전트 연결 프로그램(pnpm mcp). 주소까지 같은 이 연결 하나만 허용한다. 사용자가 켜야 연결한다. */
 const agentLink = 'ws://127.0.0.1:5310/app'
 
@@ -44,6 +55,7 @@ export default defineConfig({
     port, strictPort: true,
     // 기본값은 저장소 전체라서 samples/의 개인 사진까지 주소로 열린다.
     fs: { allow: [packages, resolve(packages, '../node_modules')] },
+    proxy,
   },
-  preview: { port, strictPort: true },
+  preview: { port, strictPort: true, proxy },
 })

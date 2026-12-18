@@ -72,6 +72,8 @@ export const homeImages = ({ scene, agent }: Pick<Home, 'scene' | 'agent'>): str
 export function imagesInDocument({ name, data }: { name: string; data: unknown }): string[] {
   if (name.startsWith(LIBRARY_PREFIX)) return fromLibraryDocument(data, name.slice(LIBRARY_PREFIX.length)).photos.map((p) => p.imageId)
   if (name === LIBRARY_LOG) return logImages(data)
+  // 서버로 옮기기의 진행 기록(server/move.ts)은 이미지를 가리키지 않는다.
+  if (name.startsWith('move:')) return []
   if (!name.startsWith(PREFIX)) throw new Error(`${name}: 모르는 문서입니다`)
   return homeImages(parseHome(data))
 }

@@ -15,6 +15,7 @@ import { SpaceTrash } from '../src/history/trash.ts'
 import { RoomManager } from '../src/rooms/manager.ts'
 import { sharingRoutes } from '../src/sharing/routes.ts'
 import { SharingService } from '../src/sharing/service.ts'
+import { moveRoutes } from '../src/moves/routes.ts'
 
 type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
 const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
@@ -247,6 +248,22 @@ const TABLE: Record<string, Case> = {
   },
   'POST /api/share/join': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/share/join' }), expect: signedIn },
   'POST /api/share/forget': { access: { kind: 'public' }, request: () => ({ path: '/api/share/forget', json: {} }), expect: everyone },
+  'GET /api/session': { access: { kind: 'public' }, request: () => ({ path: '/api/session' }), expect: everyone },
+  'GET /api/moves': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/moves' }), expect: signedIn },
+  'POST /api/moves': {
+    access: { kind: 'signedIn' }, request: () => ({ path: '/api/moves', json: { requestId: `move-request-${++seed}`, name: '옮긴 집' } }), expect: signedIn,
+  },
+  // 옮기는 사람이 아니면 처리기가 409(NOT_MOVING)로 답한다. 권한 판정은 쓰기 권한이다.
+  'POST /api/spaces/:spaceId/move/scene': {
+    access: { kind: 'space', action: 'edit' },
+    request: (s) => ({ path: `/api/spaces/${s}/move/scene`, json: { requestId: `move-request-${++seed}`, scene: {} } }),
+    expect: writers,
+  },
+  'POST /api/spaces/:spaceId/move/finish': {
+    access: { kind: 'space', action: 'edit' },
+    request: (s) => ({ path: `/api/spaces/${s}/move/finish`, json: { requestId: `move-request-${++seed}`, sceneToken: 'a'.repeat(64) } }),
+    expect: writers,
+  },
   'GET /api/trash': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/trash' }), expect: signedIn },
   'POST /api/trash/:spaceId/restore': {
     // 휴지통의 공간은 소유자만 되살린다. 아닌 사람에게는 없는 공간과 같다.
@@ -397,7 +414,9 @@ beforeEach(async () => {
       trash = new SpaceTrash({ db: store.db, now })
       sharing = new SharingService({ db: store.db, now })
       const share = sharingRoutes({ sharing, openPerMinute: 100_000 })
-      return (deps) => [...historyRoutes({ history, trash, rooms })(deps), ...share(deps)]
+      const historyPart = historyRoutes({ history, trash, rooms })
+      const movePart = moveRoutes({ db: store.db, rooms, history, images: { status: (spaceId, id) => h.storage.images.status(spaceId, id) } })
+      return (deps) => [...historyPart(deps), ...share(deps), ...movePart(deps)]
     },
   })
 })

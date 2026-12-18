@@ -13,6 +13,7 @@ import { CLOSE_FORBIDDEN, LiveConnections, type LiveContext, type LiveHandler } 
 import { authRoutes } from './routes/auth.ts'
 import { cookieNames, type AppDeps } from './routes/deps.ts'
 import { accountRoutes } from './routes/spaces.ts'
+import { sessionRoutes } from './routes/session.ts'
 import type { ServerStore, Session, User } from './store.ts'
 import type { SharingHooks } from './sharing/hooks.ts'
 import { hashToken } from './tokens.ts'
@@ -85,7 +86,7 @@ export function createServerApp(options: ServerOptions): ServerApp {
   const loginLimiter = new RateLimiter(options.loginRatePerMinute ?? 30, 60_000, now)
 
   const router = new Router<Route>((r) => `${r.method} ${r.path}`)
-  for (const route of [...authRoutes(deps, log), ...accountRoutes(deps), ...(options.routes?.(deps) ?? [])]) {
+  for (const route of [...authRoutes(deps, log), ...accountRoutes(deps), ...sessionRoutes(), ...(options.routes?.(deps) ?? [])]) {
     checkAccess(route.path, route.access)
     router.add(route)
   }

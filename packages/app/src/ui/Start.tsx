@@ -17,6 +17,7 @@ import { LicensesDialog } from './Licenses.tsx'
 import { Modal } from './Modal.tsx'
 import { formatTime } from './time.ts'
 import { UploadDialog, pickPlan } from './UploadDialog.tsx'
+import { LibraryMoveDialog, MoveDialog, ServerSection, useServerHomes, type ServerSide } from './Server.tsx'
 import { notify, notifyError } from './toasts.tsx'
 
 const formatSize = (bytes: number) =>
@@ -34,10 +35,11 @@ const leftovers: Record<ImageReport['state'], string> = {
 /** 두 번 누르기로 보는 간격(ms) */
 const DOUBLE_PRESS = 700
 
-type Dialog = { type: 'rename' | 'delete'; home: HomeSummary } | { type: 'upload'; file: File } | { type: 'licenses' } | null
+type Dialog = { type: 'rename' | 'delete' | 'move'; home: HomeSummary } | { type: 'upload'; file: File } | { type: 'licenses' } | { type: 'library' } | null
 
-export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
+export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
   desk: Desk
+  server: ServerSide
   onWorkWithoutSaving(): void
   onCreate(home: Home, images?: ImageUrls, tool?: OpenHome['tool']): void
   onOpen(id: string): void
@@ -47,11 +49,14 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
   const [problem, setProblem] = useState<{ text: string; blocked: boolean } | null>(null)
   const [dialog, setDialog] = useState<Dialog>(null)
   const [restoring, setRestoring] = useState(false)
-  const { platform, cleanup, temporary } = useStore(desk.workspace)
+  const { platform, cleanup, temporary, library } = useStore(desk.workspace)
   const { documents, assets, files } = platform
   const stored = useStore(cleanup)
   const agent = useAgentLink()
   const { enabled: agentOn } = useStore(agentSettings)
+  const remote = useServerHomes(server, documents)
+  // 저장하지 않는 창의 집은 옮기기 기록을 남길 수 없어 옮기지 않는다.
+  const canMove = remote.account.status === 'signedIn' && !temporary
 
   const reload = () => listHomes(documents).then((list) => {
     setHomes(list)
@@ -68,6 +73,8 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
     const onFocus = () => {
       void refresh()
       desk.clean()
+      // 다른 탭에서 로그인하거나 로그아웃했을 수 있다.
+      void server.account.refresh()
     }
     window.addEventListener('focus', onFocus)
     // 목록이 떠 있지 않던 동안 시작한 일(백업 불러오기)이나 에이전트가 만들고 고친 집도 나타나게 한다.
@@ -172,8 +179,16 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
               <li key={item.id} data-latest={index === 0 || undefined}>
                 <button type="button" className="home-open" disabled={!item.home} onClick={() => onOpen(item.id)}>
                   <b>{item.home?.title ?? '열 수 없는 집'}</b>
-                  <span>{item.home ? `방 ${item.home.rooms}개 · ` : '저장된 내용이 손상되었습니다 · '}{formatTime(item.updatedAt)} {temporary ? '고침' : '저장'}</span>
+                  <span>
+                    {item.home ? `방 ${item.home.rooms}개 · ` : '저장된 내용이 손상되었습니다 · '}{formatTime(item.updatedAt)} {temporary ? '고침' : '저장'}
+                    {remote.records.get(item.id)?.state === 'done' ? (remote.homes && !remote.homes.some((h) => h.id === remote.records.get(item.id)?.spaceId) ? ' · 서버로 옮겼으나 서버에서 지워짐' : ' · 서버로 옮김') : remote.records.get(item.id)?.state === 'started' ? ' · 서버로 옮기다 멈춤' : ''}
+                  </span>
                 </button>
+                {item.home && canMove && (
+                  <button type="button" aria-label={`${item.home.title} 서버로 ${remote.records.get(item.id)?.state === 'done' ? '다시 ' : ''}옮기기`} onClick={() => setDialog({ type: 'move', home: item })}>
+                    {remote.records.get(item.id)?.state === 'started' ? '이어서 옮기기' : remote.records.get(item.id)?.state === 'done' ? '다시 옮기기' : '서버로'}
+                  </button>
+                )}
                 {item.home && <button type="button" aria-label={`${item.home.title} 이름 바꾸기`} onClick={() => setDialog({ type: 'rename', home: item })}>이름</button>}
                 <button type="button" aria-label={`${item.home?.title ?? '열 수 없는 집'} 지우기`} onClick={() => setDialog({ type: 'delete', home: item })}>지우기</button>
               </li>
@@ -205,8 +220,10 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
         </section>
       )}
 
+      {!temporary && <ServerSection server={server} state={remote} onMoveLibrary={() => setDialog({ type: 'library' })} />}
+
       <footer>
-        <p>만든 집과 사진은 {temporary ? '이 창의 메모리에만 있고' : '이 기기의 브라우저에만 저장되고'} {agentOn ? '앱이 따로 보내지 않습니다. 에이전트 연결을 켜 두었으므로 사진을 뺀 집 정보는 에이전트의 AI 서비스로 전송될 수 있습니다.' : '밖으로 보내지 않습니다.'} 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>
+        <p>만든 집과 사진은 {temporary ? '이 창의 메모리에만 있고' : '이 기기의 브라우저에만 저장되고'} {agentOn ? '앱이 따로 보내지 않습니다. 에이전트 연결을 켜 두었으므로 사진을 뺀 집 정보는 에이전트의 AI 서비스로 전송될 수 있습니다.' : '밖으로 보내지 않습니다.'}{!temporary && ' 로그인한 뒤 ‘서버로 옮기기’를 고른 집만 서버로 보냅니다.'} 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>
         {stored && !temporary && (
           <p>
             {stored.count === 0 ? '이 기기에 저장된 이미지가 없습니다.' : `이 기기에 저장된 이미지: ${stored.count}장, ${formatSize(stored.bytes)}.`}
@@ -223,6 +240,26 @@ export function Start({ desk, onWorkWithoutSaving, onCreate, onOpen }: {
       <DialogGuard current={dialog} onClose={() => setDialog(null)}>
         {dialog?.type === 'upload' && <UploadDialog file={dialog.file} onDone={startFromPlan} onCancel={() => setDialog(null)} />}
         {dialog?.type === 'licenses' && <LicensesDialog onClose={() => setDialog(null)} />}
+        {dialog?.type === 'move' && (
+          <MoveDialog server={server} documents={documents} assets={assets} homeId={dialog.home.id} moved={remote.records.get(dialog.home.id)}
+            onClose={() => {
+              setDialog(null)
+              void remote.reload()
+              desk.clean()
+            }}
+            onDone={() => {
+              setDialog(null)
+              void remote.reload()
+              // 옮기며 다시 저장한 이미지(메타데이터를 뺀 것)는 이 기기의 집이 쓰지 않으므로 정리한다.
+              desk.clean()
+            }} />
+        )}
+        {dialog?.type === 'library' && (
+          <LibraryMoveDialog server={server} local={library.store} assets={assets} files={files} onClose={() => {
+            setDialog(null)
+            desk.clean()
+          }} />
+        )}
         {dialog?.type === 'rename' && (
           <RenameDialog title={dialog.home.home!.title} onClose={() => setDialog(null)} onRename={async (title) => {
             try {
