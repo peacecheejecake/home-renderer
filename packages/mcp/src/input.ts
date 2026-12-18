@@ -245,8 +245,13 @@ const isVaried = (text: string) => {
   const hex = text.toLowerCase().replaceAll('-', '')
   return new Set(hex).size >= 8 && !RUNS.some((run) => hex.includes(run))
 }
+/**
+ * 숫자만으로 된 번호. 타임스탬프는 나노초도 19자리라 그보다 길면 번호가 아니다.
+ * 16진 무작위 값(예: 24자)도 가끔 숫자만으로 나오므로, 20자리 이상에 숫자가 고루 섞였으면 무작위 값으로 본다.
+ */
+const isNumber = (text: string) => /^\d*$/.test(text) && (text.length < 20 || new Set(text).size < 5)
 /** "1", "req-1", "edit_home-12"처럼 낱말과 번호로만 된 id. 이름이 같은 다른 에이전트(창 두 개)도 같은 것을 고르기 쉽다. */
-const isCounter = (text: string) => /^\d*$/.test(text) || text.split(/[^\p{L}\p{N}]+/u).every((word) => /^\p{L}*\d{0,4}$/u.test(word))
+const isCounter = (text: string) => isNumber(text) || text.split(/[^\p{L}\p{N}]+/u).every((word) => /^\p{L}*\d{0,4}$/u.test(word))
 const isRequestId = (text: string) => !COPIED_IDS.has(text.toLowerCase().replaceAll('-', ''))
   && (UUID_SHAPE.test(text) ? isVaried(text) : text.length >= 8 && !isCounter(text))
 const requestId = z.string().max(100)

@@ -326,7 +326,17 @@ describe('요청 id', () => {
 
   it('무작위 값이 들어 있으면 받는다', () => {
     for (const good of ['x7k2m9qd', 'kitchen-k3f9x2ab', '침실-9f3kq7zp', '01jf8z6m3k9q']) expect(problem(good), good).toBeNull()
+    // 안내하는 모양(UUID)을 새로 만들어 쓴다. 이 패키지의 타입에는 Web Crypto가 없어 전역에서 꺼낸다.
+    const { crypto } = globalThis as unknown as { crypto: { randomUUID(): string } }
+    for (let i = 0; i < 1000; i++) expect(problem(crypto.randomUUID())).toBeNull()
+    // 16진 24자 무작위 값도 받는다. 가끔 숫자만으로 나오는 경우는 아래 시험이 정해 둔 값으로 본다.
     for (let i = 0; i < 1000; i++) expect(problem(createId())).toBeNull()
+  })
+
+  it('16진 무작위 값이 숫자만으로 나와도 받고, 타임스탬프 같은 번호는 거절한다', () => {
+    // 16진 24자가 숫자만으로 나올 확률은 (10/16)^24, 약 7만 분의 1이다.
+    for (const good of ['348291057361849205738164', '90817263540918273645']) expect(problem(good), good).toBeNull()
+    for (const bad of ['1734400000000', '1734400000000000000', '00000000000000000000', '12121212121212121212']) expect(problem(bad), bad).not.toBeNull()
   })
 
   it('안내는 UUID를 새로 만들라고 하고, 앞서 안내하던 예는 내놓지 않는다', () => {

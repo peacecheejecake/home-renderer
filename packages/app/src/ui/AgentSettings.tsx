@@ -31,8 +31,9 @@ export default function AgentSettings({ link, onClose }: { link: AgentLinkSwitch
         <h3 id="agent-sends">무엇이 어디로 가나요?</h3>
         <p>에이전트가 집을 볼 때 <b>집 정보가 그 에이전트의 AI 서비스로 전송됩니다.</b> Claude Code라면 Anthropic, Codex라면 OpenAI입니다.</p>
         <ul>
-          <li><b>보내는 것:</b> 이 브라우저에 있는 모든 집의 이름, 방·벽·문·창·설비의 이름과 크기, 위치, 색</li>
-          <li><b>보내지 않는 것:</b> 사진과 평면도 그림. 있다는 사실만 알립니다.</li>
+          <li><b>보내는 것:</b> 이 브라우저에 있는 모든 집의 이름, 방·벽·문·창·설비·가구의 이름과 크기, 위치, 색. 가구 라이브러리의 이름, 치수, 옵션, 비고, 링크</li>
+          <li><b>에이전트가 요청하면 보내는 것:</b> 앱이 그린 평면도, 입면도, 3D 이미지. 방과 가구의 이름과 치수가 들어 있습니다.</li>
+          <li><b>보내지 않는 것:</b> 올린 공간 사진, 평면도 원본 그림, 가구 사진. 있다는 사실만 알립니다.</li>
         </ul>
       </section>
       <fieldset className="agent-mode">
