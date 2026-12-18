@@ -6,8 +6,9 @@ import { promisify } from 'node:util'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { claudeCommand, codexConfig } from '../../server/guide.ts'
 import { configDir } from '../../server/store.ts'
+import { freePort } from './port.ts'
 
-const PORT = 5321
+const PORT = await freePort()
 const main = resolve(import.meta.dirname, '../../server/main.ts')
 const exec = promisify(execFile)
 let root = ''

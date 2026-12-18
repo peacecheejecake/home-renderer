@@ -2,6 +2,7 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { expect, test, type Page } from '@playwright/test'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -9,18 +10,22 @@ import { rid } from '../test/helpers.ts'
 import { MemoryConnection, runTool } from '../src/index.ts'
 import { startProgram, type Program } from '../server/program.ts'
 import { Store } from '../server/store.ts'
+import { freePort } from '../test/server/port.ts'
 
-const [PORT, APP, EVIL] = [5325, 5326, 5327]
+// 프로그램은 같은 포트에 다시 켜므로 미리 받아 두고, 페이지 서버는 띄운 뒤 받은 포트를 쓴다.
+const PORT = await freePort()
+let APP: number
+let EVIL: number
 const source = resolve(import.meta.dirname, '../src/link')
 
 /** 앱 쪽 연결 코드를 브라우저에서 그대로 쓰는 빈 페이지. 묶지 않고 형식만 지운다. */
-function serve(port: number): Promise<Server> {
+function serve(): Promise<Server> {
   const server = createServer((request, response) => {
     const file = /^\/(index|protocol)\.ts$/.exec(request.url ?? '')?.[0]
     if (file) response.writeHead(200, { 'Content-Type': 'text/javascript' }).end(stripTypeScriptTypes(readFileSync(join(source, file), 'utf8')))
     else response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end('<!doctype html><title>시험</title>')
   })
-  return new Promise((done) => server.listen(port, '127.0.0.1', () => done(server)))
+  return new Promise((done) => server.listen(0, '127.0.0.1', () => done(server)))
 }
 
 let pages: Server[]
@@ -31,7 +36,12 @@ let logs: string[]
 let connection: MemoryConnection
 
 const start = async () => { program = await startProgram({ port: PORT, store, origins: [`http://localhost:${APP}`, `http://127.0.0.1:${APP}`], log: (text) => logs.push(text) }) }
-test.beforeAll(async () => { pages = [await serve(APP), await serve(EVIL)] })
+test.beforeAll(async () => {
+  const [app, evil] = [await serve(), await serve()]
+  pages = [app, evil]
+  APP = (app.address() as AddressInfo).port
+  EVIL = (evil.address() as AddressInfo).port
+})
 test.afterAll(() => { for (const server of pages) { server.close(); server.closeAllConnections() } })
 test.beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), 'home-renderer-e2e-'))
