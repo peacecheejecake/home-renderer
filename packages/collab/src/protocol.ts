@@ -60,6 +60,11 @@ export interface Hello {
   /** 빈틈없이 받은 마지막 확정 번호. 처음이면 0 */
   lastSeq: number
   epoch: number
+  /**
+   * 장면이 없어(처음 열었고 브라우저에 저장된 장면도 없다) 확정 목록 대신 장면 전체가 필요하다.
+   * lastSeq 0의 장면을 클라이언트가 모르므로 seq 1부터 다시 보내 주는 것으로는 이을 수 없다.
+   */
+  snapshot?: true
 }
 
 export type ClientMessage = Submit | Hello
@@ -109,7 +114,7 @@ export interface Welcome {
   seq: number
   /** 이 클라이언트의 묶음 중 처리를 끝낸(적용했거나 거절한) 마지막 번호. 이 이하의 대기 묶음은 다시 보내지 않는다. */
   lastOpNo: number
-  /** lastSeq 뒤의 확정. 기록이 지워져 이을 수 없거나 세대가 다르면 비우고 snapshot을 준다. */
+  /** lastSeq 뒤의 확정. 기록이 지워져 이을 수 없거나, 세대가 다르거나, hello.snapshot이면 비우고 snapshot을 준다. */
   confirms: Confirm[]
   snapshot?: { seq: number; scene: Scene }
   /** 끊긴 사이 거절된 이 클라이언트의 묶음. 최근 COLLAB_LIMITS.recentRejects개까지 */
@@ -153,7 +158,7 @@ const actorSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('agent'), name: z.string().trim().min(1).max(COLLAB_LIMITS.label) }),
 ])
 const helloSchema = z.strictObject({
-  type: z.literal('hello'), protocol: count, clientId: id, lastSeq: count, epoch: count,
+  type: z.literal('hello'), protocol: count, clientId: id, lastSeq: count, epoch: count, snapshot: z.literal(true).optional(),
 })
 const submitSchema = z.strictObject({
   type: z.literal('submit'),

@@ -1,0 +1,6 @@
+// 기본 진입점과 시험용 진입점은 DOM 타입 없이 Node(서버)에서 타입 검사되어야 한다. 브라우저 전용은 src/browser.ts에 둔다.
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "types": ["node"] },
+  "files": ["src/index.ts", "src/testing/index.ts"]
+}

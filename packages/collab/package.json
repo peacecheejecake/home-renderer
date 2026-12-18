@@ -4,11 +4,16 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./browser": "./src/browser.ts",
+    "./testing": "./src/testing/index.ts"
   },
   "scripts": {
+    "demo": "vite demo",
     "test": "vitest run",
-    "typecheck": "tsc -p ."
+    "test:browser": "playwright test",
+    "fuzz": "node scripts/fuzz.ts",
+    "typecheck": "tsc -p . && tsc -p tsconfig.core.json && tsc -p tsconfig.node.json"
   },
   "dependencies": {
     "@home-renderer/scene-core": "workspace:*",
@@ -16,6 +21,12 @@
   },
   "devDependencies": {
     "typescript": "^7.0.2",
-    "vitest": "^5.1.2"
+    "vitest": "^5.1.2",
+    "fake-indexeddb": "^6.2.9",
+    "@playwright/test": "1.64.0",
+    "@types/node": "^24.19.5",
+    "@types/ws": "8.18.2",
+    "vite": "8.4.4",
+    "ws": "8.23.3"
   }
 }
