@@ -2,6 +2,7 @@ import { PROTOCOL_VERSION, type BatchKind, type ServerMessage, type Submit, type
 import type { PatchChange, Scene, WireChange } from '@home-renderer/scene-core'
 import { WebSocket } from 'ws'
 import type { RoomLimits } from '../../src/rooms/limits.ts'
+import type { DiskGate } from '../../src/ops/disk.ts'
 import { RoomManager, type FirstScene } from '../../src/rooms/manager.ts'
 import { Browser, fixture, startServer, type Harness } from '../helpers.ts'
 
@@ -31,9 +32,10 @@ export interface RoomHarness {
 }
 
 /** 실시간 방을 붙인 시험 서버. 공간의 main 작업본은 firstScene(기본 smallScene)으로 만든다. */
-export async function startRooms(options: { limits?: Partial<RoomLimits>; firstScene?: FirstScene } = {}): Promise<RoomHarness> {
+export async function startRooms(options: { limits?: Partial<RoomLimits>; firstScene?: FirstScene; disk?: DiskGate } = {}): Promise<RoomHarness> {
   let manager: RoomManager | undefined
   const h = await startServer({
+    ...(options.disk && { disk: options.disk }),
     live: (socket, ctx) => manager!.handler(socket, ctx),
     ...(options.limits?.maxMessageBytes !== undefined && { extra: { liveMaxPayload: options.limits.maxMessageBytes } }),
   })

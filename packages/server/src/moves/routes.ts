@@ -8,6 +8,7 @@ import type { HistoryService } from '../history/service.ts'
 import { BIG_BODY_SLOTS, BIG_BODY_TIMING, BodySlots, readBody, type BodyTiming } from '../http/io.ts'
 import { HttpError, type Reply, type RequestContext, type Route } from '../http/router.ts'
 import type { ImageService } from '../images/service.ts'
+import type { DiskGate } from '../ops/disk.ts'
 import type { RoomManager } from '../rooms/manager.ts'
 import type { AppDeps } from '../routes/deps.ts'
 import { spaceName } from '../routes/spaces.ts'
@@ -92,6 +93,8 @@ export interface MoveRouteOptions {
   history: HistoryService
   /** 장면이 가리키는 이미지가 공간에 있는지 본다. */
   images: Pick<ImageService, 'status'>
+  /** 디스크가 부족하면 첫 장면을 받지 않는다(M3-17 기준 4). 없으면 늘 받는다. */
+  disk?: DiskGate
 }
 
 /** 한 옮기기의 장면 넣기와 끝내기는 하나씩 한다. */
@@ -214,6 +217,7 @@ export function moveRoutes(options: MoveRouteOptions): (deps: AppDeps) => Route[
         const early = owned(ctx, id.data)
         if (!early) return notMoving
         if (early.state === 'done') return { status: 409, json: { error: 'DONE' } }
+        if (options.disk && !options.disk.allowsUploads()) return { status: 507, json: { error: 'DISK_FULL' } }
         // 읽은 본문과 장면은 처리가 끝날 때까지 메모리에 있으므로 자리도 끝까지 잡는다.
         const release = slots.acquire(ctx.user!.id)
         if (!release) return { status: 429, json: { error: 'BUSY' } }

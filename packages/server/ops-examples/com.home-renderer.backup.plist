@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  집 컴퓨터(macOS)에서 매시간 백업(M3-17). docs/operations.md 9장.
+  USERNAME과 node 경로(`which node`, v24 이상)를 바꿔 ~/Library/LaunchAgents/에 두고
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.backup.plist 로 켠다.
+  비밀값은 여기에 적지 않는다. 열쇠와 대상은 환경 파일(0600)에서 읽는다.
+  StartCalendarInterval은 잠들어 놓친 차례를 깨어날 때 한 번 돌린다.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.home-renderer.backup</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/USERNAME/.nvm/versions/node/v24.22.1/bin/node</string>
+    <string>/Users/USERNAME/home-renderer-run/current/packages/server/scripts/ops.ts</string>
+    <string>backup</string>
+    <string>--env-file</string>
+    <string>/Users/USERNAME/home-renderer-run/shared/home-renderer.env</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Minute</key>
+    <integer>7</integer>
+  </dict>
+  <!-- 077: 만든 파일을 소유자만 읽게 한다 -->
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/USERNAME/home-renderer-run/shared/logs/backup.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/USERNAME/home-renderer-run/shared/logs/backup.log</string>
+</dict>
+</plist>

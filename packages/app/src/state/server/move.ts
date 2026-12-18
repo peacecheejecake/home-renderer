@@ -361,6 +361,7 @@ async function syncMemos(memos: MemoMove, spaceId: string, mine: readonly Memo[]
 /** 사람이 읽을 수 있는 오류로 바꾼다. 끊김과 서버 오류는 이어서 할 수 있다고 알린다. */
 function readableError(error: unknown): unknown {
   if (error instanceof ServerError && error.status === 401) return new UserError('로그인이 풀렸습니다. 다시 로그인한 뒤 이어서 옮겨 주세요.', { cause: error })
+  if (error instanceof ServerError && error.code === 'DISK_FULL') return new UserError('서버 저장 공간이 부족해 지금은 옮길 수 없습니다. 이 기기의 집은 그대로 있으니 나중에 이어서 옮겨 주세요.', { cause: error })
   if (error instanceof ServerError && error.code === 'TOO_BIG') return new UserError('서버에 두기에는 너무 큰 집입니다. 벽이나 요소의 수를 줄인 뒤 옮겨 주세요.', { cause: error })
   if (error instanceof ServerError && (error.code === 'INVALID_SCENE' || error.code === 'NEWER')) return new UserError('서버가 이 집의 내용을 받지 않았습니다.', { cause: error })
   return error

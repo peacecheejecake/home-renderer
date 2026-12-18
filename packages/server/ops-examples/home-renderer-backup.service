@@ -1,0 +1,13 @@
+# 매시간 백업(M3-17). /etc/systemd/system/에 두고 home-renderer-backup.timer와 함께 켠다.
+# 비밀값은 여기에 적지 않는다. 열쇠와 대상은 환경 파일(0600)에서 읽는다. 경로는 docs/operations.md 2장의 설치를 따른다.
+[Unit]
+Description=home-renderer 백업
+# 실패를 바깥으로 알릴 단위는 사용자 승인 뒤에 붙인다(docs/operations.md 10장). 지금은 journal과 서버 알림이 받는다.
+# OnFailure=home-renderer-alert@%n.service
+
+[Service]
+Type=oneshot
+User=homerenderer
+Group=homerenderer
+UMask=0077
+ExecStart=/usr/bin/node /srv/home-renderer/current/packages/server/scripts/ops.ts backup --env-file /srv/home-renderer/shared/home-renderer.env

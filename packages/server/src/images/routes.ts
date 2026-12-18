@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { LinkPass, Principal } from '../access.ts'
 import { BIG_BODY_TIMING, BodySlots, readBody, type BodyTiming } from '../http/io.ts'
 import { HttpError, type Reply, type RequestContext, type Route } from '../http/router.ts'
+import type { DiskGate } from '../ops/disk.ts'
 import { HASH, ImageError, LIBRARY_IMAGE_LIMITS, SPACE_IMAGE_LIMITS, type ImageLimits } from './format.ts'
 import type { ImageOwner } from './records.ts'
 import type { ImageService } from './service.ts'
@@ -63,6 +64,8 @@ export interface ImageRouteOptions {
   slots?: UploadSlots
   /** 본문을 받는 시간 제한. 느린 연결이 업로드 자리를 오래 잡지 못하게 한다. 기본 BIG_BODY_TIMING */
   bodyTiming?: BodyTiming
+  /** 디스크가 부족하면 본문을 읽기 전에 507로 거절한다(M3-17 기준 4). 기본은 늘 받는다 */
+  disk?: DiskGate
 }
 
 const idsInput = z.strictObject({ ids: z.array(z.string().max(200)).max(IMAGE_BATCH_LIMIT) })
@@ -78,6 +81,8 @@ async function parseIds(ctx: RequestContext): Promise<string[]> {
 }
 
 async function upload(ctx: RequestContext, options: Required<ImageRouteOptions>, owner: ImageOwner, limits: ImageLimits): Promise<Reply> {
+  // 편집이 쓸 자리를 남기려고 큰 쓰기인 업로드부터 막는다. 앱은 '저장 공간 부족'으로 알린다.
+  if (!options.disk.allowsUploads()) return { status: 507, json: { error: 'DISK_FULL' } }
   const release = options.slots.acquire(ctx.user!.id)
   if (!release) return { status: 429, json: { error: 'BUSY' } }
   try {
@@ -159,9 +164,11 @@ function urls(images: ImageService, owner: ImageOwner, ids: string[], principal:
   return result
 }
 
+const ALWAYS: DiskGate = { allowsUploads: () => true }
+
 /** 공간 이미지와 라이브러리 사진의 경로(M3-6) */
 export function imageRoutes(input: ImageRouteOptions): Route[] {
-  const options: Required<ImageRouteOptions> = { slots: new UploadSlots(3, 16), bodyTiming: BIG_BODY_TIMING, ...input }
+  const options: Required<ImageRouteOptions> = { slots: new UploadSlots(3, 16), bodyTiming: BIG_BODY_TIMING, disk: ALWAYS, ...input }
   const { images } = options
   const space = (ctx: RequestContext): ImageOwner => ({ kind: 'space', spaceId: ctx.params.spaceId! })
   const library = (ctx: RequestContext): ImageOwner => ({ kind: 'library', userId: ctx.user!.id })

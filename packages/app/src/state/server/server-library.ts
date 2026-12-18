@@ -141,6 +141,8 @@ export function serverMessage(error: unknown): string {
     if (error.status === 429) return '잠시 요청이 많습니다. 조금 뒤에 다시 시도해 주세요.'
     if (error.code === 'METADATA') return '위치 같은 부가 정보가 든 이미지라 서버가 받지 않았습니다.'
     if (error.code === 'TOO_LARGE') return '서버에 올리기에는 너무 큰 이미지입니다.'
+    // 서버 디스크가 부족하면 업로드만 막고 편집은 받는다(M3-17).
+    if (error.code === 'DISK_FULL') return '서버 저장 공간이 부족해 지금은 사진과 집을 올릴 수 없습니다. 편집은 계속할 수 있습니다.'
     if (error.status >= 500) return '서버에 문제가 생겼습니다. 잠시 뒤 다시 시도해 주세요.'
     // 이력·공유·토큰 경로(M3-15)의 오류
     if (error.code === 'LAST_OWNER') return '소유자가 한 명은 남아야 합니다.'

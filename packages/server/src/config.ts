@@ -132,3 +132,12 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     trustProxy,
   }
 }
+
+/**
+ * 운영 설정에서 앞단을 믿지 않는데 서버가 루프백에 묶여 있으면 같은 기기의 앞단(Caddy, cloudflared) 뒤로 보인다.
+ * 그 앞단이 넘긴 요청은 모두 루프백에서 오므로 HTTPS 검사가 사실상 꺼진다. 시작을 막지는 않고 기록에 경고한다.
+ */
+export function proxyWarning(config: Pick<ServerConfig, 'env' | 'host' | 'trustProxy'>): string | null {
+  if (config.env !== 'production' || config.trustProxy !== false || !isLoopback(config.host)) return null
+  return 'HOME_RENDERER_TRUST_PROXY가 0인데 서버가 루프백에 묶여 있다. 같은 기기의 앞단 뒤라면 HTTPS 검사가 사실상 꺼진다. Caddy면 1, Cloudflare Tunnel이면 cloudflare로 정한다'
+}

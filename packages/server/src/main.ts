@@ -1,8 +1,10 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { createServerApp } from './app.ts'
 import { RoomManager } from './rooms/manager.ts'
 import { createFakeLoginProvider } from './auth/fake.ts'
 import { createGoogleLoginProvider } from './auth/google.ts'
-import { ConfigError, loadConfig } from './config.ts'
+import { ConfigError, loadConfig, proxyWarning } from './config.ts'
 import { loadImageConfig } from './images/config.ts'
 import { createDiskImageFiles } from './images/files.ts'
 import { combineReferences } from './images/service.ts'
@@ -20,15 +22,20 @@ import { createMemoService } from './memos/routes.ts'
 import { historyBranches } from './memos/branches.ts'
 import { createAgentService } from './agents/service.ts'
 import { spaceNameRoutes } from './routes/space-name.ts'
+import { loadOpsConfig } from './ops/config.ts'
+import { DiskGuard } from './ops/disk.ts'
+import { logAlertSink, OpsMonitor } from './ops/status.ts'
 
 /** 서버 실행: `pnpm --filter @home-renderer/server start`(운영 설정) 또는 `dev`(가짜 로그인). 설정은 환경 변수로만 받는다. */
 let config
 let imageConfig
 let historyConfig
+let opsConfig
 try {
   config = loadConfig(process.env)
   imageConfig = loadImageConfig(process.env, config.env)
   historyConfig = loadHistoryConfig(process.env)
+  opsConfig = loadOpsConfig(process.env)
 } catch (error) {
   if (!(error instanceof ConfigError)) throw error
   console.error(`설정 오류: ${error.message}`)
@@ -36,6 +43,24 @@ try {
 }
 
 const log = (event: string, detail?: Record<string, unknown>) => console.log(JSON.stringify({ at: new Date().toISOString(), event, ...detail }))
+/** 배포가 release 폴더에 남긴 id(M3-17). 배포의 건강 확인이 새 버전이 떴는지 이것으로 본다. 개발 실행에는 없다. */
+const release = (() => {
+  try {
+    return (JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', '..', 'release.json'), 'utf8')) as { id?: string }).id ?? null
+  } catch {
+    return null
+  }
+})()
+// 디스크가 부족하면 업로드부터 막는다(M3-17 기준 4).
+const disk = new DiskGuard({ paths: [dirname(config.dbPath), imageConfig.dir], minFreeBytes: opsConfig.diskMinFreeBytes })
+// 백업 실패·오래됨과 디스크 부족을 서버 기록과 건강 확인 경로로 알린다. 바깥 발송은 승인 뒤 AlertSink에 붙인다.
+const monitor = new OpsMonitor({
+  sink: logAlertSink(log),
+  input: () => ({
+    stateDir: opsConfig.backupStateDir, staleMs: opsConfig.staleMs, now: Date.now(), production: config.env === 'production',
+    disk: disk.state,
+  }),
+})
 const store = createSqliteStore(config.dbPath, { withdrawalGraceMs: historyConfig.spaceGraceMs })
 if (store.migrations.applied.length > 0) log('db.migrated', { applied: store.migrations.applied })
 if (store.migrations.unknown.length > 0) log('db.newer', { unknown: store.migrations.unknown })
@@ -47,7 +72,7 @@ const rooms = new RoomManager({ db: store.db, log, firstScene: historyFirstScene
 const history = new HistoryService({ db: store.db, rooms, stores: historyStores, noticeMs: historyConfig.noticeMs, log })
 const trash = new SpaceTrash({ db: store.db, graceMs: historyConfig.spaceGraceMs })
 const storage = createStorage({
-  db: store.db, files: createDiskImageFiles(imageConfig.dir), signingKey: imageConfig.signingKey,
+  db: store.db, files: createDiskImageFiles(imageConfig.dir), signingKey: imageConfig.signingKey, disk,
   onPurged: (spaceId, hash) => rooms.imagePurged(spaceId, hash),
 })
 // 메모 알림은 장면 방과 따로 연결한다(M3-12). 메모는 공간에 속하고 브랜치에 매이지 않기 때문이다.
@@ -64,11 +89,12 @@ const app = createServerApp({
     ...historyRoutes({ history, trash, rooms, linkView: linkCommitView(storage.images) })(deps),
     ...sharingRoutes({ sharing, log })(deps),
     ...memos.routes(),
-    ...moveRoutes({ db: store.db, rooms, history, images: storage.images, slots: bigBodies })(deps),
+    ...moveRoutes({ db: store.db, rooms, history, images: storage.images, slots: bigBodies, disk })(deps),
     ...agents.routes(deps),
     ...spaceNameRoutes({ db: store.db }),
   ],
   live: rooms.handler, liveRoutes: [memos.live], liveMaxPayload: rooms.limits.maxMessageBytes,
+  health: () => ({ release, alerts: monitor.codes }),
 })
 // 공간 참조는 실시간 방의 작업본과 변경 기록, 그리고 모든 커밋의 이미지다.
 const cleanup = () => storage.cleanup(combineReferences(rooms.imageReferences, history.imageReferences)).then(
@@ -92,8 +118,13 @@ const purgeSpaces = () => {
 }
 purgeSpaces()
 setInterval(purgeSpaces, 60 * 60 * 1000).unref()
+const checkOps = () => monitor.check().catch((error: unknown) => log('ops.alert.error', { message: error instanceof Error ? error.message : String(error) }))
+void checkOps()
+setInterval(checkOps, 10 * 60 * 1000).unref()
 const address = await app.listen()
-log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider })
+const warning = proxyWarning(config)
+if (warning) log('config.warning', { message: warning })
+log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release })
 
 let stopping = false
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

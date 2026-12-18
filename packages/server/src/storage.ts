@@ -6,6 +6,7 @@ import { combineReferences, ImageService, type CleanupResult, type ImageReferenc
 import { createUrlSigner } from './images/signing.ts'
 import { libraryRoutes } from './library/routes.ts'
 import { libraryImageSource } from './library/store.ts'
+import type { DiskGate } from './ops/disk.ts'
 
 export interface StorageOptions {
   /** SqliteStore.db. 계정 표와 같은 DB를 쓴다. */
@@ -20,6 +21,8 @@ export interface StorageOptions {
   now?: () => number
   /** 소유자가 사진을 완전히 지운 뒤(실시간 방이 알릴 자리, M3-7) */
   onPurged?: (spaceId: string, hash: string) => void
+  /** 디스크가 부족하면 업로드를 막는다(M3-17) */
+  disk?: DiskGate
 }
 
 /** 정리 작업의 유예 시간 기본값. 업로드한 뒤 하루 안에 장면이나 가구에 넣지 않은 이미지만 지운다. */
@@ -51,7 +54,7 @@ export function createStorage(options: StorageOptions): Storage {
   const library = libraryImageSource(options.db)
   return {
     images,
-    routes: () => [...imageRoutes({ images, budget }), ...libraryRoutes({ db: options.db, now })],
+    routes: () => [...imageRoutes({ images, budget, ...(options.disk ? { disk: options.disk } : {}) }), ...libraryRoutes({ db: options.db, now })],
     cleanup: (spaces = {}, cleanupOptions = {}) =>
       images.cleanup(combineReferences({ ...(spaces.space ? { space: spaces.space.bind(spaces) } : {}) }, library), {
         graceMs: cleanupOptions.graceMs ?? IMAGE_GRACE_MS,

@@ -198,6 +198,25 @@ export function clientAddress(req: IncomingMessage, trustProxy: TrustProxy): str
   return socket
 }
 
+const LOOPBACK = /^(127\.\d{1,3}\.\d{1,3}\.\d{1,3}|::1|::ffff:127\.\d{1,3}\.\d{1,3}\.\d{1,3})$/
+
+/** 이 기기 안에서 연결한 요청인지. 서버를 LAN 주소에 묶었을 때 자기 주소로 부른 연결도 이 기기 안이다. */
+export function fromThisMachine(req: IncomingMessage): boolean {
+  const remote = req.socket.remoteAddress ?? ''
+  return LOOPBACK.test(remote) || (remote !== '' && remote === req.socket.localAddress)
+}
+
+/** 앞단 프록시(Caddy, cloudflared)가 붙이는 머리글. 프록시는 이 머리글을 붙이므로 요청한 쪽이 지울 수 없다. */
+const PROXY_HEADERS = ['x-forwarded-for', 'x-forwarded-proto', 'x-forwarded-host', 'forwarded', 'x-real-ip', 'cf-connecting-ip', 'cf-visitor', 'cf-ray']
+
+/**
+ * 프록시를 거치지 않고 이 기기 안에서 바로 부른 요청인지(배포의 건강 확인, 운영자의 curl).
+ * 같은 기기의 프록시가 넘긴 바깥 요청도 루프백에서 오므로 주소만으로는 가를 수 없어 프록시 머리글이 없는지도 본다.
+ */
+export function directLocal(req: IncomingMessage): boolean {
+  return fromThisMachine(req) && PROXY_HEADERS.every((name) => req.headers[name] === undefined)
+}
+
 /** 열쇠마다 시간 창 안의 횟수를 센다. 서버 하나라 메모리로 충분하다. */
 export class RateLimiter {
   readonly #hits = new Map<string, { start: number; count: number }>()

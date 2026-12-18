@@ -10,6 +10,7 @@ import { createMemoryImageFiles } from '../src/images/files.ts'
 import { createSqliteStore, type SqliteStore } from '../src/sqlite-store.ts'
 import { createStorage, type Storage } from '../src/storage.ts'
 import { createMemoService, type MemoService } from '../src/memos/routes.ts'
+import type { DiskGate } from '../src/ops/disk.ts'
 
 export const ORIGIN = 'http://localhost:5331'
 export const APP_ORIGIN = 'http://localhost:5304'
@@ -38,6 +39,8 @@ export async function startServer(options: {
   withRoutes?: (store: SqliteStore, now: () => number) => (deps: AppDeps) => Route[]
   /** 메모가 쓸 시각. 기본은 시험 시계 */
   memoNow?: () => number
+  /** 업로드를 막을지(M3-17 디스크 부족) */
+  disk?: DiskGate
 } = {}): Promise<Harness> {
   const clock = { now: Date.UTC(2026, 11, 18) }
   const now = () => clock.now
@@ -51,7 +54,7 @@ export async function startServer(options: {
   const store = createSqliteStore(':memory:', { now })
   const fake = createFakeLoginProvider({ publicOrigin: config.publicOrigin, now })
   const files = createMemoryImageFiles(now)
-  const storage = createStorage({ db: store.db, files, now })
+  const storage = createStorage({ db: store.db, files, now, ...(options.disk ? { disk: options.disk } : {}) })
   const extraRoutes = options.withRoutes?.(store, now)
   const memos = createMemoService({ db: store.db, accounts: store, now: options.memoNow ?? now })
   // 시험은 같은 주소에서 많이 로그인하므로 제한을 풀어 둔다. 제한 자체는 따로 시험한다.

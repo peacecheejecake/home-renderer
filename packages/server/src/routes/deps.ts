@@ -14,6 +14,8 @@ export interface AppDeps {
   cookies: CookieNames
   /** 공유 링크(M3-11). 없으면 링크 없이 구성원만 본다 */
   sharing?: SharingHooks
+  /** /api/health에 덧붙일 자세한 상태(M3-17). 이 기기 안에서 바로 부른 요청에만 보인다 */
+  health?: () => Record<string, unknown>
 }
 
 export interface CookieNames {

@@ -44,7 +44,9 @@ export function transaction<T>(db: DatabaseSync, fn: () => T): T {
     db.exec('COMMIT')
     return result
   } catch (error) {
-    db.exec('ROLLBACK')
+    // 디스크가 차면(SQLITE_FULL) SQLite가 트랜잭션을 스스로 되돌린다. 그때 ROLLBACK을 또 부르면
+    // 'no transaction is active'가 원래 오류를 가리므로 열려 있을 때만 되돌린다(M3-17 기준 4).
+    if (db.isTransaction) db.exec('ROLLBACK')
     throw error
   }
 }

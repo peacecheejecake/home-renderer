@@ -1,0 +1,11 @@
+# home-renderer-backup.service를 매시간 돌린다. 서버가 꺼져 있던 동안 놓친 차례는 켜질 때 한 번 돈다(Persistent).
+[Unit]
+Description=home-renderer 매시간 백업
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target

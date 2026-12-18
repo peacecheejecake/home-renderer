@@ -1,0 +1,451 @@
+# 운영 안내
+
+서버(`packages/server`)를 설치하고, 새 버전을 올리고 되돌리고, 백업하고 복구하는 방법이다(M3-17). 명령은 모두 `packages/server/scripts/ops.ts` 하나로 한다.
+
+운영 대상은 두 가지다.
+
+- **AWS Lightsail 서울 1GB**(Ubuntu, systemd). 앞단 Caddy가 HTTPS를 맡는다. 지인 초대부터 쓴다.
+- **집 컴퓨터 + Cloudflare Tunnel**. 시험 기간에 쓴다.
+
+이 문서의 명령 중 계정, 결제, 외부 서버, 외부 저장소가 필요한 것은 사용자가 승인한 뒤에 실행한다. 목록은 [10. 사용자 승인이 필요한 단계](#10-사용자-승인이-필요한-단계)에 있다. 지금까지 실제로 돌려 본 것은 이 컴퓨터의 임시 폴더에서 하는 배포·되돌리기·백업·복구(자동 시험 `packages/server/test/ops/`)뿐이다.
+
+## 1. 구성
+
+```text
+브라우저 ──HTTPS──> Caddy(:443) ─┬─ /api/*, /auth/*, /mcp ──> node 서버(127.0.0.1:5331, HTTP)
+                                 └─ 그 밖 ──> 앱 정적 파일(current/packages/app/dist)
+매시간 timer ──> ops.ts backup ──> 암호화한 사본 ──> 백업 대상(지금은 폴더, 나중에 R2)
+```
+
+서버 폴더(아래에서 `/srv/home-renderer`):
+
+```text
+/srv/home-renderer/
+  src/                       저장소 복제(배포할 커밋을 가져오는 곳)
+  releases/<id>/             배포한 코드 한 벌. release.json에 id와 아는 DB 변경 목록
+  current -> releases/<id>   지금 버전. Caddy와 systemd는 이 경로만 본다
+  shared/home-renderer.env   설정과 비밀값(0600)
+  shared/deploy/             배포 기록(state.json)과 배포 직전에 떠 둔 DB
+  shared/logs/, shared/run/  직접 띄운 프로세스(집 컴퓨터)의 기록과 pid
+/var/lib/home-renderer/
+  db.sqlite                  DB(WAL)
+  images/                    이미지 파일(내용 해시 이름)
+  backup-state/              백업 상태(status.json), 잠금, 임시 파일
+```
+
+- 서버는 루프백(127.0.0.1)에서 HTTP로만 듣는다. TLS는 앞단(Caddy, cloudflared)이 끝낸다.
+- 운영 설정(`HOME_RENDERER_ENV=production`)에서 서버는 앞단이 HTTPS로 받았다고 알린 요청만 받는다. 그 머리글은 요청한 쪽이 직접 적을 수도 있으므로 `HOME_RENDERER_TRUST_PROXY`로 앞단을 믿는다고 했을 때만 본다: `1`~`10`이면 `X-Forwarded-Proto`(여러 값이면 마지막), `cloudflare`면 Cloudflare가 붙이는 `CF-Visitor`의 scheme(이때 `X-Forwarded-Proto`는 보지 않는다). `http`면 GET은 같은 경로의 HTTPS 주소로 308, 나머지는 403 `HTTPS_REQUIRED`, WebSocket은 403이다. 믿을 머리글이 없으면 이 기기 안에서 연결한 요청(루프백, 또는 서버가 묶인 주소 자신)만 받는다(배포의 건강 확인). 그래서 앞단을 두는 운영에서는 `HOME_RENDERER_TRUST_PROXY`를 꼭 정한다. 정하지 않으면 같은 기기의 앞단이 넘긴 요청은 모두 받으므로 HTTP를 HTTPS로 넘기는 일은 앞단에만 맡기게 된다. 운영 설정에서 이 값이 `0`인데 서버가 루프백에 묶여 있으면 서버는 시작할 때 `config.warning` 기록으로 이것을 경고한다. 모든 응답에 `Strict-Transport-Security: max-age=31536000`을 붙이고, 쿠키는 `__Host-` 이름에 `Secure; HttpOnly; Path=/`다.
+
+## 2. 설치(Lightsail, Ubuntu 24.04)
+
+사용자 승인 뒤에 한다. 서버에 접속해 차례로 실행한다.
+
+```sh
+# 1. 운영 사용자와 폴더
+sudo adduser --system --group --home /srv/home-renderer homerenderer
+sudo mkdir -p /var/lib/home-renderer && sudo chown homerenderer:homerenderer /var/lib/home-renderer && sudo chmod 700 /var/lib/home-renderer
+
+# 2. Node 24와 pnpm(corepack), Caddy
+#    Node는 nodesource 또는 공식 바이너리로 24.x를 설치한다. node --version이 v24 이상이어야 한다(node:sqlite).
+sudo corepack enable
+sudo apt install -y caddy git
+
+# 3. 1GB 서버는 앱 빌드(vite)에 메모리가 모자랄 수 있다. 스왑 2GB를 둔다.
+sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile
+echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
+
+# 4. 저장소와 첫 의존성(운영 명령을 돌리려면 필요하다)
+sudo -u homerenderer git clone <저장소 주소> /srv/home-renderer/src
+cd /srv/home-renderer/src && sudo -u homerenderer pnpm install --frozen-lockfile --prod
+```
+
+### 환경 파일
+
+`/srv/home-renderer/shared/home-renderer.env`를 만들고 소유자만 읽게 한다. 값은 [3장](#3-환경-변수)을 본다.
+
+```sh
+sudo -u homerenderer mkdir -p /srv/home-renderer/shared
+sudo -u homerenderer install -m 600 /dev/null /srv/home-renderer/shared/home-renderer.env
+sudo -u homerenderer editor /srv/home-renderer/shared/home-renderer.env
+```
+
+```sh
+HOME_RENDERER_ENV=production
+HOME_RENDERER_HOST=127.0.0.1
+HOME_RENDERER_PORT=5331
+HOME_RENDERER_PUBLIC_ORIGIN=https://<도메인>
+HOME_RENDERER_TRUST_PROXY=1
+HOME_RENDERER_DB=/var/lib/home-renderer/db.sqlite
+HOME_RENDERER_IMAGE_DIR=/var/lib/home-renderer/images
+HOME_RENDERER_IMAGE_KEY=<openssl rand -base64 32 | tr '+/' '-_' | tr -d '='의 결과>
+GOOGLE_CLIENT_ID=<Google OAuth 클라이언트 id>
+GOOGLE_CLIENT_SECRET=<Google OAuth 클라이언트 비밀>
+HOME_RENDERER_BACKUP_TARGET=<백업 폴더 절대 경로, 나중에 s3://버킷/접두어>
+```
+
+백업 열쇠는 명령으로 만들어 이 파일 끝에 더한다. 화면에는 열쇠 대신 열쇠 표시(앞 16자)만 나온다.
+
+```sh
+cd /srv/home-renderer/src/packages/server
+sudo -u homerenderer node scripts/ops.ts keygen --env-file /srv/home-renderer/shared/home-renderer.env
+sudo -u homerenderer node scripts/ops.ts check-env --env-file /srv/home-renderer/shared/home-renderer.env
+```
+
+`check-env`는 설정을 모두 읽어 보고 이름만 출력한다. 환경 파일이 0600이 아니거나 다른 사용자의 것이면 운영 명령은 모두 거절한다. 만든 뒤 바로 [6. 열쇠 보관](#6-열쇠-보관)을 한다.
+
+### systemd 단위
+
+`/etc/systemd/system/home-renderer.service`:
+
+```ini
+[Unit]
+Description=home-renderer 서버
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=homerenderer
+Group=homerenderer
+WorkingDirectory=/srv/home-renderer
+EnvironmentFile=/srv/home-renderer/shared/home-renderer.env
+ExecStart=/usr/bin/node /srv/home-renderer/current/packages/server/src/main.ts
+Restart=on-failure
+RestartSec=2
+# SIGTERM을 받으면 방이 남은 일을 저장하고 닫는다.
+TimeoutStopSec=25
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/home-renderer /srv/home-renderer/shared
+
+[Install]
+WantedBy=multi-user.target
+```
+
+매시간 백업. 저장소의 `packages/server/ops-examples/home-renderer-backup.service`와 `home-renderer-backup.timer`를 `/etc/systemd/system/`에 복사한다(아래와 같다). 비밀값은 단위 파일에 적지 않고 환경 파일 경로만 준다.
+
+`/etc/systemd/system/home-renderer-backup.service`:
+
+```ini
+[Unit]
+Description=home-renderer 백업
+# 실패를 알릴 단위를 승인 뒤에 붙인다(8장). 지금은 journal과 서버 알림이 받는다.
+# OnFailure=home-renderer-alert@%n.service
+
+[Service]
+Type=oneshot
+User=homerenderer
+Group=homerenderer
+UMask=0077
+ExecStart=/usr/bin/node /srv/home-renderer/current/packages/server/scripts/ops.ts backup --env-file /srv/home-renderer/shared/home-renderer.env
+```
+
+`/etc/systemd/system/home-renderer-backup.timer`:
+
+```ini
+[Unit]
+Description=home-renderer 매시간 백업
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+배포 사용자(homerenderer)가 서버를 멈추고 켤 수 있게 `/etc/sudoers.d/home-renderer`(visudo로 편집):
+
+```text
+homerenderer ALL=(root) NOPASSWD: /usr/bin/systemctl start home-renderer, /usr/bin/systemctl stop home-renderer
+```
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable home-renderer home-renderer-backup.timer
+```
+
+### Caddy
+
+`/etc/caddy/Caddyfile`. Caddy가 인증서를 받고, HTTP로 온 요청을 HTTPS로 넘기고, `X-Forwarded-Proto`와 `X-Forwarded-For`를 붙인다(그래서 `HOME_RENDERER_TRUST_PROXY=1`).
+
+```text
+<도메인> {
+	encode zstd gzip
+	header Strict-Transport-Security "max-age=31536000"
+
+	@server path /api/* /auth/* /mcp
+	handle @server {
+		reverse_proxy 127.0.0.1:5331
+	}
+
+	handle {
+		root * /srv/home-renderer/current/packages/app/dist
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		header X-Content-Type-Options nosniff
+		header Referrer-Policy no-referrer
+		header X-Frame-Options DENY
+		try_files {path} /index.html
+		file_server
+	}
+}
+```
+
+Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은 열지 않는다.
+
+## 3. 환경 변수
+
+설정은 환경 파일 하나로만 준다. 비밀값(★)은 기록과 오류 문장에 나오지 않는다.
+
+### 서버
+
+| 이름 | 필수 | 기본 | 뜻 |
+|---|---|---|---|
+| `HOME_RENDERER_ENV` | | `production` | `production`, `development`, `test`. 없으면 운영으로 본다(빠뜨린 설정으로 가짜 로그인이 켜지지 않게) |
+| `HOME_RENDERER_HOST` | | `127.0.0.1` | 듣는 주소. 운영은 루프백에 둔다 |
+| `HOME_RENDERER_PORT` | | `5331` | 듣는 포트 |
+| `HOME_RENDERER_PUBLIC_ORIGIN` | 운영 | 개발 `http://localhost:<포트>` | 바깥 주소(`https://도메인`, 끝에 / 없이). 운영은 https만 |
+| `HOME_RENDERER_APP_ORIGIN` | | 운영은 PUBLIC_ORIGIN | 로그인 뒤 돌아갈 앱 주소. 운영은 https만 |
+| `HOME_RENDERER_ALLOWED_ORIGINS` | | 없음 | 쓰기 요청과 WebSocket을 더 받을 Origin(쉼표로 여럿) |
+| `HOME_RENDERER_TRUST_PROXY` | | `0` | 앞단 머리글을 믿을지. 요청 제한이 볼 사용자 주소와 HTTPS 판단(1장)에 쓴다. `0`(없음): 믿지 않음(앞단 뒤에서는 모든 사람이 제한 하나를 함께 쓰고, HTTPS 판단은 앞단에 맡긴다). `1`~`10`: `X-Forwarded-For` 오른쪽에서 그 단수째 값과 `X-Forwarded-Proto`(Caddy 하나면 `1`). `cloudflare`: `CF-Connecting-IP`와 `CF-Visitor`만(이때 서버는 루프백에 묶고 cloudflared만 닿게 한다) |
+| `HOME_RENDERER_LOGIN` | | `google` | `google` 또는 `fake`(시험용). 운영에서는 `fake`를 켤 수 없다 |
+| `HOME_RENDERER_FAKE_LOGIN_REMOTE` | | 없음 | `1`이면 가짜 로그인을 루프백이 아닌 주소에 묶어도 켠다(휴대폰 시험). 운영에서는 무시되고 거절된다 |
+| `GOOGLE_CLIENT_ID` | google | | Google OAuth 클라이언트 id |
+| `GOOGLE_CLIENT_SECRET` ★ | google | | Google OAuth 클라이언트 비밀 |
+| `HOME_RENDERER_DB` | 운영 | 개발 `~/.home-renderer/server-dev.sqlite` | DB 파일 |
+| `HOME_RENDERER_IMAGE_DIR` | 운영 | 개발 `~/.home-renderer/server-images` | 이미지 폴더 |
+| `HOME_RENDERER_IMAGE_KEY` ★ | 권장 | 시작마다 새로 만듦 | 이미지 주소 서명 열쇠(base64url 32바이트 이상). 없으면 다시 시작할 때마다 앱이 이미지 주소를 다시 받는다 |
+| `HOME_RENDERER_SPACE_GRACE_DAYS` | | `30` | 공간 삭제와 탈퇴의 유예(1~365일). 백업 보존보다 길어야 한다 |
+| `HOME_RENDERER_REVERT_NOTICE_MS` | | `3000` | 되돌리기 예고 뒤 기다리는 시간(0~30000) |
+| `HOME_RENDERER_DISK_MIN_FREE_MB` | | `1024` | 남은 디스크가 이보다 적으면 이미지 업로드와 집 옮기기를 507 `DISK_FULL`로 막는다 |
+
+### 백업과 알림
+
+| 이름 | 필수 | 기본 | 뜻 |
+|---|---|---|---|
+| `HOME_RENDERER_BACKUP_TARGET` | 운영 권장 | 없음 | 백업 대상. 절대 경로(폴더) 또는 `s3://버킷/접두어`(R2 자리. 아직 구현하지 않아 쓰면 거절한다). 없으면 운영 서버는 `BACKUP_UNCONFIGURED`를 알린다 |
+| `HOME_RENDERER_BACKUP_S3_ENDPOINT` | | 없음 | S3 호환 주소(R2는 `https://<계정>.r2.cloudflarestorage.com`). 구현 때 쓴다 |
+| `HOME_RENDERER_BACKUP_KEY` ★ | 대상이 있으면 | | 백업 암호화 열쇠(base64url 32바이트). `ops.ts keygen`으로 만든다 |
+| `HOME_RENDERER_BACKUP_STATE_DIR` | | DB 폴더의 `backup-state` | 상태 파일(status.json)과 잠금, 임시 파일. 서버도 여기서 백업 상태를 읽는다 |
+| `HOME_RENDERER_BACKUP_KEEP_HOURS` | | `48` | 모든 매시간 사본을 남기는 시간 |
+| `HOME_RENDERER_BACKUP_KEEP_DAYS` | | `14` | 하루 하나씩 남기는 날 수. 유예(`SPACE_GRACE_DAYS`)보다 짧아야 한다 |
+| `HOME_RENDERER_BACKUP_STALE_MINUTES` | | `120` | 마지막 성공이 이보다 오래되면 `BACKUP_STALE`을 알린다 |
+
+### 서버가 아닌 것
+
+`HOME_RENDERER_SERVER`(앱 개발 서버의 프록시 대상), `HOME_RENDERER_MCP_PORT`, `HOME_RENDERER_APP_ORIGINS`, `HOME_RENDERER_CONFIG_DIR`(이 컴퓨터의 에이전트 연결 프로그램, [에이전트 연결 안내](agent-setup.md))는 운영 서버 설정이 아니다. 세션 수명(30일)과 로그인 시도 수명(10분)은 코드에 정해져 있다.
+
+## 4. 배포와 되돌리기
+
+### 배포
+
+명령 하나로 한다. 배포할 커밋을 `src`에 가져온 뒤, 지금 버전의 운영 명령으로 실행한다(처음에는 `src`의 것).
+
+```sh
+cd /srv/home-renderer/src && sudo -u homerenderer git fetch && sudo -u homerenderer git checkout <태그 또는 커밋>
+sudo -u homerenderer node /srv/home-renderer/current/packages/server/scripts/ops.ts deploy \
+  --root /srv/home-renderer --git /srv/home-renderer/src --rev <태그 또는 커밋> --service systemd:home-renderer
+```
+
+하는 일:
+
+1. `git archive`로 그 커밋을 `releases/<시각>-<커밋>`에 풀고 `pnpm install --frozen-lockfile`, 앱 빌드(`--app build`, 기본)를 한다. 다 만든 뒤에만 그 이름으로 보인다. 1GB 서버에서 빌드가 어려우면 집에서 `pnpm build`한 `packages/app/dist`를 올려 두고 `--app <그 폴더>`로 준다.
+2. 서버를 멈춘다(`systemctl stop`. SIGTERM을 받은 서버는 방이 남은 일을 저장하고 닫는다).
+3. DB를 `shared/deploy/db-before-<id>.sqlite`로 떠 둔다.
+4. `current`를 새 release로 한 번에 바꾸고 서버를 시작한다. DB 변경은 서버가 시작하며 적용한다.
+5. `/api/health`가 새 release id로 답할 때까지 기다린다(`--health-timeout`, 기본 60초). 이 기기 안에서 바로 부르므로 자세한 상태(release id)를 받는다(7장). 통과하면 `--stable-seconds`(기본 5초) 뒤에 프로세스가 살아 있고 다시 답하는지 한 번 더 본다. 뜨자마자 죽는 버전을 성공으로 치지 않기 위해서다. 그보다 늦게 죽는 버전은 systemd가 다시 띄우고(`Restart=on-failure`), 계속 죽으면 되돌리기로 돌아간다.
+6. 실패하면 자동으로 되돌린다: 새 버전을 멈추고, DB 변경이 적용되었으면 떠 둔 DB로 돌아가고, 앞 버전으로 `current`를 바꿔 다시 시작한다. 종료 코드 1과 함께 "되돌렸다"고 알린다.
+
+서버가 멈춘 몇 초 동안 편집하던 사람은 앱이 저절로 다시 연결하고, 그사이 한 편집(대기 묶음)을 다시 보내 확정받는다(M3-8). 자동 시험 `test/ops/deploy.test.ts`가 이것을 실제 배포 명령으로 확인한다.
+
+release는 최근 5개와 지금·바로 앞 버전을 남기고, 떠 둔 DB도 최근 5개를 남긴다.
+
+### 되돌리기
+
+```sh
+sudo -u homerenderer node /srv/home-renderer/current/packages/server/scripts/ops.ts rollback --root /srv/home-renderer --service systemd:home-renderer
+```
+
+- `--to <release>`가 없으면 지금 버전으로 오기 직전의 버전으로 간다. `releases` 명령이 목록을 보여 준다.
+- DB 변경은 내리는 방법이 없다. 되돌릴 버전이 모르는 DB 변경이 DB에 있으면 명령이 종료 코드 3으로 멈추고 이유를 알린다. 그때 `--restore-db`를 더하면 그 버전에서 올라올 때 떠 둔 DB로 돌아간다. **그 배포 뒤의 편집은 사라진다.** 지금 DB는 `shared/deploy/db-at-rollback-<시각>.sqlite`로 남긴다.
+- DB를 과거로 돌리면 백업 복구와 같이 세션을 모두 지우고 공유 링크와 에이전트 토큰을 모두 회수하며, 실시간 방을 새 세대로 연다(5장 복구의 3). 모두 다시 로그인하고, 소유자는 링크와 토큰을 새로 만든다. 열려 있던 편집 화면은 새 장면을 받고, 보내지 못한 편집은 파일로 보존된다.
+
+## 5. 백업과 복구
+
+### 백업이 하는 일
+
+- 매시간 `ops.ts backup`이 돈다(timer). 서버를 멈추지 않는다.
+- DB는 SQLite 온라인 백업으로 일관된 사본을 만들고 검사(quick_check)한 뒤 압축해 암호화한다.
+- 이미지는 사본 DB에 있는 것 중 대상에 아직 없는 것만 올린다. 이미지 이름은 해시가 아니라 열쇠로 만든 HMAC이다.
+- 암호화는 AES-256-GCM(인증 암호화)이고 대상 안의 이름을 함께 인증한다. 바뀌거나 바꿔치기한 파일은 풀리지 않는다.
+- 목록(manifest)을 마지막에 올린다. 목록이 없는 사본은 끝나지 않은 것으로 보고 복구에 쓰지 않는다.
+- 보존 기간이 지난 사본과, 남은 어느 사본에도 없는 이미지를 지운다.
+- 결과를 `backup-state/status.json`에 남긴다. 서버가 이것을 읽어 알린다(7장).
+
+### 보존 기간(정한 값)
+
+최근 **48시간은 매시간 사본을 모두**, 그 앞 **14일은 (한국 날짜로) 하루에 하나**를 남긴다.
+
+- 48시간: 주말 동안 알아채지 못한 사고(잘못된 배포, 실수로 지운 것)도 시간 단위로 되돌릴 수 있다.
+- 14일: 탈퇴·공간 삭제 유예(30일)보다 짧아야 한다. 그래야 탈퇴 정리가 끝난 사람의 자료를 담은 사본이 모두 그 사람의 탈퇴 요청도 담고 있어, 복구해도 서버가 시작하며 정리를 다시 끝낸다. 소유자가 완전히 지운 사진도 최대 14일 뒤에는 백업에서 사라진다. 설정에서 유예보다 길게 주면 서버와 명령이 거절한다.
+- 크기: DB 사본 62개 + 이미지 한 벌이다. 지인 몇 명 규모면 R2 무료 10GB 안으로 본다(추정).
+
+### 손실 범위
+
+최대 1시간(백업 간격)의 변경을 잃을 수 있다. 그 사이 열려 있던 편집 화면은 보내지 못한 편집을 파일로 보존한다.
+
+### 복구(빈 서버)
+
+1. 2장대로 새 서버를 설치한다. 환경 파일에는 **같은** `HOME_RENDERER_BACKUP_KEY`와 `HOME_RENDERER_BACKUP_TARGET`, 가능하면 같은 `HOME_RENDERER_IMAGE_KEY`를 넣는다. `HOME_RENDERER_DB`와 `HOME_RENDERER_IMAGE_DIR`는 비어 있어야 한다.
+2. 코드를 배포한다(4장). 첫 배포는 빈 DB로 서버를 켜므로, 끝나면 멈추고 빈 DB와 이미지 폴더를 지운다.
+
+   ```sh
+   sudo systemctl stop home-renderer
+   sudo -u homerenderer rm -rf /var/lib/home-renderer/db.sqlite /var/lib/home-renderer/db.sqlite-wal /var/lib/home-renderer/db.sqlite-shm /var/lib/home-renderer/images
+   ```
+
+3. 사본을 고르고 복구한다.
+
+   ```sh
+   cd /srv/home-renderer/current/packages/server
+   sudo -u homerenderer node scripts/ops.ts snapshots --env-file /srv/home-renderer/shared/home-renderer.env
+   sudo -u homerenderer node scripts/ops.ts restore --env-file /srv/home-renderer/shared/home-renderer.env --snapshot latest
+   ```
+
+   복구는 DB를 먼저 풀어 검사하고, 이미지를 넣은 뒤(해시 확인) DB를 마지막에 놓는다. DB나 이미지 폴더에 무엇이 있으면 거절한다. 중간에 실패하면(사본이 상했거나 열쇠가 다르거나 디스크가 찼다) 이번에 넣은 이미지를 치우고 끝내므로, 원인을 고친 뒤 같은 명령을 다시 돌리면 된다. 30일(유예)보다 오래된 사본은 `--allow-older-than-grace` 없이는 쓰지 않는다.
+
+   백업 대상에 없는 이미지가 있으면 복구는 끝내되 경고를 내고 종료 코드 2로 끝난다(출력의 `missingImages`). 그 사진은 앱에서 '없는 사진'으로 보인다. 다른 사본에 있는지 `--snapshot`으로 확인하거나 소유자에게 다시 올리게 한다. 출력은 마지막에 "사본 시각 이후의 권한 변경은 되살아날 수 있으니 구성원을 다시 확인하라"고 알린다(아래).
+4. 복구한 DB는 놓기 전에 다음을 한다(회수된 권한이 되살아나지 않게).
+   - 세션과 로그인 시도를 모두 지운다. 모두 다시 로그인한다.
+   - 공유 링크와 에이전트 토큰을 모두 회수한다. 소유자가 새로 만든다.
+   - 실시간 방의 세대를 올리고 클라이언트 기록을 지운다. 사본 뒤의 확정을 받은 탭이 서버보다 앞서 있어도 새 장면을 받고, 보내지 못한 편집은 파일로 보존하고, 다음 편집부터 확정받는다.
+5. `sudo systemctl start home-renderer` 뒤 로그인해 집, 커밋, 사진이 보이는지 확인한다. 출력의 `pendingWithdrawals`(유예 중 탈퇴), `expiredWithdrawals`(시작할 때 정리될 탈퇴)를 기록해 둔다.
+
+복구로 알 수 없게 되는 것(사용자에게 알린다):
+
+- 사본 뒤에 한 편집, 커밋, 구성원 내보내기, 사진 완전 삭제, 탈퇴 요청과 탈퇴 취소는 사라진다. 사본은 최대 1시간 전이다. 소유자는 구성원 목록과 사진을 다시 확인한다.
+- 탈퇴 유예 중인 사람은 사본의 유예 기한 그대로다. 유예 안에 다시 로그인하면 지금처럼 탈퇴가 취소된다. 기한이 지난 사람은 서버가 시작하며 정리한다.
+
+### 복구 연습
+
+달마다 한 번, 같은 서버의 다른 폴더와 포트로 복구해 본다(서비스 포트와 겹치지 않게).
+
+```sh
+umask 077; mkdir -p /tmp/hr-drill
+cp /srv/home-renderer/shared/home-renderer.env /tmp/hr-drill/drill.env
+# drill.env에서 HOME_RENDERER_DB=/tmp/hr-drill/db.sqlite, HOME_RENDERER_IMAGE_DIR=/tmp/hr-drill/images,
+# HOME_RENDERER_BACKUP_STATE_DIR=/tmp/hr-drill/state, HOME_RENDERER_PORT=5399 로 바꾼다.
+node /srv/home-renderer/current/packages/server/scripts/ops.ts restore --env-file /tmp/hr-drill/drill.env
+node --env-file=/tmp/hr-drill/drill.env /srv/home-renderer/current/packages/server/src/main.ts   # 확인 뒤 Ctrl+C
+rm -rf /tmp/hr-drill
+```
+
+자동 시험 `test/ops/restore.test.ts`가 같은 일을 이 컴퓨터에서 한다: 실제 서버로 집·이미지·편집·커밋·링크·토큰·탈퇴 요청을 만들고, 서버가 도는 중에 백업하고, 빈 폴더에 복구해 다시 띄운 뒤 로그인·집·커밋·작업본·이미지가 되고 예전 세션·링크·토큰은 안 되는 것을 본다.
+
+## 6. 열쇠 보관
+
+- `HOME_RENDERER_BACKUP_KEY`가 없으면 백업을 풀 수 없다. 서버를 잃으면 환경 파일도 함께 잃으므로 **서버 밖에 두 곳 이상** 둔다: 사용자의 암호 관리자, 그리고 종이나 오프라인 USB.
+- 백업 대상(R2)의 접근 열쇠와 백업 열쇠를 같은 곳에 두지 않는다. 대상의 열쇠만 새면 암호문만 보이고, 백업 열쇠만 새면 대상에 닿지 못한다.
+- `keygen`이 출력하는 열쇠 표시(16자)를 함께 적어 두면, 나중에 어느 열쇠인지 맞춰 볼 수 있다(복구는 다른 열쇠를 바로 알아본다).
+- `GOOGLE_CLIENT_SECRET`은 Google Cloud 콘솔에서 다시 만들 수 있으므로 백업하지 않아도 된다. `HOME_RENDERER_IMAGE_KEY`는 잃어도 이미지 주소만 다시 받으면 된다.
+- 열쇠를 바꿀 때: 새 열쇠와 새 대상(다른 폴더나 접두어)으로 바꾸고, 옛 열쇠는 옛 사본이 보존 기간(14일)으로 모두 사라질 때까지 보관한다.
+- 환경 파일은 0600이고 저장소에 넣지 않는다(`.gitignore`의 `.env*`). 자동 시험 `test/ops/secrets.test.ts`가 저장소에 비밀값 모양이 없는지, 운영 설정의 서버 기록과 운영 명령 출력에 비밀값이 나오지 않는지 본다.
+
+## 7. 알림
+
+서버는 10분마다 다음을 확인하고, 새로 생기거나 풀린 알림을 바로, 계속되는 알림은 6시간마다 서버 기록(`journalctl -u home-renderer`)에 `ops.alert` 줄로 남긴다.
+
+| 코드 | 뜻 |
+|---|---|
+| `BACKUP_FAILED` | 마지막 백업이 실패했다(이유는 기록과 status.json) |
+| `BACKUP_STALE` | 마지막 성공이 120분보다 오래되었다(timer가 멈춘 경우 포함) |
+| `BACKUP_NEVER` | 성공한 백업이 아직 없다 |
+| `BACKUP_UNCONFIGURED` | 운영 서버에 백업 대상이 없다 |
+| `BACKUP_MISSING_IMAGES` | DB에는 있는데 파일이 없어 백업하지 못한 이미지가 있다 |
+| `DISK_LOW` | 남은 디스크가 기준(1024MB)보다 적어 업로드를 막았다 |
+
+- 같은 코드가 `GET /api/health`의 `alerts`에도 나온다(`{"ok":true,"release":"…","alerts":[]}`). 이 자세한 상태는 프록시를 거치지 않고 이 기기 안에서 바로 부른 요청(`curl http://127.0.0.1:5331/api/health`, 배포의 건강 확인)에만 보인다. 바깥에서 부르면 `{"ok":true}`만 답한다(release id와 알림을 아무에게나 보이지 않기 위해서다). 자세한 문장은 기록에만 있다.
+- 운영 명령으로도 볼 수 있다: `ops.ts alerts --env-file …`(알림이 있으면 종료 코드 1).
+- 백업 명령은 실패하면 종료 코드 1로 끝나므로 systemd가 실패로 기록한다(`systemctl status home-renderer-backup`).
+- **바깥으로 보내는 수단은 아직 없다.** 코드의 자리(`AlertSink`, 백업 단위의 `OnFailure=`)만 있다. 제안은 10장에 있다.
+
+## 8. 디스크가 부족할 때
+
+- 남은 공간이 `HOME_RENDERER_DISK_MIN_FREE_MB`(기본 1024MB)보다 적으면 이미지 업로드와 집 옮기기의 장면 올리기를 본문을 읽기 전에 507 `DISK_FULL`로 막는다. 앱은 "서버 저장 공간이 부족해 … 편집은 계속할 수 있습니다"라고 알린다. 편집, 커밋, 메모는 그대로 받는다.
+- 그래도 디스크가 가득 차 SQLite가 쓰지 못하면 방은 그 묶음을 확정으로 알리지 않고 방을 다시 연다. 앱은 그 편집을 대기로 들고 있다가 공간이 생기면 다시 보내 한 번만 확정받는다(`test/ops/disk.test.ts`).
+- 백업은 DB 크기의 두 배와 64MB가 상태 폴더에 남아 있지 않으면 시작하지 않고 실패로 알린다.
+- 할 일: `journalctl --vacuum-size=200M`, 오래된 `shared/deploy/*.sqlite`와 release 지우기, Lightsail 디스크 늘리기(승인 필요).
+
+## 9. 집 컴퓨터 + Cloudflare Tunnel 시험
+
+시험 기간에 집 컴퓨터(macOS)로 운영하는 방법이다. **아직 실행하지 않았다.** Cloudflare 계정, 도메인, 터널 만들기는 사용자 승인 뒤에 한다(`cloudflared`는 이미 설치되어 있다).
+
+1. 폴더와 환경 파일. 예: `~/home-renderer-run/shared/home-renderer.env`(0600).
+
+   ```sh
+   HOME_RENDERER_ENV=production
+   HOME_RENDERER_HOST=127.0.0.1
+   HOME_RENDERER_PORT=5331
+   HOME_RENDERER_PUBLIC_ORIGIN=https://<도메인>
+   HOME_RENDERER_TRUST_PROXY=cloudflare
+   HOME_RENDERER_DB=/Users/<사용자>/home-renderer-run/data/db.sqlite
+   HOME_RENDERER_IMAGE_DIR=/Users/<사용자>/home-renderer-run/data/images
+   HOME_RENDERER_IMAGE_KEY=<base64url 32바이트>
+   GOOGLE_CLIENT_ID=<…>
+   GOOGLE_CLIENT_SECRET=<…>
+   HOME_RENDERER_BACKUP_TARGET=/Volumes/<외장 디스크>/home-renderer-backup
+   ```
+
+   Google 로그인 전이라 가짜 로그인으로 시험하려면 `HOME_RENDERER_ENV=development`, `HOME_RENDERER_LOGIN=fake`로 둔다. 가짜 로그인은 아무나 아무 이름으로 들어오므로 터널을 연 동안에는 지인에게 주소를 주지 않는다.
+
+2. 배포(서버를 직접 띄우는 방식):
+
+   ```sh
+   node packages/server/scripts/ops.ts deploy --root ~/home-renderer-run --source <저장소 폴더> --service process
+   ```
+
+   기록은 `~/home-renderer-run/shared/logs/server.log`에 쌓인다. 끄기: `kill -TERM "$(cat ~/home-renderer-run/shared/run/server.pid)"`.
+
+3. 앱 정적 파일: 저장소에서 `pnpm build` 뒤 `pnpm --filter @home-renderer/app preview --host 127.0.0.1`(5304).
+
+4. 터널(`~/.cloudflared/config.yml`). 서버 경로는 서버로, 나머지는 앱으로 보낸다.
+
+   ```yaml
+   tunnel: <터널 id>
+   credentials-file: /Users/<사용자>/.cloudflared/<터널 id>.json
+   ingress:
+     - hostname: <도메인>
+       path: ^/(api|auth)/|^/mcp$
+       service: http://127.0.0.1:5331
+     - hostname: <도메인>
+       service: http://127.0.0.1:5304
+       originRequest:
+         httpHostHeader: 127.0.0.1:5304
+     - service: http_status:404
+   ```
+
+   Cloudflare 대시보드에서 SSL/TLS의 "Always Use HTTPS"와 HSTS를 켠다. Cloudflare는 요청마다 받은 scheme을 `CF-Visitor`에 적어 넘기고(바깥에서 보낸 같은 이름의 머리글은 덮어쓴다), `cloudflare` 모드의 서버는 그것으로 HTTPS를 판단한다.
+
+5. 백업: 저장소의 `packages/server/ops-examples/com.home-renderer.backup.plist`에서 `USERNAME`과 node 경로를 바꿔 `~/Library/LaunchAgents/`에 두고 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.backup.plist`로 켠다. 매시 7분에 `ops.ts backup --env-file …`을 돌리고, 잠들어 놓친 차례는 깨어날 때 돌린다. 기록은 `shared/logs/backup.log`다. 끄기: `launchctl bootout gui/$(id -u)/com.home-renderer.backup`.
+6. 주의: 절전을 끈다. Cloudflare가 조용한 연결을 끊어도 서버가 10초마다 보내는 tick과 앱의 다시 연결이 이어 준다.
+
+## 10. 사용자 승인이 필요한 단계
+
+계획 M3-17 기준 6에 따라 아래는 사용자가 승인한 뒤에 한다. 비용은 계획 2.10의 값이다.
+
+1. 도메인 구입(연 $10~20 추정).
+2. Cloudflare 계정과 Tunnel 만들기, DNS 연결(집 컴퓨터 시험).
+3. Google Cloud에서 OAuth 클라이언트 만들기(로그인 동의 화면, 콜백 `https://<도메인>/auth/callback`).
+4. AWS 계정과 결제, Lightsail 서울 1GB 인스턴스(월 $7), 고정 IP, 스냅샷(GB당 월 $0.05).
+5. Cloudflare R2 버킷과 API 토큰, 그리고 S3 호환 대상 구현(`openTarget`의 `s3` 자리). 백업 사본을 외부 사업자로 보내기 시작하는 단계다.
+6. 바깥 알림 수단 고르기(아래 제안).
+7. 첫 외부 배포(서버로 코드 복제, `pnpm install`이 npm 저장소에서 내려받음), DNS를 서버로 바꾸기, 지인 초대.
+
+### 알림 수단 제안(main thread 검토용)
+
+- **권장: 죽은 사람 스위치 + 건강 확인 감시.** 백업 명령이 성공할 때마다 외부 감시 서비스(예: Healthchecks.io 무료 등급)의 주소를 한 번 부르고, 정해진 시간 안에 부르지 않으면 그 서비스가 메일을 보낸다. 서버가 통째로 죽어도 알림이 온다. 같은 서비스나 UptimeRobot 같은 무료 감시로 바깥에서 `/api/health`가 200인지(서버가 살아 있는지) 본다. 알림 코드는 바깥에 보이지 않으므로, 서버 안의 timer가 `ops.ts alerts`를 돌려 알림이 없을 때만 감시 주소를 부르게 한다. 추가 비용 없음(추정), 코드 변경은 백업 성공 뒤 주소 하나 부르기와 환경 변수 하나.
+- 메일 직접 발송: 로그인용으로 검토한 Resend(무료 월 3,000통)로 `AlertSink`가 운영자에게 보낸다. 도메인 인증이 필요하다.
+- 메신저: Telegram 봇이나 Slack 웹훅으로 `AlertSink`가 보낸다. 토큰을 환경 파일에 둔다.

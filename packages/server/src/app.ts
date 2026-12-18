@@ -7,7 +7,7 @@ import { WebSocketServer } from 'ws'
 import { ANONYMOUS, authorize, resolveRole, type Principal } from './access.ts'
 import type { LoginProvider } from './auth/provider.ts'
 import type { ServerConfig } from './config.ts'
-import { clientAddress, parseCookies, RateLimiter, readForm, readJson } from './http/io.ts'
+import { clientAddress, fromThisMachine, parseCookies, RateLimiter, readForm, readJson, type TrustProxy } from './http/io.ts'
 import { checkAccess, HttpError, Router, type LiveRoute, type Reply, type RequestContext, type Route } from './http/router.ts'
 import { CLOSE_FORBIDDEN, LiveConnections, type LiveContext, type LiveHandler } from './live.ts'
 import { authRoutes } from './routes/auth.ts'
@@ -49,6 +49,8 @@ export interface ServerOptions {
   liveMaxPayload?: number
   /** 로그인 시작·콜백의 주소별 제한(1분에 몇 번) */
   loginRatePerMinute?: number
+  /** /api/health에 덧붙일 것(M3-17: 실행 중인 release id와 운영 알림 코드). 비밀값을 넣지 않는다. */
+  health?: () => Record<string, unknown>
 }
 
 export interface ServerApp {
@@ -61,7 +63,7 @@ export interface ServerApp {
   close(): Promise<void>
 }
 
-const SECURITY_HEADERS: Record<string, string> = {
+const BASE_SECURITY_HEADERS: Record<string, string> = {
   // 응답에는 개인 정보와 공간 내용이 있어 어떤 캐시에도 남기지 않는다.
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
@@ -70,12 +72,50 @@ const SECURITY_HEADERS: Record<string, string> = {
   'x-frame-options': 'DENY',
 }
 
+/** 앞단 프록시가 붙인 원래 요청의 scheme. 여러 값이면 마지막(가장 가까운 프록시가 붙인 것)을 쓴다. */
+function forwardedProto(req: IncomingMessage): string | null {
+  const value = req.headers['x-forwarded-proto']
+  const last = (Array.isArray(value) ? value.join(',') : value ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean).at(-1)
+  return last ?? null
+}
+
+/** Cloudflare가 붙이는 CF-Visitor({"scheme":"https"})의 scheme. Cloudflare는 바깥에서 온 CF- 머리글을 덮어쓴다. */
+function cloudflareScheme(req: IncomingMessage): string | null {
+  const value = req.headers['cf-visitor']
+  if (typeof value !== 'string') return null
+  try {
+    const scheme = (JSON.parse(value) as { scheme?: unknown }).scheme
+    return typeof scheme === 'string' ? scheme.toLowerCase() : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 운영에서 HTTPS로 온 요청인지(M3-17 기준 5). 서버는 HTTP로 듣고 앞단(Caddy, cloudflared)이 TLS를 끝내므로
+ * 앞단이 알려 준 scheme으로 판단한다. 그 머리글은 요청한 쪽이 직접 적을 수도 있어 HOME_RENDERER_TRUST_PROXY로
+ * 앞단을 믿는다고 했을 때만 본다(1~10이면 X-Forwarded-Proto, cloudflare면 CF-Visitor).
+ * 믿을 머리글이 없으면 이 기기 안에서 연결한 요청(배포의 건강 확인, 같은 기기의 앞단)만 받는다.
+ */
+export function viaHttps(req: IncomingMessage, trustProxy: TrustProxy): boolean {
+  const scheme = trustProxy === 'cloudflare' ? cloudflareScheme(req)
+    : trustProxy !== false ? forwardedProto(req)
+    : null
+  if (scheme !== null) return scheme === 'https'
+  return fromThisMachine(req)
+}
+
 /**
  * 서버를 조립한다. 모든 HTTP 경로와 WebSocket 경로는 권한 선언을 거쳐야 등록되고,
  * 요청마다 Origin(쓰기·WebSocket), 세션, 권한 함수(authorize)를 차례로 확인한다.
  */
 export function createServerApp(options: ServerOptions): ServerApp {
   const { config, store, provider } = options
+  const httpsOnly = config.env === 'production'
+  // 브라우저가 이 주소를 앞으로 HTTPS로만 열게 한다. 하위 도메인은 사용자의 다른 서비스일 수 있어 넣지 않는다.
+  const SECURITY_HEADERS: Record<string, string> = httpsOnly
+    ? { ...BASE_SECURITY_HEADERS, 'strict-transport-security': 'max-age=31536000' }
+    : BASE_SECURITY_HEADERS
   if (provider.kind === 'fake' && (config.env === 'production' || config.login.provider !== 'fake')) {
     throw new Error('운영 설정에서는 가짜 로그인을 켤 수 없다')
   }
@@ -86,6 +126,7 @@ export function createServerApp(options: ServerOptions): ServerApp {
   const deps: AppDeps = {
     config, store, provider, connections, now, cookies: cookieNames(config.secureCookies),
     ...(options.sharing ? { sharing: options.sharing } : {}),
+    ...(options.health ? { health: options.health } : {}),
   }
   const allowedOrigins = new Set(config.allowedOrigins)
   const loginLimiter = new RateLimiter(options.loginRatePerMinute ?? 30, 60_000, now)
@@ -183,6 +224,16 @@ export function createServerApp(options: ServerOptions): ServerApp {
   }
 
   const server = createServer((req, res) => {
+    if (httpsOnly && !viaHttps(req, config.trustProxy)) {
+      // HTTP로 온 요청은 같은 경로의 HTTPS 주소로 보낸다. Host 머리글은 믿지 않고 설정의 주소를 쓴다.
+      // 본문이 있는 요청은 넘기면 본문이 HTTP로 이미 나갔으므로 거절한다.
+      const method = req.method ?? 'GET'
+      if (method === 'GET' || method === 'HEAD') {
+        const url = new URL(req.url ?? '/', 'http://server.invalid')
+        return send(res, { status: 308, redirect: `${config.publicOrigin}${url.pathname}${url.search}` })
+      }
+      return send(res, error(403, 'HTTPS_REQUIRED'))
+    }
     const rawPath = new URL(req.url ?? '/', 'http://server.invalid').pathname
     const raw = options.raw?.find((r) => r.path === rawPath)
     if (raw) {
@@ -215,6 +266,7 @@ export function createServerApp(options: ServerOptions): ServerApp {
 
   async function upgrade(req: IncomingMessage, socket: Duplex, head: Buffer) {
     const url = new URL(req.url ?? '/', 'http://server.invalid')
+    if (httpsOnly && !viaHttps(req, config.trustProxy)) return refuse(socket, 403)
     const found = liveRouter.match(url.pathname)
     if (!found) return refuse(socket, 404)
     // 다른 사이트의 페이지가 사용자의 쿠키로 연결하는 것(교차 사이트 WebSocket 탈취)을 막는다.

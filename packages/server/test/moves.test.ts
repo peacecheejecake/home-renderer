@@ -17,10 +17,13 @@ let trash: SpaceTrash
 let owner: Browser
 let other: Browser
 let slots: BodySlots
+/** 디스크 부족 흉내(M3-17) */
+let diskLow = false
 let seq = 0
 const requestId = () => `move-test-${++seq}-abcdef`
 
 beforeEach(async () => {
+  diskLow = false
   h = await startServer({
     withRoutes: (store, now) => {
       const stores = createHistoryStores(store.db, { now })
@@ -29,7 +32,7 @@ beforeEach(async () => {
       trash = new SpaceTrash({ db: store.db, now })
       const historyPart = historyRoutes({ history, trash, rooms })
       slots = new BodySlots(1, 2)
-      const movePart = moveRoutes({ db: store.db, rooms, history, images: { status: (s, i) => h.storage.images.status(s, i) }, slots, bodyTiming: { idleMs: 300, totalMs: 1500 } })
+      const movePart = moveRoutes({ db: store.db, rooms, history, images: { status: (s, i) => h.storage.images.status(s, i) }, slots, bodyTiming: { idleMs: 300, totalMs: 1500 }, disk: { allowsUploads: () => !diskLow } })
       return (deps) => [...historyPart(deps), ...movePart(deps)]
     },
   })
@@ -70,6 +73,20 @@ describe('집 옮기기(M3-13)', () => {
     const theirs = await other.request('POST', '/api/moves', { json: { requestId: id, name: '남의 집' } })
     expect(theirs.status).toBe(201)
     expect(theirs.data.spaceId).not.toBe([...spaceIds][0])
+  })
+
+  it('디스크가 부족하면 첫 장면을 본문을 읽기 전에 507로 거절하고, 공간이 생기면 같은 요청으로 이어 간다(M3-17)', async () => {
+    const id = requestId()
+    const spaceId = (await owner.request('POST', '/api/moves', { json: { requestId: id, name: '우리 집' } })).data.spaceId as string
+    diskLow = true
+    const pending = partialRequest(owner, `/api/spaces/${spaceId}/move/scene?requestId=${id}`, '{', 1024 * 1024)
+    const refused = await pending.response
+    pending.abort()
+    expect(refused.status).toBe(507)
+    expect(JSON.parse(refused.body)).toEqual({ error: 'DISK_FULL' })
+    diskLow = false
+    const put = await owner.request('POST', `/api/spaces/${spaceId}/move/scene?requestId=${id}`, { json: { requestId: id, scene: smallScene() } })
+    expect(put.status).toBe(200)
   })
 
   it('장면을 넣고 끝내면 첫 커밋에 같은 장면이 있고, 끝낸 뒤 다시 보내도 같은 결과다', async () => {

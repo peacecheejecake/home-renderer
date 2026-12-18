@@ -154,6 +154,8 @@ export class Room {
   #bytesSinceTrim = 0
   readonly #peers = new Set<Peer>()
   readonly #held = new Map<string, Map<number, Held>>()
+  /** DB가 과거로 돌아간 뒤 다시 온 클라이언트. 첫 묶음의 번호부터 받는다(#submit). */
+  readonly #restarted = new Set<string>()
   /** 겹침 알림에 쓰는 최근 확정. 큰 묶음이 메모리에 남지 않게 건드린 요소만 둔다. */
   #recent: Pick<Confirm, 'seq' | 'clientId' | 'changes'>[] = []
   #recentKeys = 0
@@ -392,6 +394,9 @@ export class Room {
     // 클라이언트 id는 다른 탭에도 보이므로, 다른 사용자가 같은 id로 opNo를 앞질러 쓰지 못하게 처음 쓴 사용자에게 묶는다.
     if (!(await this.#store.claimClient(this.branchId, hello.clientId, peer.context.userId))) return peer.close('FORBIDDEN')
     const { epoch, seq, scene } = this.#state
+    // 다른 세대를 들고 왔는데 이 클라이언트의 처리 기록이 없다: 백업 복구나 DB를 되돌리는 배포 되돌리기로 클라이언트 기록이
+    // 지워지고 세대가 올라간 경우다(ops/restore.ts의 sealRestoredDatabase). 보통의 되돌리기는 클라이언트 기록을 지우지 않는다.
+    if (hello.epoch > 0 && hello.epoch !== epoch && (this.#state.lastOpNo[hello.clientId] ?? 0) === 0) this.#restarted.add(hello.clientId)
     // 장면이 없는 탭은 snapshot을 요청한다(M3-8). lastSeq 0의 장면은 기록에 없기 때문이다.
     const wantsSnapshot = hello.snapshot === true
     let confirms: Confirm[] | null = null
@@ -440,7 +445,11 @@ export class Room {
       peer.queued -= 1
       return
     }
-    if (submit.opNo > last + 1) {
+    // 서버 DB가 과거로 돌아간 뒤 다시 온 탭(#hello의 #restarted)은 앞 번호들을 처리된 것으로 알고 다시 보내지 않는다.
+    // 기다리면 영원히 멈추므로, 탭이 보낸 첫 번호(늘 처리되지 않은 가장 앞 번호다)부터 받는다(M3-17).
+    const restarted = last === 0 && this.#restarted.has(submit.clientId) && !this.#held.has(submit.clientId)
+    this.#restarted.delete(submit.clientId)
+    if (submit.opNo > last + 1 && !restarted) {
       // 앞 번호를 기다린다. 버리면 다시 보낸 앞 번호가 "이미 처리함"이 되어 편집이 알림 없이 사라진다(M3-1 5.3).
       let held = this.#held.get(submit.clientId)
       if (!held) this.#held.set(submit.clientId, held = new Map())

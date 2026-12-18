@@ -73,6 +73,7 @@ export class ServerImages implements HomeImages {
       id = await this.api.uploadImage(this.spaceId, clean)
     } catch (error) {
       if (isServerError(error, 'PHOTO_DELETED')) throw new UserError('소유자가 완전히 지운 사진이라 이 집에 다시 올릴 수 없습니다.', { cause: error })
+      if (isServerError(error, 'DISK_FULL')) throw new UserError('서버 저장 공간이 부족해 지금은 사진과 집을 올릴 수 없습니다. 편집은 계속할 수 있습니다.', { cause: error })
       throw error
     }
     // 올린 것과 같은 사진을 앞서 지운 것으로 알았다면, 서버가 받았으므로 이제는 있는 사진이다.

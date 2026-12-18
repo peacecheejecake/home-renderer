@@ -1,5 +1,6 @@
 import { allows, ROLES, type Role } from '@home-renderer/sharing'
 import { z } from 'zod'
+import { directLocal } from '../http/io.ts'
 import { HttpError, type RequestContext, type Route } from '../http/router.ts'
 import type { MemberChange } from '../store.ts'
 import type { AppDeps } from './deps.ts'
@@ -39,7 +40,8 @@ export function accountRoutes(deps: AppDeps): Route[] {
   return [
     {
       method: 'GET', path: '/api/health', access: { kind: 'public' },
-      handler: () => ({ status: 200, json: { ok: true } }),
+      // 바깥에는 살아 있는지만 답한다. release id와 알림 코드는 배포의 건강 확인처럼 이 기기 안에서 바로 부른 요청에만 보인다(M3-17).
+      handler: (ctx) => ({ status: 200, json: directLocal(ctx.req) ? { ok: true, ...deps.health?.() } : { ok: true } }),
     },
     {
       method: 'GET', path: '/api/me', access: { kind: 'signedIn' },
