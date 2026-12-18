@@ -14,6 +14,7 @@ import { authRoutes } from './routes/auth.ts'
 import { cookieNames, type AppDeps } from './routes/deps.ts'
 import { accountRoutes } from './routes/spaces.ts'
 import type { ServerStore, Session, User } from './store.ts'
+import type { SharingHooks } from './sharing/hooks.ts'
 import { hashToken } from './tokens.ts'
 
 /** 실시간 편집 경로(M3-7이 방을 붙인다). 읽기 권한자는 열 수 없다(계획 2.5: 읽기 링크는 실시간 연결을 열지 않는다). */
@@ -31,6 +32,8 @@ export interface ServerOptions {
   live?: LiveHandler
   /** 뒤 task가 더하는 WebSocket 경로와 처리기(M3-12 메모 알림). 등록할 때 권한 선언을 확인한다. */
   liveRoutes?: readonly { route: LiveRoute; handler: LiveHandler }[]
+  /** 공유 링크(M3-11). 요청마다 공유 쿠키의 읽기 링크를 principal에 붙이고, 구성원 내보내기를 회수로 기록한다. */
+  sharing?: SharingHooks
   /** 뒤 task가 더하는 경로. 등록할 때 권한 선언을 확인한다. */
   routes?: (deps: AppDeps) => Route[]
   now?: () => number
@@ -74,7 +77,10 @@ export function createServerApp(options: ServerOptions): ServerApp {
   const now = options.now ?? Date.now
   const log: ServerLog = options.log ?? (() => {})
   const connections = new LiveConnections()
-  const deps: AppDeps = { config, store, provider, connections, now, cookies: cookieNames(config.secureCookies) }
+  const deps: AppDeps = {
+    config, store, provider, connections, now, cookies: cookieNames(config.secureCookies),
+    ...(options.sharing ? { sharing: options.sharing } : {}),
+  }
   const allowedOrigins = new Set(config.allowedOrigins)
   const loginLimiter = new RateLimiter(options.loginRatePerMinute ?? 30, 60_000, now)
 
@@ -98,7 +104,17 @@ export function createServerApp(options: ServerOptions): ServerApp {
     return typeof value === 'string' && allowedOrigins.has(value)
   }
 
-  async function authenticate(req: IncomingMessage): Promise<{ principal: Principal; session: Session | null; user: User | null; tokenHash: string | null }> {
+  type Authenticated = { principal: Principal; session: Session | null; user: User | null; tokenHash: string | null }
+
+  /** 세션 쿠키로 사람을, 공유 쿠키로 읽기 링크를 정한다. */
+  async function authenticate(req: IncomingMessage): Promise<Authenticated> {
+    const auth = await authenticateSession(req)
+    if (!options.sharing) return auth
+    const links = await options.sharing.passes(parseCookies(req.headers.cookie).get(deps.cookies.share), clientAddress(req, config.trustProxy))
+    return links.length === 0 ? auth : { ...auth, principal: { ...auth.principal, links } }
+  }
+
+  async function authenticateSession(req: IncomingMessage): Promise<Authenticated> {
     const token = parseCookies(req.headers.cookie).get(deps.cookies.session)
     if (!token || token.length > 200) return { principal: ANONYMOUS, session: null, user: null, tokenHash: null }
     const tokenHash = hashToken(token)
@@ -144,14 +160,16 @@ export function createServerApp(options: ServerOptions): ServerApp {
     }
     const auth = await authenticate(req)
     let role = null
+    let link = null
     if (route.access.kind === 'signedIn' && auth.principal.kind !== 'user') return error(401, 'SIGNED_OUT')
     if (route.access.kind === 'space') {
       const decision = await authorize(store, auth.principal, found.params.spaceId!, route.access.action)
       if (!decision.ok) return error(decision.status, decision.error)
       role = decision.role
+      link = decision.link
     }
     const ctx: RequestContext = {
-      req, url, params: found.params, principal: auth.principal, session: auth.session, user: auth.user, role,
+      req, url, params: found.params, principal: auth.principal, session: auth.session, user: auth.user, role, link,
       json: () => readJson(req),
       form: () => readForm(req),
     }

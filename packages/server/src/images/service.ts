@@ -152,7 +152,7 @@ export class ImageService {
    */
   url(owner: ImageOwner, id: string, principal: Principal): string | null {
     const hash = hashOfId(id)
-    const grant = grantOf(principal)
+    const grant = grantOf(principal, owner.kind === 'space' ? owner.spaceId : undefined)
     if (!hash || !grant || !this.records.linked(owner, hash)) return null
     const expiresAt = Math.ceil((this.now() + this.urlTtlMs) / BUCKET_MS) * BUCKET_MS
     const signature = this.signer.sign(owner, hash, grant, expiresAt)
@@ -162,7 +162,7 @@ export class ImageService {
 
   /** 주소의 서명과 만료를 확인한다. 요청한 사람이 주소를 받은 사람과 같아야 한다. */
   checkUrl(owner: ImageOwner, hash: string, principal: Principal, query: URLSearchParams): 'ok' | 'expired' | 'invalid' {
-    const grant = grantOf(principal)
+    const grant = grantOf(principal, owner.kind === 'space' ? owner.spaceId : undefined)
     const e = query.get('e') ?? ''
     const s = query.get('s') ?? ''
     if (!grant || !/^\d{1,16}$/.test(e) || s.length === 0 || s.length > 100) return 'invalid'

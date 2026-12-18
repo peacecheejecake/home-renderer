@@ -12,6 +12,16 @@ export const ACTIONS = [
   'view',
   /** 커밋 목록과 과거 시점 보기 */
   'viewHistory',
+  /**
+   * 공간 이미지의 주소 받기. 구성원 읽기 역할은 할 수 있지만 읽기 링크로는 할 수 없다(SH-6).
+   * 읽기 링크는 보여 줄 장면을 받을 때 고른 이미지의 주소만 함께 받는다.
+   */
+  'viewImages',
+  /**
+   * 메모 읽기. 구성원은 쓰기 이상이다(M3-12: 읽기 권한자에게는 메모를 보이지 않는다).
+   * 읽기 링크는 역할과 따로, 만들 때 메모를 넣기로 고른 경우에만 할 수 있다(SH-6, linkAllows).
+   */
+  'viewMemos',
   /** 구성원 목록(이름, 역할) 보기. 읽기 링크로는 볼 수 없다(계획 2.5: 접속자와 이메일을 보내지 않는다) */
   'viewMembers',
   /** 실시간 편집 연결을 열고 장면을 바꾸기 */
@@ -39,6 +49,8 @@ export type Action = (typeof ACTIONS)[number]
 export const REQUIRED_ROLE: Readonly<Record<Action, Role>> = {
   view: 'reader',
   viewHistory: 'reader',
+  viewImages: 'reader',
+  viewMemos: 'writer',
   viewMembers: 'writer',
   edit: 'writer',
   writeMemo: 'writer',

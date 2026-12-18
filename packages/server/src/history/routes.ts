@@ -1,4 +1,4 @@
-import { HISTORY_LIMITS, HistoryError, type Author } from '@home-renderer/history/core'
+import { HISTORY_LIMITS, HistoryError, type Author, type Commit } from '@home-renderer/history/core'
 import { z } from 'zod'
 import { HttpError, type Reply, type RequestContext, type Route } from '../http/router.ts'
 import type { RoomManager } from '../rooms/manager.ts'
@@ -10,6 +10,11 @@ export interface HistoryRouteOptions {
   history: HistoryService
   trash: SpaceTrash
   rooms: RoomManager
+  /**
+   * 읽기 링크로 커밋을 볼 때의 응답(M3-11 linkCommitView). 사진, 평면도 배경 등 링크가 고르지 않은 것을 뺀다.
+   * 없으면 읽기 링크의 커밋 요청은 403이다(빼지 못한 장면을 보내지 않는다).
+   */
+  linkView?: (ctx: RequestContext, found: { commit: Commit; scene: unknown }) => Promise<Reply> | Reply
 }
 
 /** 경로 변수와 같은 id 형식(router의 PARAM). 본문으로 받는 id도 같게 본다. */
@@ -95,6 +100,7 @@ export function historyRoutes(options: HistoryRouteOptions): (deps: AppDeps) => 
       async handler(ctx) {
         const found = await history.getCommit(ctx.params.spaceId!, ctx.params.commitId!)
         if (!found) return { status: 404, json: { error: 'NOT_FOUND' } }
+        if (ctx.link) return options.linkView ? options.linkView(ctx, found) : { status: 403, json: { error: 'FORBIDDEN' } }
         return { status: 200, json: found }
       },
     },

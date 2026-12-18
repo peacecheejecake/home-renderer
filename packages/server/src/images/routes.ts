@@ -197,7 +197,8 @@ export function imageRoutes(input: ImageRouteOptions): Route[] {
       handler: (ctx) => upload(ctx, options, space(ctx), SPACE_IMAGE_LIMITS),
     },
     {
-      method: 'POST', path: '/api/spaces/:spaceId/images/urls', access: { kind: 'space', action: 'view' },
+      // 읽기 링크는 이 경로를 쓰지 못한다(viewImages). 링크가 고른 이미지의 주소는 커밋 응답에 함께 온다(M3-11).
+      method: 'POST', path: '/api/spaces/:spaceId/images/urls', access: { kind: 'space', action: 'viewImages' },
       async handler(ctx) {
         return { status: 200, json: { images: urls(images, space(ctx), await parseIds(ctx), ctx.principal) } }
       },

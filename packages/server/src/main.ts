@@ -11,6 +11,7 @@ import { historyRoutes } from './history/routes.ts'
 import { HistoryService, historyFirstScene } from './history/service.ts'
 import { createHistoryStores } from './history/store.ts'
 import { SpaceTrash } from './history/trash.ts'
+import { linkCommitView, sharingRoutes, SharingService } from './sharing/index.ts'
 import { createSqliteStore } from './sqlite-store.ts'
 import { createStorage } from './storage.ts'
 import { createMemoService } from './memos/routes.ts'
@@ -47,9 +48,15 @@ const storage = createStorage({
 })
 // 메모 알림은 장면 방과 따로 연결한다(M3-12). 메모는 공간에 속하고 브랜치에 매이지 않기 때문이다.
 const memos = createMemoService({ db: store.db, accounts: store, branches: historyBranches(store.db, historyStores) })
+const sharing = new SharingService({ db: store.db })
 const app = createServerApp({
-  config, store, provider, log,
-  routes: (deps) => [...storage.routes(), ...historyRoutes({ history, trash, rooms })(deps), ...memos.routes()],
+  config, store, provider, log, sharing,
+  routes: (deps) => [
+    ...storage.routes(),
+    ...historyRoutes({ history, trash, rooms, linkView: linkCommitView(storage.images) })(deps),
+    ...sharingRoutes({ sharing, log })(deps),
+    ...memos.routes(),
+  ],
   live: rooms.handler, liveRoutes: [memos.live], liveMaxPayload: rooms.limits.maxMessageBytes,
 })
 // 공간 참조는 실시간 방의 작업본과 변경 기록, 그리고 모든 커밋의 이미지다.

@@ -1,7 +1,7 @@
 import type { Action, Role } from '@home-renderer/sharing'
 import { ACTIONS } from '@home-renderer/sharing'
 import type { IncomingMessage } from 'node:http'
-import type { Principal } from '../access.ts'
+import type { LinkPass, Principal } from '../access.ts'
 import type { Session, User } from '../store.ts'
 
 /**
@@ -27,6 +27,8 @@ export interface RequestContext {
   user: User | null
   /** space 경로에서 판정한 역할 */
   role: Role | null
+  /** space 경로를 읽기 링크로 허용했으면 그 링크(M3-11). 응답에서 링크가 고르지 않은 내용을 빼는 데 쓴다 */
+  link: LinkPass | null
   /** 본문을 JSON으로 읽는다. 크기, 형식이 잘못되면 HttpError를 던진다. */
   json(): Promise<unknown>
   /** 본문을 application/x-www-form-urlencoded로 읽는다. */

@@ -27,8 +27,11 @@ export function createUrlSigner(key: Uint8Array = randomBytes(32)): UrlSigner {
 
 /**
  * 요청한 쪽의 권한 id. 서명한 사람과 요청한 사람이 같아야 한다. 주소가 새어도 다른 사람의 쿠키로는 열리지 않는다.
- * 뒤 task가 늘리는 자리: 읽기 링크(M3-11)는 링크 id, 에이전트 토큰(M3-16)은 토큰 id를 쓴다. 회수하면 권한 함수가 거절한다.
+ * 로그인한 사람은 사용자 id, 로그인하지 않은 읽기 링크 방문자는 그 공간 링크의 id다(M3-11). 에이전트 토큰(M3-16)은 토큰 id를 쓴다.
+ * 회수하거나 폐기하면 권한 함수가 거절한다.
  */
-export function grantOf(principal: Principal): string | null {
-  return principal.kind === 'user' ? `u:${principal.userId}` : null
+export function grantOf(principal: Principal, spaceId?: string): string | null {
+  if (principal.kind === 'user') return `u:${principal.userId}`
+  const link = spaceId === undefined ? undefined : principal.links?.find((l) => l.spaceId === spaceId)
+  return link ? `l:${link.linkId}` : null
 }

@@ -4,7 +4,8 @@ import { images } from './0010-images.ts'
 import { library } from './0011-library.ts'
 import { rooms } from './0020-rooms.ts'
 import { history } from './0030-history.ts'
+import { sharing } from './0040-sharing.ts'
 import { memos } from './0050-memos.ts'
 
 /** 서버의 모든 DB 변경. 새 변경은 파일을 더하고 여기에 적는다. */
-export const MIGRATIONS: readonly Migration[] = [accounts, images, library, rooms, history, memos]
+export const MIGRATIONS: readonly Migration[] = [accounts, images, library, rooms, history, sharing, memos]

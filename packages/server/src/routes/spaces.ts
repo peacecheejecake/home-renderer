@@ -110,7 +110,10 @@ export function accountRoutes(deps: AppDeps): Route[] {
       async handler(ctx) {
         const spaceId = ctx.params.spaceId!
         const userId = ctx.params.userId!
-        return memberReply(await store.removeMember(spaceId, userId), () => connections.closeMember(spaceId, userId))
+        // 내보내기는 회수다. 공유가 있으면 같은 쓰기 링크로 다시 들어오지 못하게 함께 막는다(M3-11 기준 5).
+        const remove = () => store.removeMember(spaceId, userId)
+        const result = deps.sharing ? await deps.sharing.revokeMember(spaceId, userId, ctx.user!.id, remove) : await remove()
+        return memberReply(result, () => connections.closeMember(spaceId, userId))
       },
     },
     {

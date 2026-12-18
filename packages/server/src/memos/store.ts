@@ -131,6 +131,34 @@ function toMemo(row: Row, name: string): Memo {
   }
 }
 
+async function authorNames(accounts: ServerStore, ids: Iterable<string>): Promise<Map<string, string>> {
+  const found = await accounts.displayNames([...new Set(ids)])
+  const result = new Map<string, string>()
+  for (const [id, name] of found) {
+    if (name !== null) {
+      result.set(id, name)
+    } else {
+      // displayNames는 탈퇴한 사람과 이름이 없는 사람을 모두 null로 준다.
+      const user = await accounts.getUser(id)
+      result.set(id, !user || user.deletedAt !== null ? DELETED_AUTHOR_NAME : UNNAMED_AUTHOR_NAME)
+    }
+  }
+  return result
+}
+
+async function memosOfRows(accounts: ServerStore, rows: readonly Row[]): Promise<Memo[]> {
+  const authors = await authorNames(accounts, rows.map((r) => r.author_id))
+  return rows.map((row) => toMemo(row, authors.get(row.author_id)!)).sort(byCreated)
+}
+
+/**
+ * 한 공간의 메모 모두. 권한은 부르는 쪽이 이미 확인했다(M3-11: 메모를 넣기로 고른 읽기 링크, authorize의 viewMemos).
+ * 부르는 사람의 역할로 거르는 createServerMemoStore를 쓸 수 없는 경로를 위한 것이다.
+ */
+export function memosInSpace(db: DatabaseSync, accounts: ServerStore, spaceId: string): Promise<Memo[]> {
+  return memosOfRows(accounts, statements(db).bySpace.all(spaceId) as unknown as Row[])
+}
+
 const json = (value: unknown) => (value === null ? null : JSON.stringify(value))
 
 /** 메모 모듈의 계산 함수가 zod 오류를 그대로 던지는 경우(대상 형식)를 INVALID로 바꾼다. */
@@ -211,25 +239,7 @@ export function createServerMemoStore(options: ServerMemoStoreOptions): ServerMe
     }
   }
 
-  async function names(ids: Iterable<string>): Promise<Map<string, string>> {
-    const found = await accounts.displayNames([...new Set(ids)])
-    const result = new Map<string, string>()
-    for (const [id, name] of found) {
-      if (name !== null) {
-        result.set(id, name)
-      } else {
-        // displayNames는 탈퇴한 사람과 이름이 없는 사람을 모두 null로 준다.
-        const user = await accounts.getUser(id)
-        result.set(id, !user || user.deletedAt !== null ? DELETED_AUTHOR_NAME : UNNAMED_AUTHOR_NAME)
-      }
-    }
-    return result
-  }
-
-  async function memosOf(rows: readonly Row[]): Promise<Memo[]> {
-    const authors = await names(rows.map((r) => r.author_id))
-    return rows.map((row) => toMemo(row, authors.get(row.author_id)!)).sort(byCreated)
-  }
+  const memosOf = (rows: readonly Row[]) => memosOfRows(accounts, rows)
 
   const one = (spaceId: string, id: string) => q.one.get(spaceId, id) as Row | undefined
 

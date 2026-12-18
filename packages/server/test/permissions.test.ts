@@ -13,6 +13,8 @@ import { HistoryService, historyFirstScene } from '../src/history/service.ts'
 import { createHistoryStores } from '../src/history/store.ts'
 import { SpaceTrash } from '../src/history/trash.ts'
 import { RoomManager } from '../src/rooms/manager.ts'
+import { sharingRoutes } from '../src/sharing/routes.ts'
+import { SharingService } from '../src/sharing/service.ts'
 
 type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
 const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
@@ -97,7 +99,7 @@ const TABLE: Record<string, Case> = {
     expect: writers,
   },
   'POST /api/spaces/:spaceId/images/urls': {
-    access: { kind: 'space', action: 'view' },
+    access: { kind: 'space', action: 'viewImages' },
     request: async (s) => ({ path: `/api/spaces/${s}/images/urls`, json: { ids: [await spaceImage(s)] } }),
     expect: viewers,
   },
@@ -207,6 +209,44 @@ const TABLE: Record<string, Case> = {
   'DELETE /api/spaces/:spaceId': {
     access: { kind: 'space', action: 'deleteSpace' }, request: (s) => ({ path: `/api/spaces/${s}` }), expect: owners,
   },
+  'GET /api/spaces/:spaceId/links': {
+    access: { kind: 'space', action: 'manageSharing' }, request: (s) => ({ path: `/api/spaces/${s}/links` }), expect: owners,
+  },
+  'POST /api/spaces/:spaceId/links': {
+    access: { kind: 'space', action: 'manageSharing' }, request: (s) => ({ path: `/api/spaces/${s}/links`, json: { kind: 'read' } }), expect: owners,
+  },
+  'PATCH /api/spaces/:spaceId/links/:linkId': {
+    access: { kind: 'space', action: 'manageSharing' },
+    request: (s, ids) => ({ path: `/api/spaces/${s}/links/${someLink(s, ids)}`, json: { expiresAt: null } }),
+    expect: owners,
+  },
+  'POST /api/spaces/:spaceId/links/:linkId/revoke': {
+    access: { kind: 'space', action: 'manageSharing' },
+    request: (s, ids) => ({ path: `/api/spaces/${s}/links/${someLink(s, ids)}/revoke`, json: {} }),
+    expect: owners,
+  },
+  'GET /api/spaces/:spaceId/memos': {
+    access: { kind: 'space', action: 'viewMemos' }, request: (s) => ({ path: `/api/spaces/${s}/memos` }), expect: writers,
+  },
+  'GET /api/spaces/:spaceId/blocks': {
+    access: { kind: 'space', action: 'manageSharing' }, request: (s) => ({ path: `/api/spaces/${s}/blocks` }), expect: owners,
+  },
+  'DELETE /api/spaces/:spaceId/blocks/:userId': {
+    access: { kind: 'space', action: 'manageSharing' },
+    async request(s, ids) {
+      if (s !== MISSING_SPACE) await sharing.revokeMember(s, ids.outsider!, ids.owner!, async () => 'OK')
+      return { path: `/api/spaces/${s}/blocks/${ids.outsider}` }
+    },
+    expect: owners,
+  },
+  'GET /api/share': { access: { kind: 'public' }, request: () => ({ path: '/api/share' }), expect: everyone },
+  'POST /api/share/open': {
+    access: { kind: 'public' },
+    request: (s, ids) => ({ path: '/api/share/open', json: { token: sharing.createLink(s, { kind: 'read' }, ids.owner!).token } }),
+    expect: everyone,
+  },
+  'POST /api/share/join': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/share/join' }), expect: signedIn },
+  'POST /api/share/forget': { access: { kind: 'public' }, request: () => ({ path: '/api/share/forget', json: {} }), expect: everyone },
   'GET /api/trash': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/trash' }), expect: signedIn },
   'POST /api/trash/:spaceId/restore': {
     // 휴지통의 공간은 소유자만 되살린다. 아닌 사람에게는 없는 공간과 같다.
@@ -272,6 +312,12 @@ async function headCommit(spaceId: string, ids: Record<string, string>): Promise
   return result.commit.id
 }
 
+/** 링크를 하나 만든다. 없는 공간이면 아무 id */
+function someLink(spaceId: string, ids: Record<string, string>): string {
+  if (spaceId === MISSING_SPACE) return 'no-such-link'
+  return sharing.createLink(spaceId, { kind: 'write' }, ids.owner!).link.id
+}
+
 /** 지울 브랜치를 하나 만든다. 없는 공간이면 아무 id */
 async function someBranch(spaceId: string, ids: Record<string, string>): Promise<string> {
   if (spaceId === MISSING_SPACE) return 'no-such-branch'
@@ -332,16 +378,26 @@ let h: Harness
 let rooms: RoomManager
 let history: HistoryService
 let trash: SpaceTrash
+let sharing: SharingService
 beforeEach(async () => {
   h = await startServer({
     live: (socket) => socket.send('welcome'),
+    // 공유 링크(M3-11). 저장소가 만들어진 뒤에 생기므로 늦게 잇는다.
+    extra: {
+      sharing: {
+        passes: (cookie, address) => sharing.passes(cookie, address),
+        revokeMember: (...args) => sharing.revokeMember(...args),
+      },
+    },
     // 이력 경로(M3-10). 실시간 경로는 위의 시험 처리기가 받고, 이력이 여는 방은 이 관리자가 맡는다.
     withRoutes: (store, now) => {
       const stores = createHistoryStores(store.db, { now })
       rooms = new RoomManager({ db: store.db, now, firstScene: historyFirstScene(stores) })
       history = new HistoryService({ db: store.db, rooms, stores, now, noticeMs: 0 })
       trash = new SpaceTrash({ db: store.db, now })
-      return historyRoutes({ history, trash, rooms })
+      sharing = new SharingService({ db: store.db, now })
+      const share = sharingRoutes({ sharing, openPerMinute: 100_000 })
+      return (deps) => [...historyRoutes({ history, trash, rooms })(deps), ...share(deps)]
     },
   })
 })
