@@ -153,13 +153,32 @@ export const editFields: Record<string, string[]> = Object.fromEntries(
 
 const permissionKind = z.enum(kinds as [Kind, ...Kind[]])
 const homeId = id.describe('list_homes가 알려준 집 id')
-const REQUEST_ID_EXAMPLE = 'bedroom-7k2m9qxd'
+const REQUEST_ID_EXAMPLE = '3f9c2a7e-8b41-4d0e-9a6f-1c5e7b2d8a40'
+/**
+ * 그대로 베껴 쓰기 쉬운 값. 앞의 안내에 있던 예와, 문서와 모델이 UUID 자리에 흔히 적는 예다.
+ * 여러 창의 에이전트가 같은 값을 쓰면 서로의 요청으로 여겨진다.
+ */
+const COPIED_IDS = new Set([REQUEST_ID_EXAMPLE, 'bedroom-7k2m9qxd', '123e4567-e89b-12d3-a456-426614174000', '550e8400-e29b-41d4-a716-446655440000', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890']
+  .map((text) => text.replaceAll('-', '')))
+/** 안내한 모양(UUID)과, 하이픈을 뺀 같은 값. 아래의 낱말 검사에 맡기면 무작위 UUID도 아주 드물게 거절된다. */
+const UUID_SHAPE = /^[0-9a-f]{8}(-?)[0-9a-f]{4}\1[0-9a-f]{4}\1[0-9a-f]{4}\1[0-9a-f]{12}$/i
+/**
+ * 무작위라면 서로 다른 글자가 넉넉히 나오고, 0123456789abcdef의 차례대로 8자가 이어질 일은 거의 없다(약 2천만 개에 하나꼴).
+ * 00000000-0000-…, 11111111-2222-…, 12345678-1234-5678-… 같은 지어낸 값을 거른다.
+ */
+const RUNS = Array.from({ length: 9 }, (_, i) => '0123456789abcdef'.slice(i, i + 8))
+const isVaried = (text: string) => {
+  const hex = text.toLowerCase().replaceAll('-', '')
+  return new Set(hex).size >= 8 && !RUNS.some((run) => hex.includes(run))
+}
 /** "1", "req-1", "edit_home-12"처럼 낱말과 번호로만 된 id. 이름이 같은 다른 에이전트(창 두 개)도 같은 것을 고르기 쉽다. */
 const isCounter = (text: string) => /^\d*$/.test(text) || text.split(/[^\p{L}\p{N}]+/u).every((word) => /^\p{L}*\d{0,4}$/u.test(word))
+const isRequestId = (text: string) => !COPIED_IDS.has(text.toLowerCase().replaceAll('-', ''))
+  && (UUID_SHAPE.test(text) ? isVaried(text) : text.length >= 8 && !isCounter(text))
 const requestId = z.string().max(100)
-  .refine((text) => text.length >= 8 && !isCounter(text) && text !== REQUEST_ID_EXAMPLE,
-    `다른 요청과 겹치지 않을 무작위 글자를 넣어 8자 이상으로 새로 짓습니다. UUID나 ${REQUEST_ID_EXAMPLE} 같은 모양입니다. 이 예를 그대로 쓰거나 "req-1"처럼 번호만 붙이지 않습니다`)
-  .describe(`요청마다 무작위로 새로 짓는 id(8자 이상). UUID나 "${REQUEST_ID_EXAMPLE}" 같은 모양이며 "req-1" 같은 번호는 받지 않는다. 연결 오류 등으로 답을 받지 못했으면 같은 값으로 똑같은 요청을 다시 보내도 안전하다. 이미 적용됐으면 다시 적용하지 않고 그때의 결과를 돌려준다`)
+  .refine(isRequestId,
+    `요청마다 무작위 값을 새로 만들어 8자 이상으로 씁니다. UUID(예: ${REQUEST_ID_EXAMPLE})를 새로 만들어 쓰면 됩니다. 이 예나 다른 문서의 예를 그대로 쓰거나 "req-1"처럼 번호만 붙이지 않습니다`)
+  .describe(`요청마다 새로 만드는 무작위 UUID. "${REQUEST_ID_EXAMPLE}" 같은 모양이며 이 예를 그대로 쓰지 않는다. "req-1" 같은 번호는 받지 않는다. 연결 오류 등으로 답을 받지 못했으면 같은 값으로 똑같은 요청을 다시 보내도 안전하다. 이미 적용됐으면 다시 적용하지 않고 그때의 결과를 돌려준다`)
 /** 허용 목록의 field에 쓸 수 있는 이름. 편집의 입력(sill_height)과 달리 저장된 이름(sillHeight)이다. */
 const fieldsOf = (kind: Kind) => Object.keys(entitySchemas[kind].shape).filter((f) => f !== 'id' && f !== 'provenance')
 const overwriteItem = z.strictObject({ kind: permissionKind, id, field: z.string().min(1).max(60).describe('결과의 needs에 나온 이름 그대로. 예: sillHeight, floorColor') })

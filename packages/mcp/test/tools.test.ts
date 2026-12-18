@@ -288,7 +288,10 @@ describe('요청 id', () => {
   }
 
   it('짧거나 번호뿐인 id는 무엇을 보낼지 알리고 거절한다', () => {
-    for (const bad of ['', '1', 'req-1', 'abc1234', 'request-1', 'request-0001', 'request_12', 'create-home', 'edit home 3', '12345678', '1734400000000', 'edit-2026-12-17', '--------', '요청번호-일곱-7', 'bedroom-7k2m9qxd']) {
+    for (const bad of ['', '1', 'req-1', 'abc1234', 'request-1', 'request-0001', 'request_12', 'create-home', 'edit home 3', '12345678', '1734400000000', 'edit-2026-12-17', '--------', '요청번호-일곱-7', 'aaaaaaaa', 'bedroom-7k2m9qxd',
+      '3f9c2a7e-8b41-4d0e-9a6f-1c5e7b2d8a40', '3F9C2A7E-8B41-4D0E-9A6F-1C5E7B2D8A40', '123e4567-e89b-12d3-a456-426614174000', 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
+      '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000001', '11111111-2222-3333-4444-555555555555', 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      '3F9C2A7E8B414D0E9A6F1C5E7B2D8A40', '12345678-1234-5678-1234-567812345678', '12345678-90ab-cdef-1234-567890abcdef', '01234567-89ab-cdef-0123-456789abcdef', '9a6f1c5e-89ab-cdef-4d0e-3f9c2a7e8b41']) {
       expect(problem(bad), bad).toMatchObject({ path: 'request_id', problem: expect.stringMatching(/무작위.*8자 이상.*UUID/) })
     }
     expect(problem('a1b2'.repeat(30))).toMatchObject({ problem: '100자까지 쓸 수 있습니다' })
@@ -298,5 +301,36 @@ describe('요청 id', () => {
   it('무작위 값이 들어 있으면 받는다', () => {
     for (const good of ['x7k2m9qd', 'kitchen-k3f9x2ab', '침실-9f3kq7zp', '01jf8z6m3k9q']) expect(problem(good), good).toBeNull()
     for (let i = 0; i < 1000; i++) expect(problem(createId())).toBeNull()
+  })
+
+  it('안내는 UUID를 새로 만들라고 하고, 앞서 안내하던 예는 내놓지 않는다', () => {
+    const described = JSON.stringify(tools.find((t) => t.name === 'edit_home')!.jsonSchema)
+    expect(described).toMatch(/무작위 UUID/)
+    expect(described).not.toContain('bedroom-7k2m9qxd')
+  })
+
+  it('에이전트가 흔히 만드는 무작위 id는 표본 어느 것도 거절하지 않는다', () => {
+    // 결정적인 시드로 뽑아 언제 돌려도 같은 표본을 본다.
+    let seed = 20261218
+    const next = (n: number) => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return Math.floor((seed / 2 ** 32) * n)
+    }
+    const pick = (letters: string, length: number) => Array.from({ length }, () => letters[next(letters.length)]).join('')
+    const hex = (length: number) => pick('0123456789abcdef', length)
+    const uuid = () => `${hex(8)}-${hex(4)}-4${hex(3)}-${'89ab'[next(4)]}${hex(3)}-${hex(12)}`
+    const shapes: Record<string, () => string> = {
+      'UUID v4': uuid,
+      '대문자 UUID': () => uuid().toUpperCase(),
+      '하이픈 없는 UUID': () => uuid().replaceAll('-', ''),
+      '아무 16진수 UUID 모양': () => `${hex(8)}-${hex(4)}-${hex(4)}-${hex(4)}-${hex(12)}`,
+      ULID: () => `01${pick('0123456789ABCDEFGHJKMNPQRSTVWXYZ', 24)}`,
+    }
+    const rejected = Object.fromEntries(Object.entries(shapes).map(([shape, make]) => {
+      let count = 0
+      for (let i = 0; i < 20_000; i++) if (problem(make()) !== null) count++
+      return [shape, count]
+    }))
+    expect(rejected).toEqual(Object.fromEntries(Object.keys(shapes).map((shape) => [shape, 0])))
   })
 })

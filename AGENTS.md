@@ -6,6 +6,7 @@
 
 - [요구사항](docs/requirements.md): 기능 ID, 우선순위, 모듈 구성, 단계. 작업은 여기의 ID(예: PL-8)로 가리킨다.
 - [구현 규칙](docs/implementation-rules.md): 역할, 리뷰 절차, 병렬 작업. 코드를 바꾸는 작업 전에 반드시 읽는다.
+- [에이전트 연결 안내](docs/agent-setup.md): Claude Code·Codex를 MCP로 앱에 잇는 방법.
 
 ## 구현 규칙 요약
 
