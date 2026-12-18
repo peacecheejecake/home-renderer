@@ -217,7 +217,7 @@ P0에서는 상자 모델에 세 방식의 치수 규칙만 적용하고, 생성
 | VC-1 | 편집은 공유 작업본에 자동 저장되고, 편집자 누구나 메시지와 함께 커밋한다. 커밋에는 그 시점 작업본 전체가 들어가며, 지난 커밋 이후 편집한 사람을 공동 작성자로 기록한다 | P0 |
 | VC-2 | 커밋 목록을 보고 과거 시점을 읽기 전용으로 연다 | P0 |
 | VC-3 | 임의의 커밋에서 브랜치를 만들고 전환한다 | P0 |
-| VC-4 | 과거 시점으로 되돌린다. 커밋하지 않은 변경은 먼저 자동 커밋하고, 접속자에게 알린 뒤 새 커밋을 만든다 | P0 |
+| VC-4 | 과거 시점으로 되돌린다. 커밋하지 않은 변경은 먼저 자동 커밋하고, 접속자에게 알린 뒤 새 커밋을 만든다. 병합(M5) 전에는 다른 브랜치의 커밋으로 main을 통째로 바꿀 수 있다 | P0 |
 | VC-5 | 두 시점의 차이(추가·삭제·이동·변경)를 목록과 2D·3D 색상으로 보여준다 | P1 |
 | VC-6 | 브랜치를 병합한다. 같은 요소의 같은 속성을 서로 다르게 바꾼 경우만 충돌로 처리하고 사용자가 고른다 | P1 |
 | VC-7 | 병합 후 벽이 끊기거나 방이 깨지면 병합을 완료하기 전에 알린다 | P1 |
@@ -278,6 +278,7 @@ Claude Code, Codex 등 MCP를 지원하는 도구에서 말로 집을 만들고 
 | `sharing` | 링크, 권한 판정 | 없음 |
 | `mcp` | MCP 도구 정의, 입력 검사, 읽기용 요약, 앱 또는 서버와의 연결 | scene-core |
 | `platform` | 파일 선택, 카메라, 저장소, 공유 시트 | 없음 |
+| `server` | 로그인, 공간·구성원·권한 저장, 실시간 방, 서버 이력, 이미지·가구 저장(M3부터) | scene-core, sharing, collab, history, memo |
 | `app` | 화면 조립 | 전체 |
 
 규칙:
@@ -294,14 +295,16 @@ Claude Code, Codex 등 MCP를 지원하는 도구에서 말로 집을 만들고 
 
 ```ts
 interface Scene {
-  schemaVersion: 1
+  schemaVersion: 2
   levels: Record<Id, Level>          // 천장고, 평면도 배경(이미지 id, 위치, 축척). 첫 버전은 1개
   walls: Record<Id, Wall>            // 중심선의 시작·끝점, 두께, 높이(없으면 천장고)
   openings: Record<Id, Opening>      // 문·창. 벽 id와 중심의 평면 좌표(한 값)
   dividers: Record<Id, Divider>      // 벽 없이 방을 나누는 가상 경계선
   rooms: Record<Id, Room>            // 기준점, 종류, 이름, 면별 색상. 영역은 벽에서 계산
   fixtures: Record<Id, Fixture>      // 싱크대, 위생기구, 붙박이장 등 고정 설비
-  placements: Record<Id, Placement>  // 가구 변형 또는 빈 공간, 위치, 회전, 크기
+  placements: Record<Id, Placement>  // 가구 사본 id 또는 빈 공간, 위치, 회전, 크기
+  photos: Record<Id, Photo>          // 집에 붙인 사진
+  furnitureVersions: Record<Id, FurnitureVersion> // 놓을 때 넣는 바꿀 수 없는 가구 사본(치수, 옵션, 부품). id는 사진을 뺀 내용에서 계산
 }
 
 // 모든 요소가 가질 수 있는 필드별 출처. 값이 있는데 기록이 없으면 사용자가 정한 값이다.
