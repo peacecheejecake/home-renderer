@@ -4,7 +4,7 @@ import { memo, useEffect, useLayoutEffect, useMemo } from 'react'
 import { BufferGeometry, EdgesGeometry, Float32BufferAttribute } from 'three'
 import { MISSING, SELECTED } from './colors.ts'
 import type { MeshData } from './mesh.ts'
-import { poseTransform, type Item, type LevelModel } from './model.ts'
+import { poseTransform, type Item, type LevelModel, type Pose } from './model.ts'
 
 /** 직접 만든 기하는 R3F가 해제하지 않으므로, 바뀌거나 사라질 때 그래픽 메모리에서 지운다. */
 function useDisposable<T extends BufferGeometry>(geometry: T | null): T | null {
@@ -12,7 +12,7 @@ function useDisposable<T extends BufferGeometry>(geometry: T | null): T | null {
   return geometry
 }
 
-const useMesh = (data: MeshData | null) =>
+export const useMesh = (data: MeshData | null) =>
   useDisposable(useMemo(() => {
     if (!data || data.positions.length === 0) return null
     const geometry = new BufferGeometry()
@@ -42,7 +42,7 @@ const ORIGIN: [number, number, number] = [0, 0, 0]
 
 const OPACITY = { void: 0.35, glass: 0.4 }
 
-const Element = memo(function Element({ item, selected }: { item: Item; selected: boolean }) {
+const Element = memo(function Element({ item, selected, pose: moved }: { item: Item; selected: boolean; pose: Pose | null }) {
   const opaque = useMesh(item.opaque)
   const translucent = useMesh(item.translucent)
   const highlight = {
@@ -55,7 +55,7 @@ const Element = memo(function Element({ item, selected }: { item: Item; selected
     polygonOffsetUnits: -1,
   }
   const edges = item.opaque ?? item.translucent
-  const pose = item.pose && poseTransform(item.pose)
+  const pose = moved && poseTransform(moved)
   return (
     <group userData={{ ref: item.ref }} position={pose?.position ?? ORIGIN} rotation-y={pose?.rotationY ?? 0}>
       {opaque && <mesh geometry={opaque}><meshLambertMaterial {...highlight} /></mesh>}
@@ -81,12 +81,14 @@ interface Props {
   model: LevelModel
   selection: Selection
   showCeilings: boolean
+  /** 끄는 동안 장면 대신 쓸 배치의 자리. 기하는 그대로 두고 옮겨 그린다. */
+  poses?: ReadonlyMap<string, Pose> | undefined
 }
 
-export function Elements({ model, selection, showCeilings }: Props) {
+export function Elements({ model, selection, showCeilings, poses }: Props) {
   const invalidate = useThree((s) => s.invalidate)
   // 요소가 사라지기만 한 경우에도 다시 그린다.
-  useLayoutEffect(() => invalidate(), [invalidate, model, selection, showCeilings])
+  useLayoutEffect(() => invalidate(), [invalidate, model, selection, showCeilings, poses])
   return (
     <group position-y={model.elevation / 1000}>
       {model.items.map((item) => {
@@ -94,7 +96,8 @@ export function Elements({ model, selection, showCeilings }: Props) {
         if (item.look === 'ceiling' && !showCeilings) return null
         // 경계선은 벽이 아니므로 선택했을 때만 바닥에 표시한다.
         if (item.look === 'guide' && !selected) return null
-        return <Element key={item.key} item={item} selected={selected} />
+        const pose = (item.ref?.kind === 'placements' && poses?.get(item.ref.id)) || item.pose
+        return <Element key={item.key} item={item} selected={selected} pose={pose} />
       })}
     </group>
   )

@@ -1,10 +1,11 @@
-import type { Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
+import { applyChanges, invertChanges, type Change, type Scene, type Selection, type Viewpoint } from '@home-renderer/scene-core'
 import { StrictMode, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  DEFAULT_EYE_HEIGHT, SceneView, captureLimit, captureScene, releaseCapture, type SceneViewHandle, type ViewMode,
+  DEFAULT_EYE_HEIGHT, SceneView, captureLimit, captureScene, releaseCapture,
+  type BodyGhost, type EditorSnapSettings, type MovingBody, type SceneTool, type SceneViewHandle, type ViewMode,
 } from '../src/index.ts'
-import { furnish } from './furniture.ts'
+import { demoVersions, furnish } from './furniture.ts'
 import { demoScene } from './scene.ts'
 
 const LEVEL = 'level-1'
@@ -30,12 +31,26 @@ export interface DemoBridge {
   releaseCapture: typeof releaseCapture
   /** 예시 집에 부품 가구 count개를 놓은 장면 */
   furnish: (count: number) => Scene
+  /** 받은 편집. 받은 대로 장면에 적용한다. */
+  edits: { changes: Change[]; label: string }[]
+  /** 받은 끄는 중 알림 */
+  moving: MovingBody[][]
+  setTool: (tool: SceneTool) => void
+  setReadOnly: (readOnly: boolean) => void
+  setGhosts: (ghosts: BodyGhost[]) => void
+  setSnap: (snap: Partial<EditorSnapSettings>) => void
+  view: SceneViewHandle | null
+  /** 데모의 부품 가구 사본 */
+  versions: typeof demoVersions
 }
 declare global {
   interface Window { demo: DemoBridge }
 }
 
 const reports: Viewpoint[] = []
+const edits: DemoBridge['edits'] = []
+const moving: MovingBody[][] = []
+const SELECT: SceneTool = { type: 'select' }
 const options = { echo: true }
 
 function Demo() {
@@ -47,10 +62,17 @@ function Demo() {
   // ?nomount: 3D 화면을 한 번도 띄우지 않은 페이지(MCP처럼). 화면 밖 이미지가 Canvas의 준비에 기대지 않는지 본다.
   const [mounted, setMounted] = useState(() => !new URLSearchParams(location.search).has('nomount'))
   const view = useRef<SceneViewHandle>(null)
+  const [tool, setTool] = useState<SceneTool>(SELECT)
+  const [readOnly, setReadOnly] = useState(false)
+  const [ghosts, setGhosts] = useState<BodyGhost[]>([])
+  const [snap, setSnap] = useState<Partial<EditorSnapSettings>>({})
+  const [undo, setUndo] = useState<Change[][]>([])
 
   window.demo = {
     scene, initialScene: demoScene, setScene, setMode, viewpoint, setViewpoint, selection, setSelection, reports,
     setMounted, captureScene, captureLimit, releaseCapture, furnish: (count) => furnish(demoScene, count),
+    edits, moving, setTool, setReadOnly, setGhosts, setSnap, versions: demoVersions,
+    get view() { return view.current },
     get echo() { return options.echo },
     set echo(value) { options.echo = value },
   }
@@ -99,6 +121,28 @@ function Demo() {
         </select>
         <button type="button" onClick={() => setScene(furnish(demoScene, 50))}>가구 50개</button>
         <button type="button" onClick={capture}>이미지 만들기</button>
+        <select
+          aria-label="놓을 가구" value={tool.type === 'place' && tool.item.type === 'furniture' ? tool.item.version.id : ''}
+          onChange={(e) => {
+            const version = demoVersions.find((v) => v.id === e.target.value)
+            setTool(version ? { type: 'place', item: { type: 'furniture', version } } : SELECT)
+          }}
+        >
+          <option value="">놓을 가구</option>
+          {demoVersions.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+        </select>
+        <button
+          type="button" disabled={undo.length === 0}
+          onClick={() => {
+            const last = undo.at(-1)
+            if (!last) return
+            setScene(applyChanges(scene, last))
+            setUndo(undo.slice(0, -1))
+          }}
+        >
+          실행 취소
+        </button>
+        <label><input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} /> 읽기 전용</label>
         {image && <a href={image} target="_blank" rel="noreferrer">만든 이미지</a>}
         <output>
           {shown && `(${Math.round(shown.position.x)}, ${Math.round(shown.position.y)}) ${Math.round(shown.heading)}°`}
@@ -109,7 +153,14 @@ function Demo() {
         {mounted && (
           <SceneView
             ref={view} scene={scene} levelId={LEVEL} mode={mode} viewpoint={viewpoint} selection={selection}
-            onSelect={setSelection}
+            onSelect={setSelection} tool={tool} readOnly={readOnly} ghosts={ghosts} snap={snap}
+            onExitTool={() => setTool(SELECT)}
+            onMoving={(bodies) => { moving.push(bodies) }}
+            onChange={(changes, info) => {
+              edits.push({ changes, label: info.label })
+              setUndo([...undo, invertChanges(scene, changes)])
+              setScene(applyChanges(scene, changes))
+            }}
             onViewpointChange={(v) => {
               reports.push(v)
               setLatest(v)

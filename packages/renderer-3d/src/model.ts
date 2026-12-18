@@ -471,3 +471,41 @@ function sameMesh(a: MeshData | null, b: MeshData | null): boolean {
     (k) => a[k].length === b[k].length && a[k].every((v, i) => v === b[k][i]),
   )
 }
+
+/** 놓기 전에 미리 보여줄 가구나 빈 공간. 바닥면 중심이 원점인 기하이고 자리는 그릴 때 정한다. */
+export function draftItem(
+  scene: Scene, levelId: string,
+  item: { type: 'furniture'; version: FurnitureVersion } | { type: 'void'; size: Placement['size']; name?: string | undefined },
+): Item {
+  const version = item.type === 'furniture' ? item.version : null
+  // 사본이 아직 장면에 없을 수 있으므로 넣은 셈 치고 모양을 만든다.
+  const withVersion = version ? { ...scene, furnitureVersions: { ...scene.furnitureVersions, [version.id]: version } } : scene
+  const placement: Placement = {
+    id: 'draft', levelId, name: '', position: { x: 0, y: 0, elevation: 0 }, rotation: 0,
+    size: version ? version.size : (item as { size: Placement['size'] }).size,
+    item: version ? { type: 'furniture', variantVersionId: version.id } : { type: 'void' },
+  }
+  return { ...placementItem(withVersion, placement), ref: null, key: 'draft' }
+}
+
+/**
+ * 밖에서 받은 임시 자리의 그림. 장면에 그 물체가 없거나 다른 층이면 null이다.
+ * 크기를 함께 받으면(빈 공간의 크기를 바꾸는 중) 그 크기로, 높이와 바닥에서의 높이는 장면의 값으로 그린다.
+ */
+export function ghostItem(
+  scene: Scene, levelId: string,
+  ghost: { kind: 'fixtures' | 'placements'; id: string; position: Point; rotation: number; size?: { width: number; depth: number } | undefined },
+): Item | null {
+  const body = findEntity(scene, ghost.kind, ghost.id)
+  if (!body || body.levelId !== levelId) return null
+  const moved = {
+    position: { ...body.position, x: ghost.position.x, y: ghost.position.y },
+    rotation: ghost.rotation,
+    size: { ...body.size, ...(ghost.size && { width: ghost.size.width, depth: ghost.size.depth }) },
+  }
+  if (!(moved.size.width > 0 && moved.size.depth > 0)) return null
+  const made = ghost.kind === 'placements'
+    ? placementItem(scene, { ...(body as Placement), ...moved })
+    : fixtureItem({ ...(body as Fixture), ...moved })
+  return { ...made, ref: null, key: `ghost:${ghost.kind}:${ghost.id}` }
+}

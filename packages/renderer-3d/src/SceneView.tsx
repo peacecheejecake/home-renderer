@@ -1,22 +1,32 @@
-import type { Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
+import type { Change, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
 import { Canvas } from '@react-three/fiber'
 import {
-  Component, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore,
+  Component, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type CSSProperties, type ReactNode, type Ref,
 } from 'react'
-import { CameraRig, type Pick } from './CameraRig.tsx'
+import type { BodyGhost, EditInfo, EditorSnapSettings, MovingBody, SceneTool } from './arrange.ts'
+import { Guides, LabelTracker, Phantom, type LabelAnchor } from './Arrangement.tsx'
+import { CameraRig, type Probe } from './CameraRig.tsx'
 import { BACKGROUND, SELECTED } from './colors.ts'
 import { CameraController } from './controller.ts'
 import { Elements } from './Elements.tsx'
 import { OVERLAY, attachGestures } from './gestures.ts'
 import { Joystick } from './Joystick.tsx'
 import { Lights } from './Lights.tsx'
-import { buildLevelModel, reuseItems, type LevelModel } from './model.ts'
+import { buildLevelModel, draftItem, ghostItem, reuseItems, type Item, type LevelModel } from './model.ts'
+import { Toolbar } from './Toolbar.tsx'
+import { useArrange } from './useArrange.ts'
 import type { ViewMode } from './view-math.ts'
 
 export interface SceneViewHandle {
   /** 처음 시점으로 돌아간다. 궤도에서는 층 전체가 보이고, 1인칭에서는 층 가운데의 방에 선다. */
   resetView(): void
+  /** 선택한 가구를 지운다. 읽기 전용이거나 가구를 고르지 않았으면 아무것도 하지 않는다. */
+  removeSelection(): void
+  /** 선택한 가구를 옆에 하나 더 놓고 새 것을 고른다. */
+  duplicateSelection(): void
+  /** 선택한 가구를 제자리에서 degrees(기본 90)도 돌린다. 위에서 볼 때 시계 방향이 양수다. */
+  rotateSelection(degrees?: number): void
 }
 
 export interface SceneViewProps {
@@ -37,47 +47,114 @@ export interface SceneViewProps {
   /** 조작이나 모드 전환으로 시점이 바뀌었다. 움직이는 동안 프레임마다 온다. */
   onViewpointChange?: (viewpoint: Viewpoint) => void
   selection: Selection
-  /** 요소를 눌렀다. 빈 곳을 누르거나 Esc를 누르면 null이 온다. */
+  /** 요소를 눌렀다. 빈 곳을 누르거나 Esc를 누르면 null이 온다. 새로 놓거나 복제한 가구도 이것으로 고른다. */
   onSelect?: (selection: Selection) => void
+  /**
+   * 끝난 동작 하나의 변경(옮기기, 놓기, 돌리기, 복제, 삭제). 한 번에 적용하고 한 번에 취소한다.
+   * 끄는 도중에는 부르지 않는다. 없으면 보기만 한다.
+   */
+  onChange?: (changes: Change[], info: EditInfo) => void
+  /** 기본은 선택이다. 놓기에서는 마우스로 가리킨 곳(손가락은 끄는 곳)에 놓을 자리를 보여주고 누르면 놓는다. */
+  tool?: SceneTool
+  /** 놓기 도구에서 Esc를 눌렀을 때. 보통 선택 도구로 바꾼다. */
+  onExitTool?: () => void
+  /** 빠진 값은 기본값을 쓴다. 끄는 동안 Alt를 누르면 모두 꺼진다. 평면도와 같은 값을 넘기면 같은 자리에 맞는다. */
+  snap?: Partial<EditorSnapSettings>
+  /** 보기만 한다. 고르고 시점을 옮길 수 있지만 장면을 바꾸는 조작과 버튼이 없다. 도구는 선택으로 본다. */
+  readOnly?: boolean
+  /**
+   * 가구를 끄는 동안 그 자리(위에 얹혀 함께 움직이는 것 포함)가 바뀔 때마다 알린다. 끝나거나 취소하면 빈 목록이다.
+   * 장면은 바뀌지 않으며, 놓을 때의 변경은 onChange로 따로 온다. 다른 사람에게 실시간으로 보여줄 때 쓴다.
+   */
+  onMoving?: (bodies: MovingBody[]) => void
+  /** 밖에서 받은 임시 위치. 다른 사람이 끄는 중이거나 과거의 자리를 반투명하게 덧그린다. 장면은 바뀌지 않는다. */
+  ghosts?: readonly BodyGhost[]
   ref?: Ref<SceneViewHandle>
   className?: string
   style?: CSSProperties
 }
 
 /** 장면을 3D로 보여준다. 부모 요소를 가득 채운다. */
-export function SceneView(
-  { scene, levelId, mode, viewpoint, onViewpointChange, selection, onSelect, ref, className, style }: SceneViewProps,
-) {
+export function SceneView({
+  scene, levelId, mode, viewpoint, onViewpointChange, selection, onSelect, onChange, tool = SELECT, onExitTool, snap,
+  readOnly = false, onMoving, ghosts, ref, className, style,
+}: SceneViewProps) {
   const model = useLevelModel(scene, levelId)
   // 그래픽을 다시 시작해도 시점이 남도록 Canvas 밖에 둔다.
   const [controller] = useState(() => new CameraController(levelId, mode, model))
   const container = useRef<HTMLDivElement>(null)
-  const pick = useRef<Pick>(null)
+  const probe = useRef<Probe>(null)
   const select = useRef(onSelect)
   useEffect(() => { select.current = onSelect })
+  const arrange = useArrange({
+    scene, levelId, selection, tool, readOnly, snap, onChange, onSelect, onMoving, onExitTool,
+    eyeHeight: () => controller.view.eyeHeight,
+  }, probe)
+  const { actions, view: arranged } = arrange
+  useLayoutEffect(() => {
+    arrange.screenOf.current = (clientX, clientY) => {
+      const box = container.current!.getBoundingClientRect()
+      return { x: ((clientX - box.left) / box.width) * 2 - 1, y: 1 - ((clientY - box.top) / box.height) * 2 }
+    }
+  })
+  // 끄는 동안 장면이 바뀌면(다른 곳의 편집) 같은 포인터 자리로 다시 맞춘다.
+  useLayoutEffect(() => arrange.refresh(), [arrange.refresh, scene, levelId])
 
   const [supported, setSupported] = useState(hasWebGL)
   const [lost, setLost] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const cancelDrag = arrange.cancel
+  const contextChange = useCallback((gone: boolean) => {
+    // 그래픽이 끊기면 끌던 가구는 원래 자리로 돌아간다.
+    if (gone) cancelDrag()
+    setLost(gone)
+  }, [cancelDrag])
   const retry = useCallback(() => {
     setSupported(hasWebGL())
     setLost(false)
     setAttempt((n) => n + 1)
   }, [])
 
-  useImperativeHandle(ref, () => ({ resetView: () => controller.reset() }), [controller])
+  useImperativeHandle(ref, () => ({
+    resetView: () => controller.reset(),
+    removeSelection: () => { arrange.remove() },
+    duplicateSelection: () => { arrange.duplicate() },
+    rotateSelection: (degrees = 90) => { arrange.rotate(degrees) },
+  }))
   useEffect(() => {
     const element = container.current!
-    const choose = (x: number, y: number) => { if (pick.current) select.current?.(pick.current(x, y)) }
+    const choose = (x: number, y: number) => { if (probe.current) select.current?.(probe.current.pick(x, y)?.ref ?? null) }
     return attachGestures(element, controller, {
       tap: (clientX, clientY) => {
+        if (actions.tap(clientX, clientY)) return
         const box = element.getBoundingClientRect()
         choose(((clientX - box.left) / box.width) * 2 - 1, 1 - ((clientY - box.top) / box.height) * 2)
       },
-      tapCenter: () => choose(0, 0),
+      tapCenter: () => { if (!actions.tapCenter()) choose(0, 0) },
       clear: () => select.current?.(null),
+      grab: actions.grab,
+      hover: actions.hover,
+      key: actions.key,
     })
+    // actions는 매번 최신 속성을 읽으므로 처음 것으로 충분하다.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller])
+  const ghostItems = useMemo(() => (ghosts ?? []).flatMap((ghost) => {
+    const item = ghostItem(scene, levelId, ghost)
+    return item ? [{ ghost, item }] : []
+  }), [ghosts, scene, levelId])
+  const labelNodes = useRef<(HTMLElement | null)[]>([])
+  const labels = useMemo((): (LabelAnchor & { text: string })[] => ghostItems.flatMap(({ ghost }) => {
+    const body = ghost.label ? (scene[ghost.kind] as Record<string, { position: { elevation: number }; size: { height: number } }>)[ghost.id] : undefined
+    return body && ghost.label
+      ? [{ x: ghost.position.x, y: ghost.position.y, elevation: body.position.elevation + body.size.height, text: ghost.label }]
+      : []
+  }), [ghostItems, scene])
+  const placeItem = tool.type === 'place' ? tool.item : null
+  const draft = useMemo((): Item | null => placeItem && draftItem(scene, levelId, placeItem), [placeItem, scene, levelId])
+  const editing = !readOnly && !!onChange
+  const chosen = selection?.kind === 'placements' ? scene.placements[selection.id] : undefined
+  const body = chosen?.levelId === levelId ? chosen : undefined
   const touch = useMediaQuery('(any-pointer: coarse)')
 
   return (
@@ -86,9 +163,12 @@ export function SceneView(
       className={className}
       tabIndex={0}
       role="application"
-      aria-label={mode === 'orbit'
+      aria-label={(mode === 'orbit'
         ? '3D 공간, 위에서 보기. 화살표로 회전, WASD로 이동, 더하기와 빼기로 확대·축소, Enter로 가운데 요소 선택'
-        : '3D 공간, 걸어 다니기. WASD와 위아래 화살표로 걷기, 좌우 화살표로 회전, Enter로 가운데 요소 선택'}
+        : '3D 공간, 걸어 다니기. WASD와 위아래 화살표로 걷기, 좌우 화살표로 회전, Enter로 가운데 요소 선택')
+        + (!editing ? '' : tool.type === 'place'
+          ? '. Enter로 가운데에 놓기, Esc로 놓기 그만두기'
+          : '. 선택한 가구는 끌어서 옮기기(Shift 방향 고정, Alt 맞춤 끄기), R 돌리기, Ctrl+D 복제, Delete 삭제')}
       style={{
         position: 'relative', width: '100%', height: '100%', overflow: 'hidden', background: BACKGROUND,
         touchAction: 'none', userSelect: 'none', WebkitUserSelect: 'none', overscrollBehavior: 'none', ...style,
@@ -108,11 +188,40 @@ export function SceneView(
             <Lights />
             <CameraRig
               controller={controller} levelId={levelId} mode={mode} viewpoint={viewpoint} model={model}
-              onViewpointChange={onViewpointChange} pickRef={pick} onContextChange={setLost}
+              onViewpointChange={onViewpointChange} probeRef={probe} onContextChange={contextChange}
+              onMove={arrange.refresh}
             />
-            <Elements model={model} selection={selection} showCeilings={mode === 'first-person'} />
+            <Elements
+              model={model} selection={selection} showCeilings={mode === 'first-person'} poses={arranged.poses ?? undefined}
+            />
+            <group position-y={model.elevation / 1000}>
+              {ghostItems.map(({ item }) => <Phantom key={item.key} item={item} pose={item.pose} />)}
+              {draft && arranged.draft && editing && (
+                <Phantom item={draft} pose={{ ...arranged.draft.position, rotation: arranged.draft.rotation }} />
+              )}
+              {arranged.guides.length > 0 && <Guides guides={arranged.guides} elevation={arranged.guideElevation} />}
+            </group>
+            <LabelTracker anchors={labels} nodes={labelNodes} floor={model.elevation} />
           </Canvas>
           <div className="home-renderer-3d-aim" aria-hidden />
+          {labels.map((label, i) => (
+            <div
+              key={`${i}:${label.text}`} ref={(node) => { labelNodes.current[i] = node }} aria-hidden
+              style={{
+                position: 'absolute', left: 0, top: 0, visibility: 'hidden', pointerEvents: 'none', whiteSpace: 'nowrap',
+                padding: '2px 6px', borderRadius: 4, background: 'rgb(255 255 255 / 0.9)', color: '#1e293b',
+                font: '12px system-ui, sans-serif', boxShadow: '0 0 0 1px rgb(0 0 0 / 0.15)',
+              }}
+            >
+              {label.text}
+            </div>
+          ))}
+          {editing && tool.type === 'select' && (body || arranged.poses) && (
+            <Toolbar
+              lock={arrange.lockMode} onLock={arrange.setLockMode} onRotate={() => arrange.rotate(90)}
+              onDuplicate={() => arrange.duplicate()} onRemove={() => arrange.remove()} name={body?.name || '가구'}
+            />
+          )}
           {mode === 'first-person' && touch && <Joystick controller={controller} />}
           {lost && <Notice onRetry={retry}>그래픽 연결이 끊겨 복구하고 있습니다.</Notice>}
         </CanvasBoundary>
@@ -135,6 +244,8 @@ const FOCUS_STYLE = `
 }
 :focus-visible > .home-renderer-3d-aim { display: block }
 `
+
+const SELECT: SceneTool = { type: 'select' }
 
 function useLevelModel(scene: Scene, levelId: string): LevelModel {
   const previous = useRef<LevelModel | null>(null)

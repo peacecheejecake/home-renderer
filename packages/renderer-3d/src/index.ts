@@ -5,3 +5,6 @@ export { DEFAULT_COLORS } from './colors.ts'
 export {
   captureScene, captureLimit, releaseCapture, CaptureError, type CaptureOptions, type CaptureLimit, type CaptureErrorCode,
 } from './capture.tsx'
+export type {
+  BodyGhost, EditInfo, EditorSnapSettings, MovingBody, PlaceItem, SceneTool,
+} from './arrange.ts'
