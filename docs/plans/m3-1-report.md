@@ -33,7 +33,7 @@ node src/compare.ts                              # 시나리오 표
 node src/fuzz.ts --from 1 --to 1000 --steps 400  # 무작위 시험. 실패한 시드는 --seed N으로 재현
 node src/bench.ts --seconds 20 --rate 5          # 서버를 띄우고 5명 측정 뒤 끈다(포트 5321)
 node src/micro.ts
-/Users/min.jiwon/home-renderer/.worktrees/m3-1/packages/scene-core/node_modules/.bin/tsc -p .   # 형 검사
+<저장소>/packages/scene-core/node_modules/.bin/tsc -p .   # 형 검사
 ```
 
 검사 결과: 형 검사 통과, 시험 31개 모두 통과.
