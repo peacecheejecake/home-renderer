@@ -1,13 +1,14 @@
 import {
-  applyChanges, levelTopology, roomAt, roomRegions, signedArea, updateEntity, type Face, type Scene,
+  applyChanges, bodyPoint, levelTopology, placeFurniture, placementSolids, roomAt, roomRegions, signedArea, updateEntity,
+  type Face, type Scene,
 } from '@home-renderer/scene-core'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
-import { Color } from 'three'
+import { Color, Matrix4, Quaternion, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_COLORS, WALL_CUT } from '../src/colors.ts'
+import { DEFAULT_COLORS, FURNITURE, MISSING, WALL_CUT, frontOf } from '../src/colors.ts'
 import type { MeshData } from '../src/mesh.ts'
-import { buildLevelModel, reuseItems, type LevelModel } from '../src/model.ts'
-import { box, randomizer, sceneOf, withEntity, type Line } from './scenes.ts'
+import { buildLevelModel, poseTransform, reuseItems, type Item, type LevelModel } from '../src/model.ts'
+import { box, randomizer, sceneOf, tableVersion, withEntity, type Line } from './scenes.ts'
 
 type Vec = [number, number, number]
 interface Triangle { points: [Vec, Vec, Vec]; normal: Vec; color: Vec; center: Vec; area: number }
@@ -30,7 +31,23 @@ function triangles({ positions, normals, colors }: MeshData): Triangle[] {
     }
   })
 }
-const meshOf = (model: LevelModel, key: string) => model.items.find((i) => i.key === key)!.opaque!
+const meshOf = (model: LevelModel, key: string) => placed(model.items.find((i) => i.key === key)!, 'opaque')
+
+/** 요소를 그릴 자리로 옮긴 층 바닥 기준의 기하. Elements의 group과 같은 변환(이동, Y축 회전)을 three로 적용한다. */
+function placed(item: Item, which: 'opaque' | 'translucent'): MeshData {
+  const mesh = item[which]!
+  if (!item.pose) return mesh
+  const { position, rotationY } = poseTransform(item.pose)
+  const rotation = new Quaternion().setFromAxisAngle(new Vector3(0, 1, 0), rotationY)
+  const matrix = new Matrix4().compose(new Vector3(...position), rotation, new Vector3(1, 1, 1))
+  const map = (list: number[], apply: (v: Vector3) => Vector3) => Array.from({ length: list.length / 3 }, (_, i) =>
+    apply(new Vector3(list[i * 3], list[i * 3 + 1], list[i * 3 + 2])).toArray()).flat()
+  return {
+    positions: map(mesh.positions, (v) => v.applyMatrix4(matrix)),
+    normals: map(mesh.normals, (v) => v.applyQuaternion(rotation)),
+    colors: mesh.colors,
+  }
+}
 const linear = (hex: string) => new Color(hex).toArray()
 const sameColor = (a: number[], hex: string) => linear(hex).every((v, i) => Math.abs(v - a[i]!) < 1e-6)
 /** 닫힌 입체의 부피. 면이 빠지거나 방향이 뒤집히면 값이 달라진다. */
@@ -222,6 +239,85 @@ describe('요소', () => {
       id: 'o', position: { wallId: 'w0', x: 5000, y: 0 }, kind: 'door', width: 800, height: 2100, sillHeight: 0,
     })
     expect(buildLevelModel(scene, 'L').items.some((i) => i.key === 'openings:o')).toBe(false)
+  })
+})
+
+describe('가구 부품', () => {
+  const at = { levelId: 'L', position: { x: 2000, y: 1000, elevation: 0 } }
+  const withTable = (rotation: number, scene = sceneOf([])) =>
+    applyChanges(scene, placeFurniture(scene, tableVersion(), { ...at, id: 't', rotation }))
+  const box3 = (points: number[]) => {
+    const vs = Array.from({ length: points.length / 3 }, (_, i) => points.slice(i * 3, i * 3 + 3).map((v) => v * 1000))
+    return [0, 1, 2].map((a) => [Math.min(...vs.map((v) => v[a]!)), Math.max(...vs.map((v) => v[a]!))])
+  }
+
+  it('부품마다 정한 색이나 사본의 색으로, 평면에서 bodyPoint가 옮긴 자리에 그린다', () => {
+    for (const rotation of [0, 30, 90, 200]) {
+      const scene = withTable(rotation)
+      const mesh = meshOf(buildLevelModel(scene, 'L'), 'placements:t')
+      const all = triangles(mesh)
+      const placement = scene.placements.t!
+      const solids = placementSolids(scene, placement).solids
+      // 상판(빨강)의 윗면은 높이 750에 있고 네 꼭짓점이 bodyPoint로 옮긴 자리와 같다.
+      const top = all.filter((t) => sameColor(t.color, '#ff0000') && t.normal[1] === 1)
+      const corners = top.flatMap((t) => t.points).map(([x, y, z]) => [Math.round(x * 1000), Math.round(y * 1000), Math.round(z * 1000)])
+      const { min, max } = solids[0]!
+      for (const local of [{ x: min.x, y: min.y }, { x: max.x, y: max.y }]) {
+        const p = bodyPoint(placement, local)
+        expect(corners.some(([x, y, z]) => Math.abs(x! - p.x) <= 1 && y === 750 && Math.abs(z! - p.y) <= 1), `${rotation} ${JSON.stringify(p)}`).toBe(true)
+      }
+      // 다리는 사본의 색(초록)이고, 원기둥 다리는 왼쪽 앞(bodyPoint로 옮긴 자리) 둘레에 있다.
+      const legs = all.filter((t) => sameColor(t.color, '#00ff00') || sameColor(t.color, frontOf('#00ff00')))
+      expect(legs.length).toBeGreaterThan(0)
+      const cylinder = solids[1]!
+      const center = bodyPoint(placement, { x: (cylinder.min.x + cylinder.max.x) / 2, y: (cylinder.min.y + cylinder.max.y) / 2 })
+      const near = legs.filter((t) => Math.hypot(t.center[0] * 1000 - center.x, t.center[2] * 1000 - center.y) <= 26)
+      // 원기둥은 옆면 24개(삼각형 48개)와 위아래 면이다.
+      expect(near.length).toBeGreaterThanOrEqual(48 + 2 * 22)
+      // 다리와 상판 사이는 비어 있어 아래에서 위로 올려다볼 수 있다(상자 하나가 아니다).
+      expect(volume(mesh)).toBeCloseTo((1.6 * 0.8 * 0.04) + 3 * (0.05 * 0.05 * 0.71) + Math.PI * 0.025 * 0.025 * 0.71, 3)
+    }
+  })
+
+  it('상자 부품의 앞면은 어둡게 칠해 평면도의 앞면과 같은 쪽을 본다', () => {
+    const scene = withTable(90)
+    const all = triangles(meshOf(buildLevelModel(scene, 'L'), 'placements:t'))
+    const front = all.filter((t) => sameColor(t.color, frontOf('#ff0000')))
+    expect(front.length).toBe(2)
+    // 회전 0에서 +y를 보던 앞면은 90도 돌면 -x를 본다.
+    expect(front.every((t) => t.normal[0] < -0.99)).toBe(true)
+  })
+
+  it('부품이 없는 사본은 사본의 색을 입힌 상자, 색도 없으면 기본 색, 사본이 없으면 구분되는 상자다', () => {
+    const size = { width: 600, depth: 400, height: 500 }
+    let scene = sceneOf([])
+    const plain = { ...tableVersion(size), parts: undefined, color: '#123456' }
+    scene = applyChanges(scene, placeFurniture(scene, { ...plain, id: 'fv-plain' }, { ...at, id: 'a', rotation: 0 }))
+    scene = withEntity(scene, 'placements', { ...at, id: 'b', name: '', rotation: 0, size, item: { type: 'furniture', variantVersionId: 'x' } })
+    scene = { ...scene, placements: { ...scene.placements, c: { ...scene.placements.b!, id: 'c', item: { type: 'furniture', variantVersionId: 'gone' } } } }
+    const model = buildLevelModel(scene, 'L')
+    const colorsOf = (key: string) => new Set(triangles(meshOf(model, key)).map((t) => new Color(...t.color).getHexString()))
+    expect(colorsOf('placements:a')).toEqual(new Set(['123456', frontOf('#123456').slice(1)]))
+    expect(colorsOf('placements:b')).toEqual(new Set([FURNITURE.slice(1), frontOf(FURNITURE).slice(1)]))
+    expect(colorsOf('placements:c')).toEqual(new Set([MISSING.body.slice(1), frontOf(MISSING.body).slice(1)]))
+    expect(model.items.find((i) => i.key === 'placements:c')!.look).toBe('missing')
+    for (const key of ['placements:a', 'placements:b', 'placements:c']) {
+      expect(box3(meshOf(model, key).positions)).toEqual([[1700, 2300], [0, 500], [800, 1200]])
+    }
+  })
+
+  it('옮기거나 돌려도 기하는 그대로이고 자리만 바뀐다. 같은 사본과 크기의 가구는 기하를 함께 쓴다', () => {
+    let scene = withTable(0)
+    scene = applyChanges(scene, placeFurniture(scene, tableVersion(), { ...at, id: 'u', rotation: 45 }))
+    const before = buildLevelModel(scene, 'L').items
+    const t = before.find((i) => i.key === 'placements:t')!
+    expect(before.find((i) => i.key === 'placements:u')!.opaque).toBe(t.opaque)
+    scene = applyChanges(scene, updateEntity(scene, 'placements', 't', { position: { x: 3000, y: 500, elevation: 100 }, rotation: 15 }))
+    const after = reuseItems(before, buildLevelModel(scene, 'L').items)
+    expect(after.filter((i, n) => i !== before[n]).map((i) => i.key)).toEqual(['placements:t'])
+    const moved = after.find((i) => i.key === 'placements:t')!
+    expect(moved.opaque).toBe(t.opaque)
+    expect(moved.pose).toEqual({ x: 3000, y: 500, elevation: 100, rotation: 15 })
   })
 })
 

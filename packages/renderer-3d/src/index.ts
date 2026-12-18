@@ -2,3 +2,6 @@ export { SceneView, type SceneViewHandle, type SceneViewProps } from './SceneVie
 export type { ViewMode } from './view-math.ts'
 export { DEFAULT_EYE_HEIGHT } from './controller.ts'
 export { DEFAULT_COLORS } from './colors.ts'
+export {
+  captureScene, captureLimit, releaseCapture, CaptureError, type CaptureOptions, type CaptureLimit, type CaptureErrorCode,
+} from './capture.tsx'

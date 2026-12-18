@@ -1,7 +1,13 @@
 import type { Scene, Viewpoint } from '@home-renderer/scene-core'
 import { expect, type Page } from '@playwright/test'
 
-export interface Gpu { draws: number; buffers: number; context: WebGL2RenderingContext | null }
+export interface Gpu {
+  draws: number
+  buffers: number
+  /** 지금까지 만든 버퍼 수. 해제해도 줄지 않는다. */
+  created: number
+  context: WebGL2RenderingContext | null
+}
 declare global {
   interface Window { gpu: Gpu }
 }
@@ -15,7 +21,7 @@ export async function open(page: Page) {
     if (!/^(http:\/\/127\.0\.0\.1:|data:|blob:)/.test(r.url())) problems.push(`외부 요청 ${r.url()}`)
   })
   await page.addInitScript(() => {
-    window.gpu = { draws: 0, buffers: 0, context: null }
+    window.gpu = { draws: 0, buffers: 0, created: 0, context: null }
     const proto = WebGL2RenderingContext.prototype
     const { drawArrays, drawElements, createBuffer, deleteBuffer } = proto
     proto.drawArrays = function (...args) {
@@ -24,7 +30,7 @@ export async function open(page: Page) {
       drawArrays.apply(this, args)
     }
     proto.drawElements = function (...args) { window.gpu.draws++; drawElements.apply(this, args) }
-    proto.createBuffer = function () { window.gpu.buffers++; return createBuffer.call(this) }
+    proto.createBuffer = function () { window.gpu.buffers++; window.gpu.created++; return createBuffer.call(this) }
     proto.deleteBuffer = function (b) { if (b) window.gpu.buffers--; deleteBuffer.call(this, b) }
   })
   await page.goto('/')

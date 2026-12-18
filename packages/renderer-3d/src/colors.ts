@@ -13,8 +13,17 @@ export const SELECTED = '#1f6feb'
 export const FRAME = '#faf8f4'
 export const DOOR_LEAF = '#b98d62'
 export const GLASS = '#9fcbe0'
-export const FURNITURE = { body: '#c79a6b', front: '#a87c50' } as const
+/** 사본과 부품에 색이 없을 때의 가구 색 */
+export const FURNITURE = '#c79a6b'
+/** 가리키는 사본이 장면에 없는 가구. 다른 가구와 헷갈리지 않게 회색 몸체에 테두리를 그린다. */
+export const MISSING = { body: '#a7adb4', edge: '#3f4650' } as const
 export const VOID = '#e0683c'
+
+/** 앞면은 몸체 색을 이만큼 어둡게 해 놓인 방향을 알린다. */
+export function frontOf(color: string): string {
+  const channel = (i: number) => Math.round(parseInt(color.slice(i, i + 2), 16) * 0.84).toString(16).padStart(2, '0')
+  return `#${channel(1)}${channel(3)}${channel(5)}`
+}
 
 /** 앞면은 조금 어둡게 칠해 놓인 방향을 알 수 있게 한다. */
 export const FIXTURES: Record<Fixture['kind'], { body: string; front: string }> = {

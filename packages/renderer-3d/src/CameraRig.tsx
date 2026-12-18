@@ -2,11 +2,10 @@ import type { ElementRef, Viewpoint } from '@home-renderer/scene-core'
 import { useFrame, useThree } from '@react-three/fiber'
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, type Ref } from 'react'
 import { Raycaster, Vector2, type Object3D, type PerspectiveCamera } from 'three'
+import { placeCamera } from './camera.ts'
 import type { CameraController } from './controller.ts'
 import type { LevelModel } from './model.ts'
 import type { ViewMode } from './view-math.ts'
-
-const RADIANS = Math.PI / 180
 
 /** 화면의 한 지점에 보이는 요소. 좌표는 -1에서 1까지이고 위와 오른쪽이 양수다. */
 export type Pick = (x: number, y: number) => ElementRef | null
@@ -44,21 +43,9 @@ export function CameraRig(
     [controller, levelId, mode, viewpoint],
   )
 
-  const place = () => {
-    const { view, distance, fov } = controller
-    camera.rotation.set(view.pitch * RADIANS, -view.heading * RADIANS, 0, 'YXZ')
-    camera.position.set(
-      view.position.x / 1000, (model.elevation + view.eyeHeight) / 1000, view.position.y / 1000,
-    )
-    camera.fov = fov
-    camera.aspect = size.width / size.height
-    // 멀리서 볼 때는 가까운 절단면을 밀어 깊이 정밀도를 지킨다. 겹친 면이 깜박이지 않는다.
-    const reach = mode === 'orbit' ? distance / 1000 : 0
-    camera.near = Math.max(0.05, reach / 200)
-    camera.far = Math.max(300, reach * 5)
-    camera.updateProjectionMatrix()
-    camera.updateMatrixWorld()
-  }
+  const place = () => placeCamera(camera, controller.view, {
+    mode, distance: controller.distance, fov: controller.fov, aspect: size.width / size.height, elevation: model.elevation,
+  })
 
   useFrame(() => {
     const now = performance.now()

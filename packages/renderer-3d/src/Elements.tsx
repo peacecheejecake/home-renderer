@@ -2,9 +2,9 @@ import type { Selection } from '@home-renderer/scene-core'
 import { useThree } from '@react-three/fiber'
 import { memo, useEffect, useLayoutEffect, useMemo } from 'react'
 import { BufferGeometry, EdgesGeometry, Float32BufferAttribute } from 'three'
-import { SELECTED } from './colors.ts'
+import { MISSING, SELECTED } from './colors.ts'
 import type { MeshData } from './mesh.ts'
-import type { Item, LevelModel } from './model.ts'
+import { poseTransform, type Item, type LevelModel } from './model.ts'
 
 /** 직접 만든 기하는 R3F가 해제하지 않으므로, 바뀌거나 사라질 때 그래픽 메모리에서 지운다. */
 function useDisposable<T extends BufferGeometry>(geometry: T | null): T | null {
@@ -38,6 +38,8 @@ function Edges({ data, color, through }: { data: MeshData; color: string; throug
   )
 }
 
+const ORIGIN: [number, number, number] = [0, 0, 0]
+
 const OPACITY = { void: 0.35, glass: 0.4 }
 
 const Element = memo(function Element({ item, selected }: { item: Item; selected: boolean }) {
@@ -53,8 +55,9 @@ const Element = memo(function Element({ item, selected }: { item: Item; selected
     polygonOffsetUnits: -1,
   }
   const edges = item.opaque ?? item.translucent
+  const pose = item.pose && poseTransform(item.pose)
   return (
-    <group userData={{ ref: item.ref }}>
+    <group userData={{ ref: item.ref }} position={pose?.position ?? ORIGIN} rotation-y={pose?.rotationY ?? 0}>
       {opaque && <mesh geometry={opaque}><meshLambertMaterial {...highlight} /></mesh>}
       {translucent && (
         <mesh geometry={translucent} renderOrder={1}>
@@ -64,6 +67,7 @@ const Element = memo(function Element({ item, selected }: { item: Item; selected
         </mesh>
       )}
       {item.look === 'void' && !selected && <Edges data={item.translucent!} color="#b5421a" through={false} />}
+      {item.look === 'missing' && !selected && <Edges data={item.opaque!} color={MISSING.edge} through={false} />}
       {selected && edges && edges.positions.length > 0 && <Edges data={edges} color={SELECTED} through />}
     </group>
   )

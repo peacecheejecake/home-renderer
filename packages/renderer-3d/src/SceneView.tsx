@@ -10,6 +10,7 @@ import { CameraController } from './controller.ts'
 import { Elements } from './Elements.tsx'
 import { OVERLAY, attachGestures } from './gestures.ts'
 import { Joystick } from './Joystick.tsx'
+import { Lights } from './Lights.tsx'
 import { buildLevelModel, reuseItems, type LevelModel } from './model.ts'
 import type { ViewMode } from './view-math.ts'
 
@@ -134,17 +135,6 @@ const FOCUS_STYLE = `
 }
 :focus-visible > .home-renderer-3d-aim { display: block }
 `
-
-/** 바닥이 받는 빛의 합을 1에 맞춰, 바닥에 지정한 색이 그대로 보이게 한다. 벽과 천장은 방향에 따라 조금 어둡다. */
-function Lights() {
-  return (
-    <>
-      <ambientLight intensity={Math.PI * 0.78} />
-      <directionalLight position={[-3, 4, 2]} intensity={Math.PI * 0.2} />
-      <directionalLight position={[2, 3, -4]} intensity={Math.PI * 0.15} />
-    </>
-  )
-}
 
 function useLevelModel(scene: Scene, levelId: string): LevelModel {
   const previous = useRef<LevelModel | null>(null)

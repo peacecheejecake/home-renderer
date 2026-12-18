@@ -1,12 +1,14 @@
 import {
-  bodyOutline, containsPoint, distance, doorSwing, findEntity, interiorPoint, levelTopology, openingSpan, roomRegions,
-  roomsInView, wallHeight,
+  bodyOutline, containsPoint, distance, doorSwing, findEntity, interiorPoint, levelTopology, openingSpan, placementSolids,
+  roomRegions, roomsInView, wallHeight,
   wallOutline, wallSides, wallSolids,
-  type ElementRef, type Face, type Fixture, type Opening, type Placement, type Point, type RoomInView, type RoomRegions, type Scene,
-  type Wall, type WallCorner, type WallSides,
+  type ElementRef, type Face, type Fixture, type FurnitureVersion, type Opening, type Placement, type Point, type RoomInView,
+  type RoomRegions, type Scene, type Solid, type Wall, type WallCorner, type WallSides,
 } from '@home-renderer/scene-core'
-import { DEFAULT_COLORS, DOOR_LEAF, FIXTURES, FRAME, FURNITURE, GLASS, THRESHOLD, VOID, WALL_CUT } from './colors.ts'
-import { MeshBuilder, type MeshData } from './mesh.ts'
+import {
+  DEFAULT_COLORS, DOOR_LEAF, FIXTURES, FRAME, FURNITURE, GLASS, MISSING, THRESHOLD, VOID, WALL_CUT, frontOf,
+} from './colors.ts'
+import { MeshBuilder, toMeters, type MeshData } from './mesh.ts'
 import { walkBlockers, type Blocker } from './walker.ts'
 
 /** 화면에 그릴 요소 하나. 내용이 같으면 같은 객체를 다시 써서 바뀐 요소만 새로 만든다. */
@@ -18,7 +20,31 @@ export interface Item {
   alsoRooms: string[]
   opaque: MeshData | null
   translucent: MeshData | null
-  look: 'surface' | 'ceiling' | 'glass' | 'void' | 'guide'
+  /**
+   * 있으면 opaque와 translucent는 이 자리를 원점으로 한 좌표이고, 그릴 때 이 자리로 옮기고 돌린다.
+   * 가구를 옮기거나 돌려도 기하를 다시 만들지 않기 위해서다. 없으면 층 바닥 기준의 좌표다.
+   */
+  pose: Pose | null
+  look: 'surface' | 'ceiling' | 'glass' | 'void' | 'missing' | 'guide'
+}
+
+/** 배치의 바닥면 중심의 자리(mm)와 평면에서의 회전(도). 장면의 position, rotation과 같다. */
+export interface Pose {
+  x: number
+  y: number
+  elevation: number
+  rotation: number
+}
+
+/**
+ * 자리를 Three.js 변환으로 바꾼다. 평면의 x, y는 3D의 X, Z이고, 위에서 볼 때 시계 방향인 평면 회전은
+ * Y축으로는 반대 방향이다(schema.ts 상단 주석).
+ */
+export function poseTransform(pose: Pose): { position: [number, number, number]; rotationY: number } {
+  return {
+    position: [toMeters(pose.x), toMeters(pose.elevation), toMeters(pose.y)],
+    rotationY: (-pose.rotation * Math.PI) / 180 + 0,
+  }
 }
 
 export interface Bounds {
@@ -37,7 +63,8 @@ export interface LevelModel {
 }
 
 const item = (ref: ElementRef | null, parts: Partial<Item>): Item => ({
-  key: ref ? `${ref.kind}:${ref.id}` : '', ref, alsoRooms: [], opaque: null, translucent: null, look: 'surface', ...parts,
+  key: ref ? `${ref.kind}:${ref.id}` : '', ref, alsoRooms: [], opaque: null, translucent: null, pose: null, look: 'surface',
+  ...parts,
 })
 
 export function buildLevelModel(scene: Scene, levelId: string): LevelModel {
@@ -81,7 +108,8 @@ export function buildLevelModel(scene: Scene, levelId: string): LevelModel {
       if (parts) items.push(item({ kind: 'openings', id: opening.id }, { ...parts, look: 'glass' }))
     }
   }
-  for (const body of bodies) items.push(bodyItem(body))
+  for (const fixture of onLevel(scene.fixtures)) items.push(fixtureItem(fixture))
+  for (const placement of onLevel(scene.placements)) items.push(placementItem(scene, placement))
   for (const { id, start, end } of onLevel(scene.dividers)) {
     const mesh = new MeshBuilder()
     const outline = wallOutline({ start, end, thickness: 40 })
@@ -332,18 +360,88 @@ function openLeaf(wall: Wall, opening: Opening, bar: number): Point[] | null {
 /** bodyOutline에서 앞면은 셋째와 넷째 점 사이의 변이다. */
 const FRONT_EDGE = 2
 
-function bodyItem(body: Fixture | Placement): Item {
-  const isFixture = 'kind' in body
-  const isVoid = !isFixture && body.item.type === 'void'
-  const isGlass = isFixture && body.kind === 'shower-partition'
-  const colors = isFixture ? FIXTURES[body.kind] : isVoid ? { body: VOID, front: VOID } : FURNITURE
+function fixtureItem(fixture: Fixture): Item {
+  const colors = FIXTURES[fixture.kind]
   const mesh = new MeshBuilder()
-  const { elevation } = body.position
-  mesh.prism(bodyOutline(body), elevation, elevation + body.size.height, colors.body, { [FRONT_EDGE]: colors.front })
-  return item({ kind: isFixture ? 'fixtures' : 'placements', id: body.id }, {
-    ...(isVoid || isGlass ? { translucent: mesh.build() } : { opaque: mesh.build() }),
-    look: isVoid ? 'void' : 'glass',
+  const { elevation } = fixture.position
+  mesh.prism(bodyOutline(fixture), elevation, elevation + fixture.size.height, colors.body, { [FRONT_EDGE]: colors.front })
+  return item({ kind: 'fixtures', id: fixture.id }, {
+    ...(fixture.kind === 'shower-partition' ? { translucent: mesh.build() } : { opaque: mesh.build() }),
+    look: 'glass',
   })
+}
+
+type Shape = Pick<Item, 'opaque' | 'translucent' | 'look'>
+
+/**
+ * 사본은 같은 id로 내용이 바뀌지 않으므로(schema.ts) 사본과 크기가 같으면 같은 모양이다.
+ * 같은 사본을 여러 번 놓거나 가구를 옮길 때 부품을 다시 펼치지 않고 같은 MeshData를 돌려준다.
+ * 사본 객체가 장면에서 사라지면 함께 사라진다.
+ */
+const byVersion = new WeakMap<FurnitureVersion, Map<string, Shape>>()
+/** 빈 공간과 사본이 없는 가구는 크기만으로 모양이 정해진다. 크기가 아주 많아지면 비운다. */
+const bySize = new Map<string, Shape>()
+const BY_SIZE_LIMIT = 500
+
+function cached(table: Map<string, Shape>, key: string, make: () => Shape): Shape {
+  let shape = table.get(key)
+  if (!shape) {
+    if (table === bySize && table.size >= BY_SIZE_LIMIT) table.clear()
+    shape = make()
+    table.set(key, shape)
+  }
+  return shape
+}
+
+function placementItem(scene: Scene, placement: Placement): Item {
+  const { position, rotation, size } = placement
+  const sizeKey = `${size.width}x${size.depth}x${size.height}`
+  const version = placement.item.type === 'furniture'
+    ? findEntity(scene, 'furnitureVersions', placement.item.variantVersionId)
+    : undefined
+  const solids = () => placementSolids(scene, placement).solids
+  let shape: Shape
+  if (placement.item.type === 'void') {
+    shape = cached(bySize, `void:${sizeKey}`, () => ({ translucent: solidsMesh(solids(), VOID, false), opaque: null, look: 'void' }))
+  } else if (!version) {
+    shape = cached(bySize, `missing:${sizeKey}`, () => ({ opaque: solidsMesh(solids(), MISSING.body, true), translucent: null, look: 'missing' }))
+  } else {
+    let table = byVersion.get(version)
+    if (!table) byVersion.set(version, table = new Map())
+    shape = cached(table, sizeKey, () => ({
+      opaque: solidsMesh(solids(), version.color ?? FURNITURE, true), translucent: null, look: 'surface',
+    }))
+  }
+  return item({ kind: 'placements', id: placement.id }, {
+    ...shape, pose: { x: position.x, y: position.y, elevation: position.elevation, rotation },
+  })
+}
+
+/** 원기둥의 옆면을 이만큼의 평면으로 나눈다. 둥근 모서리는 그리지 않으므로(계획 2.5) 적당히 각져도 된다. */
+const CYLINDER_SIDES = 24
+
+/**
+ * 부품을 배치의 바닥면 중심이 원점인 좌표로 그린다. 상자는 앞면(+y)을 조금 어둡게 칠해 놓인 방향을 알린다.
+ * 외곽선은 bodyOutline과 같은 방향으로 돈다.
+ */
+function solidsMesh(solids: readonly Solid[], color: string, shadeFront: boolean): MeshData {
+  const mesh = new MeshBuilder()
+  for (const { type, min, max, color: own } of solids) {
+    const body = own ?? color
+    if (type === 'box') {
+      const outline = [{ x: min.x, y: min.y }, { x: max.x, y: min.y }, { x: max.x, y: max.y }, { x: min.x, y: max.y }]
+      mesh.prism(outline, min.z, max.z, body, shadeFront ? { [FRONT_EDGE]: frontOf(body) } : {})
+    } else {
+      const center = { x: (min.x + max.x) / 2, y: (min.y + max.y) / 2 }
+      const radius = { x: (max.x - min.x) / 2, y: (max.y - min.y) / 2 }
+      const outline = Array.from({ length: CYLINDER_SIDES }, (_, i) => {
+        const angle = (i / CYLINDER_SIDES) * 2 * Math.PI
+        return { x: center.x + radius.x * Math.cos(angle), y: center.y + radius.y * Math.sin(angle) }
+      })
+      mesh.prism(outline, min.z, max.z, body)
+    }
+  }
+  return mesh.build()
 }
 
 /** 내용이 그대로인 요소는 이전 객체를 돌려줘 화면의 기하를 다시 만들지 않게 한다. */
@@ -356,14 +454,19 @@ export function reuseItems(previous: readonly Item[], next: Item[]): Item[] {
     const translucent = sameMesh(before.translucent, i.translucent) ? before.translucent : i.translucent
     const same =
       opaque === before.opaque && translucent === before.translucent && i.look === before.look &&
+      samePose(i.pose, before.pose) &&
       i.ref?.kind === before.ref?.kind && i.ref?.id === before.ref?.id &&
       i.alsoRooms.join('|') === before.alsoRooms.join('|')
     return same ? before : { ...i, opaque, translucent }
   })
 }
 
+const samePose = (a: Pose | null, b: Pose | null) =>
+  a === b || (!!a && !!b && a.x === b.x && a.y === b.y && a.elevation === b.elevation && a.rotation === b.rotation)
+
 function sameMesh(a: MeshData | null, b: MeshData | null): boolean {
-  if (!a || !b) return a === b
+  if (a === b) return true
+  if (!a || !b) return false
   return (['positions', 'normals', 'colors'] as const).every(
     (k) => a[k].length === b[k].length && a[k].every((v, i) => v === b[k][i]),
   )
