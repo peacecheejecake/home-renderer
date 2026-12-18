@@ -1,4 +1,5 @@
 import { wallHeight } from './geometry.ts'
+import { findConflicts, type ConflictKind } from './clearance.ts'
 import { blockingWalls } from './openings.ts'
 import { findEntity, type Kind, type Scene } from './schema.ts'
 import { TOLERANCE, distance, levelOutlines, openingSpan, roomOutlines } from './topology.ts'
@@ -17,12 +18,30 @@ export type IssueCode =
   | 'FURNITURE_VERSION_MISSING'
   /** 가구 배치의 크기가 사본과 다르다. targets는 배치, 사본 순서다. */
   | 'FURNITURE_SIZE_MISMATCH'
+  /** 가구끼리, 또는 가구와 설비가 부딪힌다. targets는 배치, 상대(배치나 설비) 순서다. findConflicts의 collision */
+  | 'FURNITURE_COLLISION'
+  /** 가구가 벽을 파고든다. targets는 배치, 벽 순서다. */
+  | 'FURNITURE_IN_WALL'
+  /** 빈 공간이 가구·설비·벽·다른 빈 공간과 겹친다. targets는 배치, 상대 순서다. */
+  | 'VOID_OVERLAP'
+  /** 배치가 여닫이문이 열리는 범위를 침범한다. targets는 배치, 문 순서다. */
+  | 'DOOR_SWING_BLOCKED'
+  /** 배치가 문·창·출입구 자리를 막는다. targets는 배치, 문·창 순서다. */
+  | 'OPENING_OBSTRUCTED'
 
 export interface Issue {
   code: IssueCode
   /** error는 화면에 바르게 그릴 수 없는 상태, warning은 확인이 필요한 상태 */
   severity: 'error' | 'warning'
   targets: { kind: Kind; id: string }[]
+}
+
+const CONFLICT_CODES: Record<ConflictKind, IssueCode> = {
+  collision: 'FURNITURE_COLLISION',
+  wall: 'FURNITURE_IN_WALL',
+  void: 'VOID_OVERLAP',
+  'door-swing': 'DOOR_SWING_BLOCKED',
+  opening: 'OPENING_OBSTRUCTED',
 }
 
 /**
@@ -50,6 +69,10 @@ export function validateScene(scene: Scene): Issue[] {
     else if (!sameValue(version.size, placement.size)) {
       report('FURNITURE_SIZE_MISMATCH', 'warning', ['placements', placement.id], ['furnitureVersions', version.id])
     }
+  }
+
+  for (const { kind, placementId, target } of findConflicts(scene)) {
+    report(CONFLICT_CODES[kind], 'warning', ['placements', placementId], [target.kind, target.id])
   }
 
   for (const photo of Object.values(scene.photos)) {

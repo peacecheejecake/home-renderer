@@ -19,6 +19,11 @@ export const issueTexts: Record<IssueCode, string> = {
   ROOMS_SHARE_REGION: '한 공간에 방이 둘 이상 있습니다. split_room이나 draw_line으로 나누거나, 하나를 remove로 지웁니다.',
   FURNITURE_VERSION_MISSING: '가구의 모양 정보가 없어 상자로 보입니다. 이전 버전에서 놓은 가구입니다. 사용자에게 알립니다.',
   FURNITURE_SIZE_MISMATCH: '가구의 크기가 가구 정보와 다릅니다. 사용자에게 알립니다.',
+  FURNITURE_COLLISION: '가구가 다른 가구나 설비와 부딪힙니다. 의도한 배치가 아니면 옮깁니다.',
+  FURNITURE_IN_WALL: '가구가 벽을 파고듭니다. 벽에서 떼어 놓습니다.',
+  VOID_OVERLAP: '빈 공간이 가구, 설비, 벽이나 다른 빈 공간과 겹칩니다. 의도한 배치가 아니면 옮깁니다.',
+  DOOR_SWING_BLOCKED: '가구가 문이 열리는 범위에 있습니다. 의도한 배치가 아니면 옮깁니다.',
+  OPENING_OBSTRUCTED: '가구가 문·창·출입구 자리를 가립니다. 의도한 배치가 아니면 옮깁니다.',
 }
 
 export const skipTexts: Record<Skip['reason'], string> = {

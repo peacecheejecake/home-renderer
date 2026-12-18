@@ -36,6 +36,11 @@ const explanations: Record<IssueCode, string> = {
   ROOMS_SHARE_REGION: '한 공간에 방이 둘 이상 있습니다. 벽이나 경계선으로 나누거나 하나를 지워 주세요.',
   FURNITURE_VERSION_MISSING: '가구의 모양 정보가 없어 상자로 보입니다. 이전 버전에서 놓은 가구입니다. 다른 가구로 바꿔 주세요.',
   FURNITURE_SIZE_MISMATCH: '가구의 크기가 가구 정보와 다릅니다. 다시 골라 주세요.',
+  FURNITURE_COLLISION: '다른 가구나 설비와 부딪힙니다. 옮겨 주세요.',
+  FURNITURE_IN_WALL: '벽을 파고듭니다. 벽에서 떼어 주세요.',
+  VOID_OVERLAP: '빈 공간이 다른 것과 겹칩니다. 옮기거나 크기를 줄여 주세요.',
+  DOOR_SWING_BLOCKED: '문이 열리는 자리에 있습니다. 문을 끝까지 열 수 없습니다.',
+  OPENING_OBSTRUCTED: '문이나 창, 출입구를 가립니다.',
 }
 
 export interface IssueText {
