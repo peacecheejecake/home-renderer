@@ -17,6 +17,7 @@ import { createSqliteStore } from './sqlite-store.ts'
 import { createStorage } from './storage.ts'
 import { createMemoService } from './memos/routes.ts'
 import { historyBranches } from './memos/branches.ts'
+import { createAgentService } from './agents/service.ts'
 
 /** 서버 실행: `pnpm --filter @home-renderer/server start`(운영 설정) 또는 `dev`(가짜 로그인). 설정은 환경 변수로만 받는다. */
 let config
@@ -50,14 +51,17 @@ const storage = createStorage({
 // 메모 알림은 장면 방과 따로 연결한다(M3-12). 메모는 공간에 속하고 브랜치에 매이지 않기 때문이다.
 const memos = createMemoService({ db: store.db, accounts: store, branches: historyBranches(store.db, historyStores) })
 const sharing = new SharingService({ db: store.db })
+// 서버 MCP(M3-16). 에이전트는 /mcp에 토큰으로 붙는다. 편집 계산은 작업자 스레드에서 한다.
+const agents = createAgentService({ db: store.db, accounts: store, rooms, memos, publicOrigin: config.publicOrigin, trustProxy: config.trustProxy, log })
 const app = createServerApp({
-  config, store, provider, log, sharing,
+  config, store, provider, log, sharing, raw: [agents.endpoint],
   routes: (deps) => [
     ...storage.routes(),
     ...historyRoutes({ history, trash, rooms, linkView: linkCommitView(storage.images) })(deps),
     ...sharingRoutes({ sharing, log })(deps),
     ...memos.routes(),
     ...moveRoutes({ db: store.db, rooms, history, images: storage.images })(deps),
+    ...agents.routes(deps),
   ],
   live: rooms.handler, liveRoutes: [memos.live], liveMaxPayload: rooms.limits.maxMessageBytes,
 })
@@ -87,6 +91,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     if (stopping) return
     stopping = true
     // 방이 남은 일을 저장한 뒤에 연결과 DB를 닫는다.
-    void rooms.close().then(() => app.close()).then(() => store.close()).then(() => process.exit(0))
+    void agents.close().then(() => rooms.close()).then(() => app.close()).then(() => store.close()).then(() => process.exit(0))
   })
 }

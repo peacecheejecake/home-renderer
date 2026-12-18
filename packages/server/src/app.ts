@@ -37,6 +37,11 @@ export interface ServerOptions {
   sharing?: SharingHooks
   /** 뒤 task가 더하는 경로. 등록할 때 권한 선언을 확인한다. */
   routes?: (deps: AppDeps) => Route[]
+  /**
+   * 쿠키와 Origin 검사를 거치지 않고 스스로 인증하는 경로(M3-16 서버 MCP: Bearer 토큰). 경로가 정확히 같을 때만 넘긴다.
+   * 처리기는 요청마다 스스로 권한을 확인해야 한다.
+   */
+  raw?: readonly { path: string; handle(req: IncomingMessage, res: ServerResponse): Promise<void> }[]
   now?: () => number
   /** 기록. 토큰, 코드, 쿠키, 주소의 쿼리는 넘기지 않는다. */
   log?: ServerLog
@@ -178,6 +183,17 @@ export function createServerApp(options: ServerOptions): ServerApp {
   }
 
   const server = createServer((req, res) => {
+    const rawPath = new URL(req.url ?? '/', 'http://server.invalid').pathname
+    const raw = options.raw?.find((r) => r.path === rawPath)
+    if (raw) {
+      for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value)
+      raw.handle(req, res).catch((err: unknown) => {
+        log('http.error', { message: err instanceof Error ? err.message : String(err) })
+        if (!res.headersSent) send(res, error(500, 'INTERNAL'))
+        else res.destroy()
+      })
+      return
+    }
     dispatch(req).then(
       (reply) => send(res, reply),
       (err: unknown) => {

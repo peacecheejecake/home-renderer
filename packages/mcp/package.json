@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./link": "./src/link/index.ts"
+    "./link": "./src/link/index.ts",
+    "./agent-http": "./server/mcp.ts",
+    "./agent-name": "./server/agent.ts"
   },
   "scripts": {
     "test": "vitest run --dir test",

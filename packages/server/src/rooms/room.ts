@@ -51,7 +51,14 @@ export interface ServerSubmit {
    * 방의 지금 장면으로 변경을 만든다. 방의 차례 안에서 부르므로 그사이 장면이 바뀌지 않는다.
    * 오래 걸리는 계산(영역 계산이 있는 runEdits)은 이 안에서 주 스레드로 돌리지 말고 작업자 스레드에 맡긴다(limits.ts).
    */
-  build(scene: Scene): WireChange[] | Promise<WireChange[]>
+  build(scene: Scene): WireChange[] | ServerBuilt | Promise<WireChange[] | ServerBuilt>
+}
+
+/** build가 변경과 함께 이름과 실행자를 정할 때(M3-16: 에이전트 묶음의 이름은 장면을 보고 만든 뒤에야 안다) */
+export interface ServerBuilt {
+  changes: WireChange[]
+  label?: string
+  actor?: Actor
 }
 
 export type ServerSubmitResult =
@@ -209,7 +216,8 @@ export class Room {
   /** 서버 안의 묶음을 다른 묶음과 같은 순서로 검사·저장·확정한다(M3-16 에이전트, M3-6 정리 작업). */
   serverSubmit(input: ServerSubmit): Promise<ServerSubmitResult> {
     return this.#enqueue(async () => {
-      const changes = await input.build(this.#state.scene)
+      const built = await input.build(this.#state.scene)
+      const { changes, label = input.label, actor = input.actor } = Array.isArray(built) ? { changes: built } : built
       const batchId = input.batchId ?? randomUUID()
       const kind = input.kind ?? 'edit'
       await this.#spendBudget()
@@ -217,7 +225,7 @@ export class Room {
       if (!outcome.ok) return { ok: false, rejection: outcome.rejection }
       if (outcome.changes.length === 0) return { ok: true, confirm: null }
       const confirm = await this.#confirm({
-        clientId: input.clientId, opNo: 0, batchId, userId: input.userId, actor: input.actor, kind, label: input.label,
+        clientId: input.clientId, opNo: 0, batchId, userId: input.userId, actor, kind, label,
         changes: outcome.changes, notes: outcome.notes, conflicts: [],
       }, outcome.scene)
       return { ok: true, confirm }

@@ -16,15 +16,19 @@
   },
   "dependencies": {
     "@home-renderer/collab": "workspace:*",
+    "@home-renderer/drawing": "workspace:*",
     "@home-renderer/furniture": "workspace:*",
     "@home-renderer/history": "workspace:*",
+    "@home-renderer/mcp": "workspace:*",
     "@home-renderer/memo": "workspace:*",
     "@home-renderer/scene-core": "workspace:*",
     "@home-renderer/sharing": "workspace:*",
+    "@napi-rs/canvas": "1.2.1",
     "ws": "8.23.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.5.0",
     "@types/node": "^24.19.5",
     "@types/ws": "8.18.2",
     "typescript": "^7.0.2",

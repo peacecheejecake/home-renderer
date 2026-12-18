@@ -31,7 +31,7 @@ export function createUrlSigner(key: Uint8Array = randomBytes(32)): UrlSigner {
  * 회수하거나 폐기하면 권한 함수가 거절한다.
  */
 export function grantOf(principal: Principal, spaceId?: string): string | null {
-  if (principal.kind === 'user') return `u:${principal.userId}`
+  if (principal.kind === 'user') return principal.agent ? `t:${principal.agent.tokenId}` : `u:${principal.userId}`
   const link = spaceId === undefined ? undefined : principal.links?.find((l) => l.spaceId === spaceId)
   return link ? `l:${link.linkId}` : null
 }

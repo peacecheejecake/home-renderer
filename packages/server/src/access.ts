@@ -19,7 +19,20 @@ export interface LinkPass {
  */
 export type Principal =
   | { kind: 'anonymous'; links?: readonly LinkPass[] }
-  | { kind: 'user'; userId: string; sessionId: string; scope?: Role; links?: readonly LinkPass[] }
+  | { kind: 'user'; userId: string; sessionId: string; scope?: Role; links?: readonly LinkPass[]; agent?: AgentPass }
+
+/**
+ * 에이전트 토큰으로 들어온 요청(M3-16). 서버가 요청마다 토큰을 다시 찾아 넣으므로 회수·만료는 다음 요청부터 걸린다.
+ * homes가 'all'이 아니면 그 집들 밖은 없는 집과 같다. 역할은 principal.scope(토큰의 읽기·쓰기)와 주인의 지금 역할 중 약한 쪽이다.
+ * 토큰의 principal에는 links를 붙이지 않는다(scope가 있으면 링크로 넓어지지 않는다).
+ */
+export interface AgentPass {
+  tokenId: string
+  homes: 'all' | readonly string[]
+  /** 원본 사진(공간 사진, 평면도 배경)을 에이전트에게 줄지 */
+  photos: boolean
+  library: 'none' | 'read' | 'write'
+}
 
 export const ANONYMOUS: Principal = { kind: 'anonymous' }
 
@@ -36,6 +49,7 @@ export interface SpaceAccess {
  */
 export async function resolveAccess(store: ServerStore, principal: Principal, spaceId: string): Promise<SpaceAccess | null> {
   if (principal.kind === 'user') {
+    if (principal.agent && principal.agent.homes !== 'all' && !principal.agent.homes.includes(spaceId)) return null
     const role = await store.memberRole(spaceId, principal.userId)
     if (role !== null) {
       const scoped = principal.scope === undefined ? role : weakerRole(role, principal.scope)

@@ -1,5 +1,7 @@
 import type { Actor, Batch, Scene } from '@home-renderer/scene-core'
 import type { LibraryConnection } from './library.ts'
+import type { MemoConnection } from './memos.ts'
+import type { ToolName } from './input.ts'
 
 /** 에이전트에게 보여줄 그림. 내용(base64)은 body와 따로 보내며 처리한 요청의 기록에는 남기지 않는다. */
 export interface ToolImage {
@@ -67,7 +69,12 @@ export interface EditStep {
  *   또 적용하지 않고 저장이 됐는지 확인한 뒤 답한다. findRequest도 마찬가지다.
  * - 할 수 없으면 ConnectionError를 던진다. 도구가 안내 문구로 바꾼다.
  */
-export interface HomeConnection extends LibraryConnection {
+export interface HomeConnection extends LibraryConnection, MemoConnection {
+  /**
+   * 이 연결에서 쓸 수 없는 도구와 그 이유(에이전트에게 보일 안내). 서버 연결은 사진 파일을 받을 수 없다(M3-16).
+   * 없으면 모든 도구를 쓸 수 있다.
+   */
+  readonly unavailableTools?: Partial<Record<ToolName, string>>
   listHomes(): Promise<HomeInfo[]>
   /** 없는 집이면 null */
   readHome(homeId: string): Promise<HomeState | null>
@@ -111,6 +118,23 @@ export type ConnectionProblem =
   | 'IMAGE_UNAVAILABLE'
   /** 사진 파일을 쓸 수 없다. message에 이유가 있다. */
   | 'PHOTO_INVALID'
+  /** 이 연결(토큰)로는 할 수 없다. reason에 이유가 있다. 서버 연결의 토큰 범위와 역할(M3-16) */
+  | 'FORBIDDEN'
+  /** 이 연결에서는 쓸 수 없는 도구다. reason에 대신할 방법이 있다. */
+  | 'NOT_SUPPORTED'
+  /** 계산이 시간 한도를 넘어 멈췄다. 아무것도 바꾸지 않았다. */
+  | 'TIMEOUT'
+  /** 요청이 너무 잦거나 서버가 바쁘다. 적용하지 않았다. */
+  | 'BUSY'
+  /** 이 연결은 메모를 다루지 않는다. */
+  | 'MEMOS_UNAVAILABLE'
+  | 'MEMO_NOT_FOUND'
+  /** 그사이 다른 사람이 메모의 글을 고쳤다. */
+  | 'MEMO_CONFLICT'
+  /** 남이 쓴 메모의 글이나 대상은 고칠 수 없다. */
+  | 'MEMO_NOT_AUTHOR'
+  /** 메모를 더 쓸 수 없다(집 하나의 메모 수 한도). */
+  | 'MEMO_LIMIT'
 
 export class ConnectionError extends Error {
   readonly code: ConnectionProblem

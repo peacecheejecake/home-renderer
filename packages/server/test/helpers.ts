@@ -104,7 +104,7 @@ export class Browser {
       headers['content-type'] = init.contentType ?? 'application/x-www-form-urlencoded'
       body = init.body
     }
-    const res = await fetch(this.h.base + path, { method, headers, redirect: 'manual', ...(body === undefined ? {} : { body }) })
+    const res = await fetch(this.h.base + path, { method, headers, redirect: 'manual', ...(body === undefined ? {} : { body: body as BodyInit }) })
     this.lastSetCookie = res.headers.getSetCookie()
     for (const line of this.lastSetCookie) {
       const [pair, ...attrs] = line.split(';')

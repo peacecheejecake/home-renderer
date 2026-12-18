@@ -59,7 +59,7 @@ describe.each(['legacy', 'auto'] as const)('공식 SDK의 클라이언트로 거
 
     const { tools } = await agent.client.listTools()
     expect(tools.map((t) => t.name)).toEqual(['list_homes', 'get_home', 'get_home_details', 'create_home', 'rename_home', 'edit_home', 'preview_edits', 'undo_edit',
-      'search_furniture', 'get_furniture', 'register_furniture', 'update_furniture', 'add_furniture_photo', 'get_image'])
+      'search_furniture', 'get_furniture', 'register_furniture', 'update_furniture', 'add_furniture_photo', 'get_image', 'list_memos', 'create_memo', 'update_memo', 'set_memo_done'])
     const { home } = await agent.call('create_home', { request_id: rid('r1'), name: '우리집' })
     const built = await agent.call('edit_home', { request_id: rid('r2'), home_id: home.id, label: '방 만들기', edits: [
       { action: 'add_room', name: '거실', width: 5000, depth: 4000 },

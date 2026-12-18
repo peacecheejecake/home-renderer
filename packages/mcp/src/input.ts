@@ -227,6 +227,26 @@ export const editFields: Record<string, string[]> = Object.fromEntries(
 
 const permissionKind = z.enum(kinds as [Kind, ...Kind[]])
 const homeId = id.describe('list_homes가 알려준 집 id')
+/** 메모 본문의 글자 수 한도(memo의 MEMO_LIMITS.text) */
+export const MEMO_TEXT_MAX = 4000
+const memoText = z.string().trim().min(1).max(MEMO_TEXT_MAX).describe('메모의 글. 줄 바꿈을 쓸 수 있다')
+const memoId = id.describe('list_memos가 알려준 메모 id')
+const MEMO_KINDS = ['home', 'room', 'wall', 'placement', 'point'] as const
+const memoTarget = z.strictObject({
+  kind: z.enum(MEMO_KINDS).describe('home 집 전체, room 방, wall 벽, placement 가구나 빈 공간, point 평면의 한 점'),
+  room: roomRef.optional().describe('kind가 room일 때'),
+  wall: id.optional().describe('kind가 wall일 때 벽 id(get_home_details)'),
+  placement: id.optional().describe('kind가 placement일 때 가구나 빈 공간의 id(get_home의 furniture)'),
+  x: coordinate.optional(), y: coordinate.optional(), level,
+}).superRefine((t, context) => {
+  const needed = { home: [], room: ['room'], wall: ['wall'], placement: ['placement'], point: ['x', 'y'] }[t.kind] as string[]
+  const allowed = new Set([...needed, ...(t.kind === 'point' ? ['level'] : [])])
+  for (const key of needed) if ((t as Record<string, unknown>)[key] === undefined) context.addIssue({ code: 'custom', path: [key], message: `kind가 ${t.kind}이면 꼭 적습니다` })
+  for (const key of ['room', 'wall', 'placement', 'x', 'y', 'level']) {
+    if (!allowed.has(key) && (t as Record<string, unknown>)[key] !== undefined) context.addIssue({ code: 'custom', path: [key], message: `kind가 ${t.kind}이면 적지 않습니다` })
+  }
+})
+export type MemoTargetInput = z.infer<typeof memoTarget>
 const REQUEST_ID_EXAMPLE = '3f9c2a7e-8b41-4d0e-9a6f-1c5e7b2d8a40'
 /**
  * 그대로 베껴 쓰기 쉬운 값. 앞의 안내에 있던 예와, 문서와 모델이 UUID 자리에 흔히 적는 예다.
@@ -339,6 +359,21 @@ export const inputSchemas = {
     level, names: z.boolean().optional().describe('이름을 넣는지. 기본 true'), dimensions: z.boolean().optional().describe('치수를 넣는지. 기본 true'),
   }).refine((i) => i.view !== 'elevation' || (i.room !== undefined && i.wall !== undefined), 'elevation에는 room과 wall을 적습니다')
     .refine((i) => i.view === 'elevation' || i.wall === undefined, 'wall은 elevation에만 씁니다'),
+  list_memos: z.strictObject({
+    home_id: homeId,
+    done: z.boolean().optional().describe('true면 완료한 메모만, false면 완료하지 않은 메모만'),
+    room: roomRef.optional().describe('이 방에 속한 메모만'),
+    offset: z.int().min(0).max(100_000).optional().describe('앞의 결과가 알려준 next_offset'),
+  }),
+  create_memo: z.strictObject({
+    request_id: requestId, home_id: homeId, text: memoText,
+    target: memoTarget.optional().describe('메모를 붙일 곳. 적지 않으면 집 전체에 대한 메모'),
+  }),
+  update_memo: z.strictObject({
+    request_id: requestId, home_id: homeId, memo_id: memoId, text: memoText.optional(), target: memoTarget.optional(),
+    expect_text: z.string().max(MEMO_TEXT_MAX).optional().describe('list_memos에서 본 지금의 text. 그사이 사람이 글을 고쳤으면 덮어쓰지 않는다'),
+  }).refine((i) => i.text !== undefined || i.target !== undefined, 'text나 target 중 하나는 적습니다'),
+  set_memo_done: z.strictObject({ request_id: requestId, home_id: homeId, memo_id: memoId, done: z.boolean().describe('true면 완료, false면 다시 할 일') }),
 } as const
 export type ToolName = keyof typeof inputSchemas
 export type InputOf<T extends ToolName> = z.infer<(typeof inputSchemas)[T]>

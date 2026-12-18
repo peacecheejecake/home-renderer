@@ -2,6 +2,7 @@ import {
   ConnectionError, Refused, RequestLedger, runTool, type HomeConnection, type HomeState, type LedgerEntry, type Outcome, type Request,
   type ToolCall, type ToolReply,
 } from '@home-renderer/mcp'
+import type { MemoStore } from '@home-renderer/memo/core'
 import { PlatformError, type AssetStore, type DocumentStore } from '@home-renderer/platform'
 import { applyChanges, createId, findEntity, type Scene } from '@home-renderer/scene-core'
 import { parseRecord, type AgentChange, type AgentStep } from '../state/agent-record.ts'
@@ -14,6 +15,7 @@ import { inTurn, type Tab } from '../state/tabs.ts'
 import type { Activity } from './activity.ts'
 import { renderImage, type ImageRenderer } from './images.ts'
 import { AgentLibrary } from './library.ts'
+import { AgentMemos } from './memos.ts'
 import { allowedKey, describeItems } from './items.ts'
 
 /** 사용자의 손이 비기를 기다리는 한도. 에이전트가 답을 기다리다 포기하기 전에 이유를 알려야 한다. */
@@ -71,6 +73,8 @@ export interface Host {
   onLibrary?(entry: LogEntry): void
   /** 기본은 drawing과 renderer-3d로 그린다. 시험은 바꿔 넣는다. */
   render?: ImageRenderer
+  /** 이 기기의 메모(M3-16). 없으면 메모 도구가 MEMOS_UNAVAILABLE로 답한다. */
+  memos?: MemoStore
 }
 
 type Waiting = { wait: 'USER_BUSY' | 'SWITCHING' }
@@ -115,6 +119,11 @@ export class AppConnection implements HomeConnection {
   private readonly host: Host
   private readonly patience: number
   private readonly furniture: AgentLibrary
+  // 메모는 memos.ts가 맡는다. 저장소가 없으면 메서드를 두지 않아 도구가 MEMOS_UNAVAILABLE로 답한다.
+  declare readonly listMemos?: NonNullable<HomeConnection['listMemos']>
+  declare readonly createMemo?: NonNullable<HomeConnection['createMemo']>
+  declare readonly updateMemo?: NonNullable<HomeConnection['updateMemo']>
+  declare readonly setMemoDone?: NonNullable<HomeConnection['setMemoDone']>
 
   constructor(host: Host, patience = PATIENCE) {
     this.host = host
@@ -123,6 +132,10 @@ export class AppConnection implements HomeConnection {
       library: host.library, assets: host.assets, log: new LibraryLog(host.documents), render: host.render ?? renderImage,
       check: () => this.check(), onChanged: (entry) => host.onLibrary?.(entry),
     })
+    if (host.memos) {
+      const memos = new AgentMemos(host.memos, () => this.check())
+      Object.assign(this, { listMemos: memos.listMemos, createMemo: memos.createMemo, updateMemo: memos.updateMemo, setMemoDone: memos.setMemoDone })
+    }
   }
 
   // 가구 라이브러리는 집의 차례(inTurn)와 실행 취소 밖에 있다. library.ts가 따로 맡는다.

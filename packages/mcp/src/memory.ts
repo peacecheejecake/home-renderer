@@ -2,6 +2,7 @@ import {
   applyChanges, createId, furnitureVersionId, invertChanges, type Actor, type Change, type FurnitureVersion, type Scene,
 } from '@home-renderer/scene-core'
 import { ConnectionError, RequestLedger, type HomeConnection, type HomeState, type Request } from './connection.ts'
+import type { MemoConnection, MemoRecord } from './memos.ts'
 import { AXES, type ImageRequest, type ItemChange, type LibraryEntry, type LibraryItem, type LibrarySaved, type Skipped } from './library.ts'
 
 interface Step {
@@ -26,6 +27,10 @@ export class MemoryConnection implements HomeConnection {
   readonly library = new Map<string, LibraryItem>()
   /** 마지막으로 그린 이미지의 요청 */
   lastImage: ImageRequest | null = null
+  /** 메모. 열쇠는 집과 메모 id. 시험이 직접 넣고 본다. */
+  readonly memos = new Map<string, MemoRecord>()
+  /** 메모의 시각 */
+  now: () => number = Date.now
 
   constructor(ledger = new RequestLedger()) { this.ledger = ledger }
 
@@ -181,6 +186,70 @@ export class MemoryConnection implements HomeConnection {
     return { data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', mimeType: 'image/png', width: 1, height: 1 }
   }
 
+  // ---- 메모: 시험용 구현. 앱과 서버는 memo 모듈의 저장소로 구현한다. ----
+
+  /** 사람이 앱에서 쓴 메모처럼 넣는다. */
+  addMemo(memo: Omit<MemoRecord, 'createdAt' | 'updatedAt' | 'done' | 'author'> & Partial<MemoRecord>) {
+    const at = this.now()
+    const record: MemoRecord = { done: false, author: { id: 'user', name: '사용자' }, createdAt: at, updatedAt: at, ...memo }
+    this.memos.set(memoKey(record.homeId, record.id), record)
+    return record
+  }
+
+  listMemos: NonNullable<MemoConnection['listMemos']> = async (homeId) => {
+    this.#get(homeId)
+    return [...this.memos.values()].filter((m) => m.homeId === homeId).map((m) => copy(m))
+  }
+
+  createMemo: NonNullable<MemoConnection['createMemo']> = async (request, memo, reply) => {
+    this.#checkWritable()
+    return this.ledger.once(request, () => {
+      this.#get(memo.homeId)
+      const key = memoKey(memo.homeId, memo.id)
+      const stored = this.memos.get(key)
+      if (stored) {
+        if (stored.text !== memo.text || JSON.stringify(stored.target) !== JSON.stringify(memo.target)) throw new ConnectionError('REQUEST_REUSED')
+        return { reply: reply(copy(stored)), changed: true }
+      }
+      if ([...this.memos.values()].filter((m) => m.homeId === memo.homeId).length >= MEMO_LIMIT) throw new ConnectionError('MEMO_LIMIT')
+      const at = this.now()
+      const record: MemoRecord = { ...memo, done: false, author: null, createdAt: at, updatedAt: at }
+      this.memos.set(key, record)
+      return { reply: reply(copy(record)), changed: true }
+    })
+  }
+
+  updateMemo: NonNullable<MemoConnection['updateMemo']> = async (request, homeId, memoId, change, reply) => {
+    this.#checkWritable()
+    return this.ledger.once(request, () => {
+      const memo = this.#memo(homeId, memoId)
+      if (change.expectText !== undefined && memo.text !== change.expectText) throw new ConnectionError('MEMO_CONFLICT')
+      const next = {
+        ...memo, ...(change.text !== undefined && { text: change.text }),
+        ...(change.target !== undefined && { target: change.target, place: change.place ?? null }), updatedAt: this.now(),
+      }
+      this.memos.set(memoKey(homeId, memoId), next)
+      return { reply: reply(copy(next)), changed: true }
+    })
+  }
+
+  setMemoDone: NonNullable<MemoConnection['setMemoDone']> = async (request, homeId, memoId, done, reply) => {
+    this.#checkWritable()
+    return this.ledger.once(request, () => {
+      const memo = this.#memo(homeId, memoId)
+      const next = memo.done === done ? memo : { ...memo, done, updatedAt: this.now() }
+      this.memos.set(memoKey(homeId, memoId), next)
+      return { reply: reply(copy(next)), changed: true }
+    })
+  }
+
+  #memo(homeId: string, memoId: string): MemoRecord {
+    this.#get(homeId)
+    const memo = this.memos.get(memoKey(homeId, memoId))
+    if (!memo) throw new ConnectionError('MEMO_NOT_FOUND')
+    return memo
+  }
+
   #get(homeId: string): Stored {
     const home = this.#homes.get(homeId)
     if (!home) throw new ConnectionError('HOME_NOT_FOUND')
@@ -194,6 +263,10 @@ export class MemoryConnection implements HomeConnection {
     home.scene = applyChanges(home.scene, changes)
   }
 }
+
+/** memo의 MEMO_BACKUP_LIMIT와 같은 한 집의 메모 수 한도 */
+const MEMO_LIMIT = 5000
+const memoKey = (homeId: string, id: string) => JSON.stringify([homeId, id])
 
 function stateOf({ id, name, scene, steps }: Stored): HomeState {
   const last = steps.at(-1)
@@ -233,3 +306,5 @@ function applyChange(item: LibraryItem, change: ItemChange, allow: readonly stri
   next.provenance = provenance
   return { entry: entryOf(next), skipped }
 }
+
+const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T

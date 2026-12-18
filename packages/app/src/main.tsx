@@ -1,4 +1,3 @@
-import { createBrowserMemoStore } from '@home-renderer/memo'
 import { createMemoryPlatform, createWebPlatform } from '@home-renderer/platform/web'
 import { createHttpMemoStore } from '@home-renderer/server/memo-client'
 import { StrictMode } from 'react'
@@ -6,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App.tsx'
 import { AgentLinkSwitch } from './state/agent.ts'
 import { Desk } from './state/desk.ts'
+import { localMemoStore } from './state/local-memos.ts'
 import { Account, serverRegion } from './state/server/account.ts'
 import { ServerApi } from './state/server/api.ts'
 import { AgentLink } from './ui/Agent.tsx'
@@ -22,7 +22,7 @@ const api = new ServerApi()
 const server = {
   api, account: new Account(api), region: serverRegion(),
   // 이 기기의 메모(집 id로 묶임)를 서버 집의 메모로 옮긴다. 서버 메모 저장소는 집마다 하나다(M3-12).
-  memos: { local: createBrowserMemoStore(), server: (spaceId: string) => createHttpMemoStore({ spaceId, retryFor: 5_000 }) },
+  memos: { local: localMemoStore(), server: (spaceId: string) => createHttpMemoStore({ spaceId, retryFor: 5_000 }) },
 }
 void server.account.refresh()
 

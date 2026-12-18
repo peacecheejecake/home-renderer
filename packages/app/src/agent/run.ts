@@ -1,4 +1,5 @@
 import type { LogEntry } from '../state/library-log.ts'
+import { localMemoStore } from '../state/local-memos.ts'
 import { LocalHomeSession } from '../state/session.ts'
 import { agentSettings, changeAgentSettings, currentAgentSettings } from '../state/agent-settings.ts'
 import type { AgentStatus, RunningAgent } from '../state/agent.ts'
@@ -45,6 +46,7 @@ export function runAgent(desk: Desk, status: Store<AgentStatus>): RunningAgent {
       library: desk.workspace.get().library,
       assets: desk.workspace.get().platform.assets,
       onLibrary: (entry) => { if (live) announceLibrary(entry) },
+      memos: localMemoStore(),
     })
     const opened = openAgentLink({
       credential: agentSettings.get().credential,

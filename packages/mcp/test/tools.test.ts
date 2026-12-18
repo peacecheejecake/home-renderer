@@ -8,7 +8,7 @@ describe('도구 정의', () => {
   it('이름, 설명, JSON Schema가 있고 집을 지우거나 통째로 덮어쓰는 도구는 없다', () => {
     expect(tools.map((t) => t.name)).toEqual(
       ['list_homes', 'get_home', 'get_home_details', 'create_home', 'rename_home', 'edit_home', 'preview_edits', 'undo_edit',
-      'search_furniture', 'get_furniture', 'register_furniture', 'update_furniture', 'add_furniture_photo', 'get_image'])
+      'search_furniture', 'get_furniture', 'register_furniture', 'update_furniture', 'add_furniture_photo', 'get_image', 'list_memos', 'create_memo', 'update_memo', 'set_memo_done'])
     for (const tool of tools) {
       expect(tool.description.length).toBeGreaterThan(30)
       expect(tool.jsonSchema.type).toBe('object')

@@ -16,6 +16,13 @@ import { RoomManager } from '../src/rooms/manager.ts'
 import { sharingRoutes } from '../src/sharing/routes.ts'
 import { SharingService } from '../src/sharing/service.ts'
 import { moveRoutes } from '../src/moves/routes.ts'
+import { runTool } from '@home-renderer/mcp'
+import { AgentConnection } from '../src/agents/connection.ts'
+import { AgentHost } from '../src/agents/host.ts'
+import { inProcessRunner } from '../src/agents/pool.ts'
+import { createAgentService, type AgentService } from '../src/agents/service.ts'
+import { principalOfToken } from '../src/agents/tokens.ts'
+import { createMemoService } from '../src/memos/routes.ts'
 
 type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
 const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
@@ -316,8 +323,47 @@ const TABLE: Record<string, Case> = {
     }),
     expect: { ...memoWriters, reader: 403 },
   },
+  // 서버 MCP의 토큰과 에이전트 묶음(M3-16). 토큰은 로그인한 사람이 자기 것만 다룬다.
+  'POST /api/agent-tokens': {
+    access: { kind: 'signedIn' },
+    request: () => ({ path: '/api/agent-tokens', json: { name: '시험', homes: 'all', access: 'read', photos: false, library: 'none', expiresInDays: 1 } }),
+    expect: signedIn,
+  },
+  'GET /api/agent-tokens': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/agent-tokens' }), expect: signedIn },
+  'DELETE /api/agent-tokens/:tokenId': {
+    access: { kind: 'signedIn' }, request: (_s, ids, who) => ({ path: `/api/agent-tokens/${agentToken(ids, who).id}` }), expect: signedIn,
+  },
+  'GET /api/spaces/:spaceId/branches/:branchId/agent-batches': {
+    access: { kind: 'space', action: 'edit' }, request: (s) => ({ path: `/api/spaces/${s}/branches/main/agent-batches` }), expect: writers,
+  },
+  'POST /api/spaces/:spaceId/branches/:branchId/agent-batches/:batchId/undo': {
+    access: { kind: 'space', action: 'edit' },
+    request: async (s, ids, who) => ({ path: `/api/spaces/${s}/branches/main/agent-batches/${await agentBatch(s, ids, who)}/undo` }),
+    expect: writers,
+  },
 }
 
+
+/** 에이전트 토큰을 하나 만든다(M3-16). 로그인하지 않은 사람이면 소유자의 것 */
+function agentToken(ids: Record<string, string>, who: Who) {
+  const userId = ids[who === 'anonymous' ? 'owner' : who]!
+  const made = agents.tokens.create(userId, { name: '시험', homes: 'all', access: 'write', photos: false, library: 'none', expiresAt: h.clock.now + 86_400_000 }, h.clock.now)
+  if (!made) throw new Error('토큰 한도')
+  return made.token
+}
+
+/** 에이전트 묶음을 하나 만든다. 쓰기 권한자와 소유자는 자기 토큰으로, 나머지는 소유자의 토큰으로. 없는 공간이면 아무 id */
+async function agentBatch(spaceId: string, ids: Record<string, string>, who: Who): Promise<string> {
+  if (spaceId === MISSING_SPACE) return 'no-such-batch'
+  const token = agentToken(ids, who === 'writer' || who === 'owner' ? who : 'owner')
+  const connection = new AgentConnection(new AgentHost(agents.deps, principalOfToken(token)), token.userId)
+  const reply = await runTool(connection, {
+    tool: 'edit_home', agent: '시험',
+    input: { request_id: `req${++seed}-7k2m9qxd`, home_id: spaceId, label: '방', edits: [{ action: 'add_room', name: `방${seed}`, type: 'other', width: 2000, depth: 2000, at: { x: seed * 5000, y: 0 } }] },
+  })
+  if (reply.isError) throw new Error(`묶음을 만들지 못했다: ${JSON.stringify(reply.body)}`)
+  return reply.body.batch_id as string
+}
 
 /** 공간의 main에 커밋을 하나 만들어 그 id를 돌려준다. 없는 공간이면 아무 id */
 async function headCommit(spaceId: string, ids: Record<string, string>): Promise<string> {
@@ -396,6 +442,7 @@ let rooms: RoomManager
 let history: HistoryService
 let trash: SpaceTrash
 let sharing: SharingService
+let agents: AgentService
 beforeEach(async () => {
   h = await startServer({
     live: (socket) => socket.send('welcome'),
@@ -416,11 +463,16 @@ beforeEach(async () => {
       const share = sharingRoutes({ sharing, openPerMinute: 100_000 })
       const historyPart = historyRoutes({ history, trash, rooms })
       const movePart = moveRoutes({ db: store.db, rooms, history, images: { status: (spaceId, id) => h.storage.images.status(spaceId, id) } })
-      return (deps) => [...historyPart(deps), ...share(deps), ...movePart(deps)]
+      agents = createAgentService({
+        db: store.db, accounts: store, rooms, memos: createMemoService({ db: store.db, accounts: store, now }), publicOrigin: ORIGIN,
+        trustProxy: false, now, runner: inProcessRunner(),
+      })
+      return (deps) => [...historyPart(deps), ...share(deps), ...movePart(deps), ...agents.routes(deps)]
     },
   })
 })
 afterEach(async () => {
+  await agents.close()
   await rooms.close()
   await h.close()
 })

@@ -46,9 +46,33 @@ export const connectionTexts: Record<ConnectionProblem, string> = {
   FURNITURE_UNREADABLE: '라이브러리에 저장된 그 가구가 손상되어 읽을 수 없습니다. 사용자에게 알립니다.',
   IMAGE_UNAVAILABLE: '이미지를 만들지 못했습니다. reason을 보고, 사용자가 할 일이면 사용자에게 알립니다. 잠시 뒤 다시 보내도 됩니다.',
   PHOTO_INVALID: '사진을 쓸 수 없어 아무것도 바꾸지 않았습니다. reason을 보고 다른 파일을 고릅니다.',
+  FORBIDDEN: '이 연결의 토큰으로는 할 수 없어 아무것도 바꾸지 않았습니다. reason을 보고, 필요하면 사용자에게 앱에서 알맞은 토큰을 만들어 달라고 합니다.',
+  NOT_SUPPORTED: '이 연결에서는 쓸 수 없는 도구입니다. 아무것도 바꾸지 않았습니다. reason에 대신할 방법이 있습니다.',
+  TIMEOUT: '계산이 너무 오래 걸려 멈췄습니다. 집을 바꾸는 계산은 적용하지 않았습니다. 같은 request_id로 다시 보내도 두 번 적용되지 않습니다. 계속되면 edits를 나누거나 범위를 줄입니다.',
+  BUSY: '요청이 너무 잦거나 서버가 바쁩니다. 적용하지 않았습니다. 몇 초 뒤 다시 보냅니다.',
+  MEMOS_UNAVAILABLE: '이 연결에서는 메모를 다룰 수 없습니다. 메모는 서버에 있는 집에서 씁니다.',
+  MEMO_NOT_FOUND: '그런 메모가 없습니다. list_memos로 메모 id를 다시 확인합니다.',
+  MEMO_CONFLICT: '그사이 메모의 글이 바뀌어 고치지 않았습니다. list_memos로 지금 글을 보고, 사용자에게 확인한 뒤 다시 보냅니다.',
+  MEMO_NOT_AUTHOR: '남이 쓴 메모의 글이나 대상은 고칠 수 없습니다. 완료 처리만 할 수 있습니다. 고칠 내용은 새 메모로 남깁니다.',
+  MEMO_LIMIT: '이 집에는 메모를 더 쓸 수 없습니다. 사용자에게 알립니다.',
 }
 
 export const kindNames: Record<Kind, string> = {
   levels: '층', walls: '벽', openings: '문·창', dividers: '경계선', rooms: '방', fixtures: '설비', placements: '가구', photos: '사진',
   furnitureVersions: '가구 정보',
+}
+
+/** 내용이 같은지 비교하는 값. 입력은 최대 수백 KB라 그대로 들고 있지 않는다. */
+export function fingerprint(value: unknown): string {
+  const ordered = JSON.stringify(value, (_, v: unknown) => (v !== null && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v))
+  let [a, b] = [0xdeadbeef, 0x41c6ce57]
+  for (let i = 0; i < ordered.length; i++) {
+    const c = ordered.charCodeAt(i)
+    a = Math.imul(a ^ c, 2654435761)
+    b = Math.imul(b ^ c, 1597334677)
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return `${(b >>> 0).toString(36)}-${(a >>> 0).toString(36)}-${ordered.length}`
 }
