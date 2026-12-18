@@ -1018,7 +1018,8 @@ function findSpot(editor: Editor, context: RunContext, e: SpotInput, size: Pick<
     let align = e.align ?? 'center'
     if (e.from !== undefined) {
       // 벽면 조각의 start 쪽에 맞춘 자리와 end 쪽에 맞춘 자리 중 from 쪽에 있는 것을 고른다.
-      const [a, b] = (['start', 'end'] as const).map((which) => placeAgainstWall(scene, { ...request, align: which }).position)
+      // inset을 넣고 견주면 inset이 벽면의 절반을 넘을 때 두 자리가 엇갈려 반대쪽 끝에서 재게 된다.
+      const [a, b] = (['start', 'end'] as const).map((which) => placeAgainstWall(scene, { ...request, inset: 0, align: which }).position)
       const d = VECTORS[e.from]
       const lean = (a!.x - b!.x) * d.x + (a!.y - b!.y) * d.y
       if (Math.abs(lean) < 1) throw new EditProblem(`이 벽은 ${NAMES[e.from]} 방향으로 끝이 없습니다. from 대신 align을 씁니다.`)

@@ -165,6 +165,13 @@ describe('미리보기, 되돌리기, 이름', () => {
 })
 
 describe('잘못된 입력', () => {
+  it('place_furniture의 align 설명이 끝에서 띄울 때는 from과 inset을 따로 적으라고 알린다', () => {
+    // M2-14 시험에서 Codex가 align에 {from, inset}을 넣었다가 한 번 거절됐다.
+    const schema = tools.find((t) => t.name === 'edit_home')!.jsonSchema as Json
+    const place = schema.properties.edits.items.anyOf.find((e: Json) => e.properties.action.const === 'place_furniture')
+    expect(place.properties.align.description).toContain('align 대신 from과 inset을 따로 적는다')
+  })
+
   it('어디가 왜 잘못됐고 어떻게 고치는지 알린다', () => {
     const problems = (edits: unknown) => {
       const checked = checkInput('edit_home', { request_id: rid('r'), home_id: 'h', label: 'l', edits })

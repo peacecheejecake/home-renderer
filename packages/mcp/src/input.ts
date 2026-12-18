@@ -72,7 +72,7 @@ const spotFields = (described: boolean) => {
     room: d(roomRef.optional(), '놓을 방. against와 함께 쓰거나, 혼자 쓰면 방 가운데'),
     against: d(side.optional(), '뒷면을 붙일 방(room)의 벽 쪽'),
     wall: d(wallRef.optional(), '뒷면을 붙일 벽. 벽의 양쪽에 방이 있으면 room도 적는다'),
-    align: d(alignment.optional(), '벽면 어디에 맞출지. center(기본)는 가운데, start는 벽면에서 벽의 start(get_home_details의 start 좌표)에 가까운 끝, end는 반대쪽 끝'),
+    align: d(alignment.optional(), '벽면 어디에 맞출지. center(기본)는 가운데, start는 벽면에서 벽의 start(get_home_details의 start 좌표)에 가까운 끝, end는 반대쪽 끝. 값은 이 셋 가운데 하나이고, 한쪽 끝에서 띄우려면 align 대신 from과 inset을 따로 적는다'),
     from: d(side.optional(), 'align 대신: 벽면의 이쪽 끝에 맞춘다'),
     inset: d(length(0).optional(), 'start, end, from으로 맞출 때 그 끝에서 띄울 거리'),
     gap: d(length(0).optional(), '벽면에서 뒷면까지 띄울 거리'),

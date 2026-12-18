@@ -95,6 +95,19 @@ describe('가구 놓기', () => {
     expect(b.gaps.right).toMatchObject({ mm: 50, to: { id: s.id } })
   })
 
+  it('from과 inset은 벽면의 절반을 넘게 띄워도 from 쪽 끝에서 잰다', async () => {
+    const t = await withFurniture()
+    const standId = await t.register(nightstand, 'stand')
+    // 침실의 아래쪽 벽면은 3000mm다. 왼쪽(x가 작은 쪽) 끝에서 2000을 띄우면 협탁(400)의 오른쪽에 600이 남는다.
+    // 이 협탁은 위쪽을 보므로 gaps의 left·right(앞면을 보고 섰을 때)는 화면의 오른쪽·왼쪽이다.
+    const placed = await t.edit(t.id, [{ action: 'place_furniture', furniture: standId, room: '침실', against: 'down', from: 'left', inset: 2000 }])
+    expect(placed.applied).toBe(true)
+    const [s] = placed.furniture
+    expect(s.front).toBe('up')
+    expect(s.gaps.right.mm).toBe(2000)
+    expect(s.gaps.left.mm).toBe(600)
+  })
+
   it('위에 올린 가구는 아래 가구를 옮기거나 돌리면 함께 움직인다', async () => {
     const t = await withFurniture()
     const desk = await t.register({ name: '책상', category: 'desk', unit: 'mm', size: { width: 1200, depth: 600, height: 720 } }, 'desk')
@@ -266,10 +279,13 @@ describe('이미지', () => {
     expect(t.connection.lastImage).toMatchObject({ view: 'elevation', wallId: expect.any(String) })
   })
 
-  it('3D는 방을 주면 그 방을 내려다본다', async () => {
+  it('3D는 방을 주면 그 방을 벽 위 높은 곳에서 가파르게 내려다본다', async () => {
     const t = await twoRooms()
     const reply = await t.call('get_image', { home_id: t.id, view: '3d', room: '침실' })
     expect(reply.isError).toBe(false)
-    expect(t.connection.lastImage).toMatchObject({ view: '3d', viewpoint: { pitch: -45 } })
+    expect(t.connection.lastImage).toMatchObject({ view: '3d', viewpoint: { pitch: -70, heading: 0 } })
+    // 실제 에이전트 시험에서 완만한 시점은 앞쪽 벽이 방을 가렸다. 시점은 천장보다 방 하나 높이만큼은 위에 있어야 한다.
+    const { viewpoint } = t.connection.lastImage as { viewpoint: { eyeHeight: number } }
+    expect(viewpoint.eyeHeight).toBeGreaterThan(2300 + 2000)
   })
 })

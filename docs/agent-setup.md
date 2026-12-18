@@ -136,7 +136,7 @@ default_tools_approval_mode = "approve"
 |---|---|---|
 | `plan` | 평면도. 방을 적으면 그 방만 | `room`(선택), `level`(선택) |
 | `elevation` | 방 안에서 벽 하나를 바라본 입면도 | `room`과 `wall`(필수). 예: `"wall": {"room": "거실", "side": "up"}` |
-| `3d` | 위에서 비스듬히 내려다본 3D. 방을 적으면 그 방 쪽 | `room`(선택) |
+| `3d` | 위에서 비스듬히 내려다본 3D. 방을 적으면 그 방을 아래쪽 벽 너머 높은 곳에서 내려다본다 | `room`(선택) |
 
 - `names`, `dimensions`를 `false`로 주면 이름과 치수를 뺀다(평면도·입면도).
 - 이미지는 PNG이고 긴 변이 1568px 이하다.
