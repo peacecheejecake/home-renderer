@@ -228,7 +228,7 @@ describe('앱이 답하지 못할 때', () => {
     const connection = new MemoryConnection()
     connection.readOnly = true
     await pairedApp(program, { connection })
-    expect(await create()).toMatchObject({ isError: true, code: 'READ_ONLY', message: expect.stringMatching(/쓰기를 켜야/) })
+    expect(await create()).toMatchObject({ isError: true, code: 'READ_ONLY', message: expect.stringMatching(/"보고 고치기"를 골라야/) })
   })
 
   it('잘못된 입력은 앱이 없어도 무엇이 잘못됐는지 알린다', async () => {

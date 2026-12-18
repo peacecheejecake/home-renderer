@@ -44,7 +44,7 @@ pnpm mcp
    - **보기만**: 에이전트가 고치려고 하면 앱이 거절한다.
 3. **연결 켜기**를 누른다.
 4. 처음이면 짝짓기 코드를 묻는다. `pnpm mcp`를 켠 터미널에 나온 `짝짓기 코드`를 적고 **짝짓기**를 누른다. 대소문자와 가운데의 `-`는 상관없다.
-5. **연결되었습니다**가 나오면 끝이다. 에이전트가 붙으면 그 이름이 아래에 보인다.
+5. **연결되었습니다**가 나오면 끝이다. 에이전트가 붙으면 그 이름이 아래에 보인다. 이름은 에이전트가 스스로 밝힌 것이라 Claude Code는 `claude-code`, Codex는 `codex-mcp-client`로 보인다.
 
 짝짓기는 브라우저마다, 그리고 `localhost`와 `127.0.0.1` 주소마다 따로 한 번씩 한다. 한 번 짝지으면 앱을 새로 고치거나 연결 프로그램을 다시 켜도 다시 하지 않는다. 코드는 짝지은 앱이 하나도 없을 때 프로그램을 켜면 바로 나오고, 그 밖에는 짝짓지 않은 앱이 코드를 물을 때 터미널에 나온다.
 
@@ -75,6 +75,12 @@ http_headers_helper = "cat /Users/<사용자>/.config/home-renderer/agent-header
 ```
 
 등록을 지우려면 이 블록을 지운다.
+
+Codex는 집을 고치는 도구(`edit_home`, `create_home` 등)를 부르기 전에 승인을 받으려 한다. 물어볼 수 없는 `codex exec`에서는 이 도구들이 `interactive approval is unavailable in exec mode`로 취소되고 집은 바뀌지 않는다. `codex exec`로 고치게 하려면 위 블록에 다음 줄을 더한다. 그러면 대화형 Codex에서도 home-renderer의 도구는 묻지 않고 실행한다. 에이전트는 집을 지우지 못하고, 바꾼 것은 앱에서 묶음마다 되돌릴 수 있다.
+
+```toml
+default_tools_approval_mode = "approve"
+```
 
 ### 써 보기
 
@@ -155,3 +161,4 @@ pnpm mcp forget-apps
 - `pnpm mcp`가 켜져 있는지 확인한다.
 - 토큰 파일 `~/.config/home-renderer/agent-headers.json`이 있는지 확인한다. 없거나 망가졌으면 `pnpm mcp new-token`으로 새로 만든다. 등록할 때 적은 경로가 이 파일과 같아야 한다.
 - 등록한 주소가 `http://127.0.0.1:5310/mcp`인지 확인한다.
+- Codex에서 집을 보기는 하는데 고치지 못하고 `interactive approval is unavailable in exec mode`가 나오면, 3장의 Codex 설정에 `default_tools_approval_mode = "approve"`를 더한다.

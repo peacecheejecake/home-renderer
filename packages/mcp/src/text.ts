@@ -28,7 +28,7 @@ export const skipTexts: Record<Skip['reason'], string> = {
 export const connectionTexts: Record<ConnectionProblem, string> = {
   HOME_NOT_FOUND: '그런 집이 없습니다. list_homes로 집 id를 다시 확인합니다.',
   HOME_UNREADABLE: '이 집은 저장된 내용이 손상되어 열 수 없습니다. 사용자에게 알립니다.',
-  READ_ONLY: '사용자가 읽기 전용으로 연결했습니다. 바꾸지 않았습니다. 고치려면 사용자가 앱의 에이전트 연결 설정에서 쓰기를 켜야 합니다.',
+  READ_ONLY: '사용자가 읽기 전용으로 연결했습니다. 바꾸지 않았습니다. 고치려면 사용자가 앱의 에이전트 연결 창에서 "보고 고치기"를 골라야 합니다.',
   UNAVAILABLE: '앱과 연결되어 있지 않습니다. 사용자에게 home-renderer 앱을 열고 에이전트 연결을 켜 달라고 합니다.',
   NOT_SAVED: '바꾸었지만 저장하지 못했습니다. 저장됐다고 알리지 말고, 사용자에게 앱의 저장 상태를 확인해 달라고 합니다. 같은 request_id로 같은 요청을 다시 보내면 저장됐는지 확인합니다.',
   UNKNOWN_OUTCOME: '답을 받지 못해 적용됐는지 알 수 없습니다. 같은 request_id로 똑같은 요청을 다시 보냅니다. 이미 적용됐으면 두 번 적용하지 않고 그때의 결과를 돌려줍니다.',

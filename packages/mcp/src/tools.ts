@@ -4,7 +4,7 @@ import {
 import { z } from 'zod'
 import { ConnectionError, type HomeConnection, type HomeState, type Request, type ToolReply } from './connection.ts'
 import { execute, type RunContext } from './edits.ts'
-import { MAX_COORDINATE, describeProblems, inputSchemas, type InputOf, type ToolName } from './input.ts'
+import { MAX_COORDINATE, describeProblems, editFields, inputSchemas, type InputOf, type ToolName } from './input.ts'
 import { EditProblem, sameName } from './plan.ts'
 import { editReply, undoReply } from './result.ts'
 import { homeDetails, homeSummary } from './summary.ts'
@@ -109,7 +109,8 @@ function jsonSchemaOf(name: ToolName): Tool['jsonSchema'] {
     const properties = schema.properties as Record<string, unknown>
     properties.edits = {
       type: 'array', minItems: 1, description: 'edit_home의 edits와 같은 형식',
-      items: { type: 'object', properties: { action: { type: 'string' } }, required: ['action'], additionalProperties: true },
+      // 이름까지 빼면 edit_home의 형식을 보지 않고 action을 지어내는 에이전트가 있다(Codex가 set_room을 보냈다).
+      items: { type: 'object', properties: { action: { type: 'string', enum: Object.keys(editFields) } }, required: ['action'], additionalProperties: true },
     }
   }
   return schema

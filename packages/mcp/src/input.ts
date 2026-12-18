@@ -122,7 +122,8 @@ const editSchemas = [
     center: point.optional(), rotation: z.number().min(0).lt(360).optional(),
   }).refine((e) => (e.toward === undefined) === (e.distance === undefined)
     && [e.toward !== undefined, e.against !== undefined || e.wall !== undefined, e.center !== undefined || e.rotation !== undefined].filter(Boolean).length === 1,
-  'toward와 distance, {against}, {center, rotation} 가운데 한 가지로 적습니다').describe('toward+distance만큼 옮기거나, 벽에 다시 붙이거나, 좌표로 옮긴다'),
+  'toward와 distance로 옮기거나, against(필요하면 room, at)로 벽에 붙이거나, center나 rotation으로 옮기는 것 가운데 한 가지만 적습니다. 지금 벽을 따라 자리만 바꾸려면 at과 함께 그 벽의 against를 다시 적습니다')
+    .describe('toward+distance만큼 옮기거나, {against, at}으로 벽에 붙이거나, 좌표로 옮긴다'),
   z.strictObject({
     action: z.literal('update_fixture'), fixture: id, name: name.optional(), kind: z.enum(fixtureKinds).optional(), size: size.optional(),
     elevation: length(0, 20_000).optional(),

@@ -19,6 +19,16 @@ describe('도구 정의', () => {
     expect(edit.length).toBeLessThan(20_000)
   })
 
+  it('preview_edits의 형식에도 편집 이름이 모두 있어 지어낸 이름을 보내지 않게 한다', () => {
+    // A5 시험에서 Codex가 preview_edits에 set_room을 보냈다. 편집 형식을 줄여 실어도 이름은 남긴다.
+    const schemaOf = (name: string) => tools.find((t) => t.name === name)!.jsonSchema as Json
+    const names = schemaOf('edit_home').properties.edits.items.anyOf.map((e: Json) => e.properties.action.const)
+    expect(names.length).toBeGreaterThan(10)
+    expect(schemaOf('preview_edits').properties.edits.items.properties.action.enum).toEqual(names)
+    expect(JSON.stringify(schemaOf('preview_edits')).length).toBeLessThan(JSON.stringify(schemaOf('edit_home')).length / 3)
+    expect(checkInput('preview_edits', { home_id: 'h', edits: [{ action: 'set_room', room: '거실' }] })).toMatchObject({ ok: false })
+  })
+
   it('설명에 적은 편집 예가 실제로 된다', async () => {
     const { call, edit } = agent()
     const { home } = await call('create_home', { request_id: rid('c'), name: '집' })
@@ -165,6 +175,20 @@ describe('잘못된 입력', () => {
     expect(problems([{ action: 'move_wall', wall: {}, toward: 'east', distance: 100 }]).map((p) => p.path)).toEqual(['edits[0].wall', 'edits[0].toward'])
     expect(problems([{ action: 'set_ceiling_height', heigth: 2400 }]).map((p) => p.problem).join()).toContain('height')
     expect(problems(Array(60).fill({ action: 'find_rooms' }))[0]!.problem).toContain('나눠서')
+  })
+
+  it('설비를 at만으로 옮기려 하면 against를 함께 적으라고 알리고, 그대로 고치면 된다', async () => {
+    // A5 시험에서 에이전트가 {at}만 보내고 막혔다.
+    const { id, call, edit, scene } = await twoRooms()
+    await edit(id, [{ action: 'add_fixture', kind: 'built-in-storage', room: '침실', against: 'up' }])
+    const [fixture] = Object.keys(scene().fixtures) as [string]
+    const before = scene()
+    const wrong = await call('preview_edits', { home_id: id, edits: [{ action: 'move_fixture', fixture, at: { from: 'left', distance: 0 } }] })
+    expect(wrong).toMatchObject({ isError: true, problems: [{ path: 'edits[0]', problem: expect.stringMatching(/at과 함께 그 벽의 against/) }] })
+    expect(scene()).toBe(before)
+    const moved = await edit(id, [{ action: 'move_fixture', fixture, against: 'up', at: { from: 'left', distance: 0 } }])
+    expect(moved).toMatchObject({ isError: false, applied: true })
+    expect(scene().fixtures[fixture]!.position.x).toBeLessThan(before.fixtures[fixture]!.position.x)
   })
 
   it('악의적이거나 엉뚱한 입력에도 죽지 않고 장면을 망가뜨리지 않는다', async () => {
