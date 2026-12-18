@@ -1,7 +1,11 @@
+import type { AssetStore } from '@home-renderer/platform'
+import { categoryNames, shapeNames, sizingNames } from '@home-renderer/furniture/ui'
 import { useEffect, useMemo, useState } from 'react'
+import { ImageUrls } from '../state/images.ts'
 import type { Library } from '../state/library.ts'
 import { LibraryLog, fieldNames, revertEntry, revertible, type LogEntry } from '../state/library-log.ts'
 import { useStore } from '../state/store.ts'
+import { useImages } from './Photos.tsx'
 import { notify, notifyError } from './toasts.tsx'
 
 const actions: Record<LogEntry['action'], string> = { registered: '등록', updated: '고침', photo: '사진 더함' }
@@ -16,8 +20,14 @@ const show = (value: unknown) => {
  * 에이전트가 가구 라이브러리를 바꾼 내역(계획 2.8). 라이브러리 변경은 집의 실행 취소에 들지 않으므로
  * 가구마다 바꾸기 전과 뒤의 값을 보여주고 가장 최근 변경을 직전 내용으로 되돌린다. 놓인 가구는 바뀌지 않는다.
  */
-export function LibraryChanges({ library }: { library: Library }) {
+export function LibraryChanges({ library, assets }: { library: Library; assets: AssetStore }) {
   const log = useMemo(() => new LibraryLog(library.documents), [library])
+  const [images, setImages] = useState<ImageUrls | null>(null)
+  useEffect(() => {
+    const urls = new ImageUrls(assets)
+    setImages(urls)
+    return () => void urls.close()
+  }, [assets])
   const reloadKey = useStore(library.changes)
   const [entries, setEntries] = useState<LogEntry[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -62,7 +72,7 @@ export function LibraryChanges({ library }: { library: Library }) {
                 <tbody>
                   {entry.fields.map((field) => (
                     <tr key={field.field}>
-                      <td>{fieldNames[field.field] ?? field.field}</td><td>{show(field.from)}</td><td>{show(field.to)}</td>
+                      <td>{fieldNames[field.field] ?? field.field}</td><td><Value field={field.field} value={field.from} images={images} /></td><td><Value field={field.field} value={field.to} images={images} /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -78,4 +88,25 @@ export function LibraryChanges({ library }: { library: Library }) {
       </ul>
     </section>
   )
+}
+
+const labels = { category: categoryNames, sizing: sizingNames, shape: shapeNames, mount: { floor: '바닥에 놓기', wall: '벽에 걸기' } }
+
+/** 대표 사진은 저장된 id(해시) 대신 사진을 작게 보여준다. 사진이 지워졌으면 글로 알린다. */
+function Value({ field, value, images }: { field: string; value: unknown; images: ImageUrls | null }) {
+  if (field === 'primaryPhoto' && typeof value === 'string') {
+    // 예전 내역은 id를 잘라 적어 사진을 찾을 수 없다.
+    return images && !value.endsWith('…') ? <PhotoThumb id={value} images={images} /> : <>사진</>
+  }
+  // 저장된 값은 영문 코드라 화면의 이름으로 바꾼다.
+  const names = (labels as Record<string, Record<string, string> | undefined>)[field]
+  if (names && typeof value === 'string') return <>{names[value] ?? value}</>
+  return <>{show(value)}</>
+}
+
+function PhotoThumb({ id, images }: { id: string; images: ImageUrls }) {
+  const url = useImages(images)(id)
+  if (url === undefined) return <span className="hint">사진 불러오는 중</span>
+  if (url === null) return <>사진(지금은 없음)</>
+  return <img className="library-change-photo" src={url} alt="대표 사진" />
 }

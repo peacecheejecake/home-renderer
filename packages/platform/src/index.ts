@@ -5,6 +5,7 @@
 
 export interface Platform {
   readonly files: FilePicker
+  readonly saver: FileSaver
   readonly assets: AssetStore
   readonly documents: DocumentStore
 }
@@ -25,6 +26,53 @@ export interface FilePicker {
    * accept는 선택 창에 주는 힌트라서 다른 종류의 파일이 올 수 있다. 종류를 모르는 파일은 `type`이 비어 있다(HEIC 등).
    */
   pick(options: PickFilesOptions): Promise<File[]>
+}
+
+/** 기기에 저장하거나 다른 앱으로 보낼 파일 */
+export interface OutputFile {
+  data: Blob
+  /** 확장자를 포함한 이름. safeFileName으로 다듬은 이름을 준다. */
+  name: string
+  /** 공유 창에 보일 제목 */
+  title?: string
+}
+
+/**
+ * - `shared`: 공유 창으로 보냈다.
+ * - `downloaded`: 내려받기를 시작했다. 공유 창을 쓸 수 없는 환경(http로 연 휴대폰 등)이면 이것이다.
+ * - `cancelled`: 사용자가 공유 창을 닫았다. 오류가 아니다.
+ */
+export type SaveResult = 'shared' | 'downloaded' | 'cancelled'
+
+export interface FileSaver {
+  /** 이 파일을 공유 창으로 보낼 수 있는지. 보안 연결(https, localhost)이 아니거나 파일 공유를 받지 않는 브라우저는 false다. */
+  canShare(file: OutputFile): boolean
+  /**
+   * 공유 창을 쓸 수 있으면 공유하고, 없으면 내려받는다. 사용자의 누르기 동작 안에서 바로 부른다.
+   * 누른 뒤 시간이 지나 브라우저가 공유 창을 막으면 내려받기로 바꾼다. 그 밖의 실패는 `SHARE_FAILED`다.
+   */
+  share(file: OutputFile): Promise<SaveResult>
+  /** 내려받기를 시작한다. 끝났는지는 알 수 없다. */
+  download(file: OutputFile): void
+}
+
+const UNSAFE_NAME = /[\\/:*?"<>|\p{Cc}\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu
+/** Windows가 장치 이름으로 쓰는 이름. 확장자가 붙어도 파일을 만들 수 없다. */
+const RESERVED_NAME = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])$/i
+/** 이름 한 부분의 글자 수 한도. 여러 부분을 이어 붙이면 전체 길이(UTF-8 255바이트 등)는 쓰는 쪽이 맞춘다. */
+const MAX_NAME = 80
+
+/**
+ * 파일 이름(확장자 제외)에 쓸 수 없는 글자를 '_'로 바꾸고 다듬는다.
+ * 경로 구분자, Windows 금지 글자, 제어 문자, 글자 방향을 뒤집는 문자(이름을 속이는 데 쓰인다)를 바꾸고, 공백을 하나로 줄이며, 앞뒤의 공백과 마침표를 뺀다.
+ * 길면 글자(코드 포인트) 단위로 자르고, 남는 것이 없으면 fallback을 쓴다.
+ */
+export function safeFileName(name: string, fallback = '이름 없음'): string {
+  const cleaned = name.normalize('NFC').replaceAll(/\s+/gu, ' ').replaceAll(UNSAFE_NAME, '_')
+  const cut = Array.from(cleaned).slice(0, MAX_NAME).join('')
+  const trimmed = cut.replace(/^[\s.]+|[\s.]+$/gu, '')
+  if (!trimmed) return fallback
+  return RESERVED_NAME.test(trimmed) ? `_${trimmed}` : trimmed
 }
 
 /**
@@ -126,6 +174,8 @@ export type PlatformErrorCode =
   | 'FILE_UNREADABLE'
   /** 사용자의 동작 없이 불러 파일 선택 창을 열 수 없다. */
   | 'PICKER_BLOCKED'
+  /** 공유 창으로 보내지 못했다. 내려받기는 할 수 있다. */
+  | 'SHARE_FAILED'
 
 export class PlatformError extends Error {
   readonly code: PlatformErrorCode

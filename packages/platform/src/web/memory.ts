@@ -2,6 +2,7 @@ import type { DocumentInfo, Platform } from '../index.ts'
 import { identify, splitId } from './assets.ts'
 import { conflict, createDocumentStore, parseBody } from './documents.ts'
 import { createFilePicker } from './files.ts'
+import { createFileSaver } from './saver.ts'
 
 /** 저장소가 막힌 브라우저에서 쓴다. 이 탭의 메모리에만 두므로 새로 고치거나 닫으면 모두 사라지고, 다른 탭에는 보이지 않는다. */
 export function createMemoryPlatform(): Platform {
@@ -11,6 +12,7 @@ export function createMemoryPlatform(): Platform {
 
   return {
     files: createFilePicker(),
+    saver: createFileSaver(),
     documents: createDocumentStore({
       read: async (name) => bodies.get(name),
       write: async (info, body, expected) => {

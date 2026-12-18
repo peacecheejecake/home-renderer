@@ -6,6 +6,7 @@ import {
   createId, findEntity, updateEntity, validateScene, type Change, type ElementRef, type FurnitureVersion, type Selection,
 } from '@home-renderer/scene-core'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { threeViewSize } from '../state/capture.ts'
 import type { OpenHome, Workspace } from '../state/desk.ts'
 import { errorMessage } from '../state/errors.ts'
 import { guideSteps, placeUnderlay, type GuideStep } from '../state/guide.ts'
@@ -39,6 +40,8 @@ import { UploadDialog, pickPlan } from './UploadDialog.tsx'
 import { notify, notifyError } from './toasts.tsx'
 
 const ThreePane = lazyPart(() => import('./ThreePane.tsx'))
+// 그리는 코드와 PDF 처리기를 함께 싣는다. 창을 열 때만 받는다.
+const CaptureDialog = lazyPart(() => import('./Capture.tsx'))
 
 type View = 'plan' | '3d' | 'split'
 type Dialog =
@@ -47,6 +50,7 @@ type Dialog =
   | { type: 'color'; roomId: string; surface: Surface }
   | { type: 'licenses' }
   | { type: 'furniture'; task: FurnitureTask }
+  | { type: 'capture'; screen: { width: number; height: number } }
   | null
 
 /** 나란히 보려면 두 화면이 모두 쓸 만한 폭이어야 한다. CSS의 경계와 같다. */
@@ -436,6 +440,7 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
         <Menu label="메뉴" className="end" button={<Icon name="menu" />}>
           {(close) => (
             <>
+              <button type="button" onClick={() => { close(); setSheet(false); setDialog({ type: 'capture', screen: threeViewSize() }) }}>이미지·PDF로 저장</button>
               <button type="button" onClick={() => { close(); void onExport() }}>백업 파일로 내보내기</button>
               <button type="button" onClick={() => { close(); changeSettings({ guide: !guide }); setSkipped([]) }}>{guide ? '다음 할 일 안내 끄기' : '다음 할 일 안내 켜기'}</button>
               <button type="button" onClick={() => { close(); agent.dialog.set(true) }}>에이전트 연결</button>
@@ -524,6 +529,15 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
       <DialogGuard current={dialog} onClose={() => setDialog(null)}>
         {dialog?.type === 'upload' && <UploadDialog file={dialog.file} onDone={placePlan} onCancel={() => setDialog(null)} />}
         {dialog?.type === 'licenses' && <LicensesDialog onClose={() => setDialog(null)} />}
+        {dialog?.type === 'capture' && (
+          // 받는 동안의 안내와 받지 못한 안내를 띄워서 보여준다. 편집 화면의 배치를 밀어내지 않는다.
+          <div className="floating-part">
+            <LazyPart what="저장 창" waiting="저장 창을 여는 중입니다…" close={{ label: '닫기', run: () => setDialog(null) }}>
+              <CaptureDialog session={session} levelId={levelId} three={three} screen={dialog.screen} initialView={view === '3d' ? '3d' : 'plan'}
+                saver={workspace.platform.saver} onClose={() => setDialog(null)} />
+            </LazyPart>
+          </div>
+        )}
         {dialog?.type === 'furniture' && (
           <FurnitureDialog workspace={workspace} files={files} task={dialog.task} ceiling={ceiling}
             onPlace={startPlacing} onReplace={onReplaceChosen} onClose={() => setDialog(null)} />

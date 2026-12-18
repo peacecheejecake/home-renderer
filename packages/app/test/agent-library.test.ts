@@ -6,7 +6,7 @@ import { AppConnection, answer } from '../src/agent/connection.ts'
 import { Cleanup } from '../src/state/cleanup.ts'
 import { Desk } from '../src/state/desk.ts'
 import { imagesInDocument } from '../src/state/homes.ts'
-import { LIBRARY_LOG, LibraryLog, revertEntry, revertible, type LogEntry } from '../src/state/library-log.ts'
+import { LIBRARY_LOG, LibraryLog, changedFields, revertEntry, revertible, type LogEntry } from '../src/state/library-log.ts'
 
 let number = 0
 let database: string
@@ -66,6 +66,17 @@ describe('에이전트의 라이브러리 변경', () => {
     expect(item.size.width!.mm).toBe(1600)
     expect(item.note).toBeUndefined()
     expect((await tab.log.read()).entries.at(-1)!.undone).toBe(true)
+  })
+
+  it('대표 사진의 id는 화면이 사진을 찾을 수 있게 자르지 않고 남긴다. 긴 글은 자른다', () => {
+    const imageId = `${'a'.repeat(64)}.image-png`
+    const photo = { imageId, width: 10, height: 10 }
+    const before = { ...createItem({ id: 'f', name: '의자' }), photos: [photo] }
+    const after = { ...before, primaryPhoto: imageId, note: '가'.repeat(80) }
+    expect(changedFields(before, after)).toEqual([
+      { field: 'primaryPhoto', to: imageId },
+      { field: 'note', to: `${'가'.repeat(60)}…` },
+    ])
   })
 
   it('되돌리기 전에 사용자가 고쳤으면 되돌리지 않는다', async () => {

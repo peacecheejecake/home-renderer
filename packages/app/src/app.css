@@ -258,6 +258,36 @@ input[role=switch]:checked::after { left: 18px; }
 .modal::backdrop { background: rgb(20 24 28 / .5); }
 .modal h2 { font-size: 19px; line-height: 1.35; }
 .modal.wide { width: min(760px, calc(100vw - 24px)); }
+/* 캡처 창: 왼쪽에 고를 것, 오른쪽에 미리 보기. 좁은 화면에서는 위아래로 쌓는다. */
+.library-change-photo { display: block; width: 56px; height: 56px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); }
+/* 나중에 받는 창. 받는 동안의 안내와 받지 못한 안내가 편집 화면의 배치를 밀어내지 않게 띄운다. */
+.floating-part { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 20; width: max-content; max-width: calc(100vw - 24px); }
+.floating-part > :not(dialog) { height: auto; min-height: 0; background: #fff; border-radius: 10px; box-shadow: 0 6px 24px rgb(0 0 0 / .2); }
+.capture { width: min(980px, calc(100vw - 24px)); }
+.capture-body { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); gap: 16px; min-height: 0; overflow-y: auto; }
+.capture-options { display: grid; gap: 12px; align-content: start; }
+.capture-checks { display: flex; flex-wrap: wrap; gap: 4px 14px; border: 0; padding: 0; margin: 0; }
+.capture-checks legend { font-size: 13.5px; color: var(--soft); padding: 0; margin-bottom: 4px; }
+.capture-checks label { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
+.capture-page { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.capture-preview { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.capture-preview img, .capture-page-preview { display: block; max-width: 100%; max-height: 56dvh; margin: 0 auto; border: 1px solid var(--line); background: #fff; object-fit: contain; }
+.capture-page-preview { width: auto; height: auto; }
+.capture-live:empty { display: none; }
+.capture-status { display: grid; gap: 8px; justify-items: start; }
+.capture-status[role=alert] p { color: var(--danger); }
+.capture-fits { display: flex; flex-wrap: wrap; gap: 6px; }
+.capture-notices { margin: 0; padding-left: 18px; color: var(--soft); font-size: 13.5px; }
+.capture-name { overflow-wrap: anywhere; }
+.field-label { font-size: 13.5px; color: var(--soft); }
+.wall-picker { width: 100%; max-height: 240px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.wall-choice { cursor: pointer; outline: none; }
+.wall-choice polygon { fill: var(--accent); fill-opacity: 0; }
+.wall-choice:hover polygon, .wall-choice:focus-visible polygon { fill-opacity: .3; }
+.wall-choice[aria-pressed=true] polygon { fill-opacity: .6; }
+@media (max-width: 800px) {
+  .capture-body { grid-template-columns: 1fr; }
+}
 .modal.full { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; padding: max(14px, env(safe-area-inset-top)) 0 0; gap: 4px; }
 .modal.full > h2 { padding: 0 16px; }
 .modal-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }

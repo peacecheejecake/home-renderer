@@ -92,7 +92,7 @@ test('연결 프로그램이 읽어 보낸 사진을 다시 그려 가구에 더
   const furnitureId = (reg.body.furniture as { id: string }).id
   const photo = (name: string, data: string) => page.evaluate(([input, file]) => (globalThis as unknown as { fakeLink: { call(c: object): Promise<unknown> } })
     .fakeLink.call({ tool: 'add_furniture_photo', agent: 'Claude Code', input, files: [file] }), [
-    { request_id: `${name}-${crypto.randomUUID()}`, furniture_id: furnitureId, path: '/x/sofa.png' },
+    { request_id: `${name}-${crypto.randomUUID()}`, furniture_id: furnitureId, path: '/x/sofa.png', primary: true },
     { data, type: 'image/png', bytes: 70 },
   ] as const) as Promise<{ isError: boolean; body: Record<string, unknown> }>
   const added = await photo('ok', PNG)
@@ -102,5 +102,19 @@ test('연결 프로그램이 읽어 보낸 사진을 다시 그려 가구에 더
   expect(bad).toMatchObject({ isError: true, body: { code: 'PHOTO_INVALID' } })
   const after = await call(page, 'get_furniture', { furniture_id: furnitureId })
   expect(after.body).toMatchObject({ furniture: { photos: 1 } })
+
+  // 라이브러리 변경 내역에서 대표 사진은 저장된 id(해시)가 아니라 사진으로 보인다.
+  await page.getByRole('button', { name: '가구', exact: true }).click()
+  await furnitureDialog(page).getByRole('button', { name: '에이전트가 바꾼 가구' }).click()
+  const changes = furnitureDialog(page).getByRole('region', { name: '에이전트가 바꾼 가구' })
+  const row = changes.getByRole('row', { name: /^대표 사진/ })
+  await expect(row).toHaveCount(1)
+  await expect(row.getByRole('cell').nth(1)).toHaveText('(없음)')
+  const thumb = row.getByRole('img', { name: '대표 사진' })
+  await expect(thumb).toBeVisible()
+  expect(await thumb.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth)).toBe(1)
+  expect(await changes.textContent()).not.toMatch(/[0-9a-f]{16}/i)
+  // 종류 같은 코드 값도 화면의 이름으로 보인다.
+  await expect(changes.getByRole('row', { name: /^종류/ }).getByRole('cell').nth(2)).toHaveText('침대')
   expect(problems).toEqual([])
 })

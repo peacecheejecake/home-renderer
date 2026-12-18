@@ -213,7 +213,7 @@ export function FurnitureDialog({ workspace, files, task, ceiling, onPlace, onRe
               else onReplace(picked.version, 0)
             }} />
         )}
-        {page.type === 'agent' && <LibraryChanges library={library} />}
+        {page.type === 'agent' && <LibraryChanges library={library} assets={platform.assets} />}
         {page.type === 'space' && (
           <SpaceForm submitLabel="놓을 자리 고르기" onCancel={() => setPage({ type: 'list' })}
             onCreate={(space) => onPlace({ type: 'void', size: space.size, name: space.name })} />

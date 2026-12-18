@@ -88,7 +88,9 @@ export function changedFields(before: FurnitureItem | null, after: FurnitureItem
       continue
     }
     const [a, b] = [(before as Record<string, unknown> | null)?.[key], (after as Record<string, unknown>)[key]]
-    if (JSON.stringify(a) !== JSON.stringify(b)) fields.push({ field: key, from: show(a), to: show(b) })
+    // 대표 사진은 화면이 사진으로 보여주도록 id를 자르지 않고 남긴다.
+    const keep = key === 'primaryPhoto' ? (v: unknown) => v : show
+    if (JSON.stringify(a) !== JSON.stringify(b)) fields.push({ field: key, from: keep(a), to: keep(b) })
   }
   return fields
 }

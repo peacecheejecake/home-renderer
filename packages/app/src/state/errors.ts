@@ -10,6 +10,7 @@ const messages: Record<PlatformErrorCode, string> = {
   INVALID_DOCUMENT: '저장할 수 없는 내용입니다.',
   FILE_UNREADABLE: '파일을 읽지 못했습니다. 파일을 다시 골라 주세요.',
   PICKER_BLOCKED: '파일 선택 창을 열지 못했습니다. 버튼을 다시 눌러 주세요.',
+  SHARE_FAILED: '공유하지 못했습니다. 내려받기로 저장해 주세요.',
 }
 
 /** 화면에 그대로 보여줄 수 있다고 정해 둔 오류. 그 밖의 오류는 내부 문구라 보여주지 않는다. */
