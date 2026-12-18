@@ -292,7 +292,7 @@ export function openAgentLink(options: {
 | M2-3 | 물체 맞춤, 방향 고정, 상대 위치, 올리기 계산 | scene-core | PL-3, PL-7, PL-8, PL-10, MC-4 | M2-2 | 완료 |
 | M2-4 | 간격, 충돌, 문 열림 계산 | scene-core | PL-4, PL-5, MC-7 | M2-2 | 완료 |
 | M2-5 | 가구 모델, 옵션·규칙, 검색, 기본 모양 | furniture | FN-1, FN-5, FN-6, FN-8, FN-11, FN-12 | M2-2 | 완료 |
-| M2-6 | 가구 목록, 등록 양식, 변형 고르기 화면 | furniture | FN-1, FN-4~12 | M2-5 | 진행 중 |
+| M2-6 | 가구 목록, 등록 양식, 변형 고르기 화면 | furniture | FN-1, FN-4~12 | M2-5 | 완료 |
 | M2-7 | 평면도에서 놓기, 이동, 방향 고정, 간격 표시 | editor-2d | PL-1~5, PL-7~10 | M2-3, M2-4 | 진행 중 |
 | M2-8 | 부품 그리기와 화면 밖 이미지 | renderer-3d | FN-2, CP-1, MC-9 | M2-1, M2-2 | 완료 |
 | M2-9 | 3D에서 놓기, 이동, 회전 | renderer-3d | PL-1, PL-8, PL-10 | M2-3, M2-8 | 진행 중 |
