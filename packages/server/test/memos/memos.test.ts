@@ -7,7 +7,7 @@ import { MemoHub } from '../../src/memos/hub.ts'
 import { createMemoService } from '../../src/memos/routes.ts'
 import { createServerMemoStore, DELETED_AUTHOR_NAME, MEMO_SPACE_LIMIT, UNNAMED_AUTHOR_NAME } from '../../src/memos/store.ts'
 import { createSqliteStore, type SqliteStore } from '../../src/sqlite-store.ts'
-import { Browser, closed, fixture, startServer, type Harness } from '../helpers.ts'
+import { Browser, closed, fixture, partialRequest, startServer, type Harness } from '../helpers.ts'
 import { addSpace, connectAs, fetchAs, httpStore, until } from './helpers.ts'
 
 const place = (label = '소파', x = 100): NonNullable<NewMemo['place']> =>
@@ -105,6 +105,24 @@ describe('HTTP 경로', () => {
       json: { memos: [{ id: 'x', homeId: 'elsewhere', target: { kind: 'home' }, place: null, text: 't', done: false, author: null, origin: null, createdAt: 1, updatedAt: 1 }] },
     })
     expect(other.status).toBe(422)
+  })
+
+  it('가져오기는 본문을 받는 동시 수를 사람마다 묶는다(M3-18 보안)', async () => {
+    const path = `/api/memos/restore?space=${f.spaceId}`
+    const body = JSON.stringify({ memos: [] })
+    const small = () => f.owner.request('POST', path, { json: { memos: [] } })
+    // 본문을 다 보내지 않은 가져오기 둘이 자리를 잡고 있으면 셋째는 본문을 읽지 않고 429다.
+    const held = [0, 1].map(() => partialRequest(f.owner, path, body.slice(0, 3), Buffer.byteLength(body)))
+    let status = 0
+    for (let i = 0; i < 200 && status !== 429; i++) status = (await small()).status
+    expect(status).toBe(429)
+    // 다른 사람은 받는다.
+    expect((await f.writer.request('POST', path, { json: { memos: [] } })).status).toBe(200)
+    held[0]!.finish(body.slice(3))
+    expect((await held[0]!.response).status).toBe(200)
+    held[1]!.abort()
+    for (let i = 0; i < 200 && status !== 200; i++) status = (await small()).status
+    expect(status).toBe(200)
   })
 
   it('앱 쪽 구현은 집 하나에 묶여, 같은 id가 다른 집에 있어도 그 집의 메모만 읽고 바꾼다', async () => {
@@ -578,4 +596,32 @@ describe('조립', () => {
     void store.close()
   })
 
+})
+
+describe('알림 연결의 주기 확인(M3-18 보안)', () => {
+  let h: Harness
+  afterEach(async () => {
+    await h.close()
+  })
+
+  it('세션이 만료되면 메시지가 없어도 알림 연결을 4403으로 닫는다', async () => {
+    let service: ReturnType<typeof createMemoService>
+    h = await startServer({
+      withRoutes: (store, now) => {
+        service = createMemoService({ db: store.db, accounts: store, now, recheckMs: 50 })
+        return () => []
+      },
+      extra: { get liveRoutes() { return [service.live] } },
+    })
+    const f = await fixture(h)
+    const res = await f.writer.connect(`/api/spaces/${f.spaceId}/memos/live`)
+    const socket = (res as { socket: WebSocket }).socket
+    // 만료 전에는 열려 있다.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(socket.readyState).toBe(WebSocket.OPEN)
+    h.clock.now += 31 * 24 * 60 * 60 * 1000
+    const result = await closed(socket)
+    expect(result.code).toBe(4403)
+    expect(result.messages.map((m) => JSON.parse(m))).toContainEqual({ type: 'closed', reason: 'FORBIDDEN' })
+  })
 })

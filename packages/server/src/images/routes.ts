@@ -1,6 +1,6 @@
 import { z } from 'zod'
-import type { Principal } from '../access.ts'
-import { readBody } from '../http/io.ts'
+import type { LinkPass, Principal } from '../access.ts'
+import { BIG_BODY_TIMING, BodySlots, readBody, type BodyTiming } from '../http/io.ts'
 import { HttpError, type Reply, type RequestContext, type Route } from '../http/router.ts'
 import { HASH, ImageError, LIBRARY_IMAGE_LIMITS, SPACE_IMAGE_LIMITS, type ImageLimits } from './format.ts'
 import type { ImageOwner } from './records.ts'
@@ -54,40 +54,15 @@ export class UploadBudget {
  * 동시에 받는 업로드 수. 업로드 하나를 끝까지 메모리에 모은 뒤 검사하므로(최대 20MB) 동시 요청 수로 메모리를 묶는다.
  * 시간당 용량(UploadBudget)은 받은 뒤에 세므로 동시 요청을 막지 못한다.
  */
-export class UploadSlots {
-  readonly #byUser = new Map<string, number>()
-  #total = 0
-  readonly perUser: number
-  readonly total: number
-
-  constructor(perUser: number, total: number) {
-    this.perUser = perUser
-    this.total = total
-  }
-
-  /** 자리가 있으면 잡고 놓는 함수를 돌려준다. 없으면 null */
-  acquire(key: string): (() => void) | null {
-    const mine = this.#byUser.get(key) ?? 0
-    if (mine >= this.perUser || this.#total >= this.total) return null
-    this.#byUser.set(key, mine + 1)
-    this.#total++
-    let released = false
-    return () => {
-      if (released) return
-      released = true
-      this.#total--
-      const left = (this.#byUser.get(key) ?? 1) - 1
-      if (left === 0) this.#byUser.delete(key)
-      else this.#byUser.set(key, left)
-    }
-  }
-}
+export class UploadSlots extends BodySlots {}
 
 export interface ImageRouteOptions {
   images: ImageService
   budget: UploadBudget
   /** 기본: 사람마다 3개, 서버 전체 16개 */
   slots?: UploadSlots
+  /** 본문을 받는 시간 제한. 느린 연결이 업로드 자리를 오래 잡지 못하게 한다. 기본 BIG_BODY_TIMING */
+  bodyTiming?: BodyTiming
 }
 
 const idsInput = z.strictObject({ ids: z.array(z.string().max(200)).max(IMAGE_BATCH_LIMIT) })
@@ -117,7 +92,7 @@ async function receive(ctx: RequestContext, options: Required<ImageRouteOptions>
   const declared = Number(ctx.req.headers['content-length'])
   if (Number.isFinite(declared) && !options.budget.fits(userId, declared)) return { status: 429, json: { error: 'RATE' } }
   // 끝까지 받은 뒤에 검사하고 저장한다. 받는 중에 끊기면 아무것도 남지 않아 같은 파일을 다시 올릴 수 있다(M3-6 기준 2).
-  const bytes = await readBody(ctx.req, limits.maxBytes)
+  const bytes = await readBody(ctx.req, limits.maxBytes, options.bodyTiming)
   if (bytes.length === 0) return { status: 400, json: { error: 'EMPTY' } }
   if (!options.budget.take(userId, bytes.length)) return { status: 429, json: { error: 'RATE' } }
   const hash = ctx.req.headers['x-image-sha256']
@@ -145,8 +120,9 @@ async function serve(ctx: RequestContext, images: ImageService, owner: ImageOwne
   const hash = ctx.params.hash!
   if (!HASH.test(hash)) return { status: 404, json: { error: 'NOT_FOUND' } }
   const principal: Principal = ctx.principal
-  const check = images.checkUrl(owner, hash, principal, ctx.url.searchParams)
+  const check = images.checkUrl(owner, hash, principal, ctx.link, ctx.url.searchParams)
   // 서명을 먼저 본다. 서명은 이 owner에 이어진 이미지에만 내주므로, 해시만 알아서는 있는지도 알 수 없다(M3-6 기준 3).
+  // 읽기 링크로 들어온 요청은 그 링크가 고른 갈래로 서명한 주소만 받는다. 구성원일 때 받은 주소는 회수 뒤 링크로 열리지 않는다.
   if (check === 'invalid') return { status: 403, json: { error: 'BAD_SIGNATURE' } }
   if (check === 'expired') return { status: 403, json: { error: 'EXPIRED' } }
   const etag = `"${hash}"`
@@ -173,10 +149,10 @@ async function serve(ctx: RequestContext, images: ImageService, owner: ImageOwne
 }
 
 /** 주소 묶음. 이어지지 않은 id와 형식이 틀린 id는 똑같이 missing이다. */
-function urls(images: ImageService, owner: ImageOwner, ids: string[], principal: Principal) {
+function urls(images: ImageService, owner: ImageOwner, ids: string[], principal: Principal, link: LinkPass | null) {
   const result: Record<string, { status: 'ok'; url: string } | { status: 'deleted' | 'missing' }> = {}
   for (const id of ids) {
-    const url = images.url(owner, id, principal)
+    const url = images.url(owner, id, principal, link)
     if (url) result[id] = { status: 'ok', url }
     else result[id] = { status: owner.kind === 'space' ? images.status(owner.spaceId, id) === 'deleted' ? 'deleted' : 'missing' : 'missing' }
   }
@@ -185,7 +161,7 @@ function urls(images: ImageService, owner: ImageOwner, ids: string[], principal:
 
 /** 공간 이미지와 라이브러리 사진의 경로(M3-6) */
 export function imageRoutes(input: ImageRouteOptions): Route[] {
-  const options: Required<ImageRouteOptions> = { slots: new UploadSlots(3, 16), ...input }
+  const options: Required<ImageRouteOptions> = { slots: new UploadSlots(3, 16), bodyTiming: BIG_BODY_TIMING, ...input }
   const { images } = options
   const space = (ctx: RequestContext): ImageOwner => ({ kind: 'space', spaceId: ctx.params.spaceId! })
   const library = (ctx: RequestContext): ImageOwner => ({ kind: 'library', userId: ctx.user!.id })
@@ -200,7 +176,7 @@ export function imageRoutes(input: ImageRouteOptions): Route[] {
       // 읽기 링크는 이 경로를 쓰지 못한다(viewImages). 링크가 고른 이미지의 주소는 커밋 응답에 함께 온다(M3-11).
       method: 'POST', path: '/api/spaces/:spaceId/images/urls', access: { kind: 'space', action: 'viewImages' },
       async handler(ctx) {
-        return { status: 200, json: { images: urls(images, space(ctx), await parseIds(ctx), ctx.principal) } }
+        return { status: 200, json: { images: urls(images, space(ctx), await parseIds(ctx), ctx.principal, ctx.link) } }
       },
     },
     {
@@ -240,7 +216,7 @@ export function imageRoutes(input: ImageRouteOptions): Route[] {
     {
       method: 'POST', path: '/api/library/images/urls', access: { kind: 'signedIn' },
       async handler(ctx) {
-        return { status: 200, json: { images: urls(images, library(ctx), await parseIds(ctx), ctx.principal) } }
+        return { status: 200, json: { images: urls(images, library(ctx), await parseIds(ctx), ctx.principal, null) } }
       },
     },
     {

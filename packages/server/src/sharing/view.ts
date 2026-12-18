@@ -3,13 +3,17 @@ import type { Memo } from '@home-renderer/memo/core'
 import { sceneImages, type Kind, type Scene } from '@home-renderer/scene-core'
 import type { ShareOptions } from '@home-renderer/sharing'
 import type { Reply, RequestContext } from '../http/router.ts'
+import { linkCommit } from '../history/routes.ts'
 import type { ImageService } from '../images/service.ts'
+import type { LinkImageClass } from '../images/signing.ts'
 
-/** 고른 것(SH-6)에 따라 이미지를 남겨도 되는 요소 종류. 사진에는 가구 사본의 대표 사진도 든다(맞춤 문서 M3-11). */
+/** 이미지가 든 요소 종류의 링크 갈래(SH-6). 사진에는 가구 사본의 대표 사진도 든다(맞춤 문서 M3-11). */
+const IMAGE_CLASS: Partial<Record<Kind, LinkImageClass>> = { photos: 'photos', furnitureVersions: 'photos', levels: 'underlay' }
+
+/** 고른 것(SH-6)에 따라 이미지를 남겨도 되는 요소 종류. */
 function allowedImageKinds(options: ShareOptions): Set<Kind> {
   const kinds = new Set<Kind>()
-  if (options.photos) kinds.add('photos').add('furnitureVersions')
-  if (options.underlay) kinds.add('levels')
+  for (const [kind, linkClass] of Object.entries(IMAGE_CLASS) as [Kind, LinkImageClass][]) if (options[linkClass]) kinds.add(kind)
   return kinds
 }
 
@@ -43,7 +47,7 @@ export type ImageEntry = { status: 'ok'; url: string } | { status: 'deleted' | '
 /**
  * 읽기 링크용 커밋 응답(GET commits/:commitId). 장면은 지금 스키마로 읽어 고르지 않은 것을 뺀다.
  * 읽기 링크는 이미지 주소 경로(viewImages)를 쓸 수 없으므로, 남은 이미지의 주소를 여기서 함께 준다.
- * 이 주소의 서명에는 링크 id가 들어가 링크를 폐기하면 다음 요청부터 막힌다.
+ * 이 주소의 서명에는 링크 id와 이미지 갈래가 들어가 링크를 폐기하면 다음 요청부터 막힌다.
  */
 export function linkCommitView(images: ImageService | null) {
   return (ctx: RequestContext, found: { commit: Commit; scene: unknown }): Reply => {
@@ -55,12 +59,12 @@ export function linkCommitView(images: ImageService | null) {
     const scene = shareScene(reading.scene, link.options)
     const owner = { kind: 'space' as const, spaceId: link.spaceId }
     const urls: Record<string, ImageEntry> = {}
-    for (const { imageId } of sceneImages(scene)) {
+    for (const { imageId, kind } of sceneImages(scene)) {
       if (Object.hasOwn(urls, imageId)) continue
-      const url = images?.url(owner, imageId, ctx.principal) ?? null
+      const url = images?.url(owner, imageId, ctx.principal, link, IMAGE_CLASS[kind]) ?? null
       urls[imageId] = url ? { status: 'ok', url } : { status: images?.status(link.spaceId, imageId) === 'deleted' ? 'deleted' : 'missing' }
     }
-    return { status: 200, json: { commit: found.commit, scene, images: urls, options: link.options } }
+    return { status: 200, json: { commit: linkCommit(found.commit), scene, images: urls, options: link.options } }
   }
 }
 

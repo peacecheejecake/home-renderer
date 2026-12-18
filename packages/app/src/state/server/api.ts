@@ -137,7 +137,8 @@ export class ServerApi {
   }
 
   async putMoveScene(spaceId: string, requestId: string, scene: unknown): Promise<string> {
-    const data = await this.call('POST', `/api/spaces/${spaceId}/move/scene`, { json: { requestId, scene } })
+    // requestId를 쿼리로도 보내 서버가 큰 본문을 읽기 전에 옮기는 중인지 확인한다.
+    const data = await this.call('POST', `/api/spaces/${spaceId}/move/scene?requestId=${encodeURIComponent(requestId)}`, { json: { requestId, scene } })
     return data.sceneToken as string
   }
 

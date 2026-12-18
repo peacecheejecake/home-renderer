@@ -46,6 +46,19 @@ describe('서버 집 이름 바꾸기(M3-15)', () => {
     expect((await f.owner.get(`/api/spaces/${f.spaceId}`)).data.name).toBe('우리 집')
   })
 
+  it('만들기와 이름 바꾸기 모두 제어 문자와 글 방향을 바꾸는 문자를 거절한다(M3-18 보안)', async () => {
+    const f = await fixture(h)
+    const bad = ['a\u0000b', 'a\u007fb', '줄\u2028바꿈', '\u202e텍스트', 'a\u2066b\u2069', 'a\u200fb', 'a\u061cb', 'a\u202ab']
+    for (const name of bad) {
+      expect((await f.owner.request('POST', '/api/spaces', { json: { name } })).status, JSON.stringify(name)).toBe(400)
+      expect((await f.owner.request('PATCH', `/api/spaces/${f.spaceId}`, { json: { name } })).status, JSON.stringify(name)).toBe(400)
+    }
+    // 이모지의 이음 문자(U+200D)와 보통의 한글·기호는 받는다.
+    for (const name of ['우리 집 🏠', '👨\u200d👩\u200d👧 집', 'A동 101호 (새 집)']) {
+      expect((await f.owner.request('POST', '/api/spaces', { json: { name } })).status, name).toBe(201)
+    }
+  })
+
   it('읽기 권한자와 읽기 링크는 403, 구성원이 아니면 없는 집과 같은 404다', async () => {
     const f = await fixture(h)
     expect((await f.reader.request('PATCH', `/api/spaces/${f.spaceId}`, { json: { name: 'x' } })).status).toBe(403)

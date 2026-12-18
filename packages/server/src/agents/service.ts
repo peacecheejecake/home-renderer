@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite'
+import type { TrustProxy } from '../http/io.ts'
 import type { MemoService } from '../memos/routes.ts'
 import type { RoomManager } from '../rooms/manager.ts'
 import type { ServerStore } from '../store.ts'
@@ -17,7 +18,7 @@ export interface AgentServiceOptions {
   memos: MemoService
   /** 에이전트에게 알려 줄 서버 주소(설정의 publicOrigin) */
   publicOrigin: string
-  trustProxy: boolean
+  trustProxy: TrustProxy
   now?: () => number
   /** 기본은 작업자 스레드 묶음. 테스트는 inProcessRunner()를 넘겨도 된다. */
   runner?: AgentRunner

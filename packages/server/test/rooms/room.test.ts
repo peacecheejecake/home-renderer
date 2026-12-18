@@ -515,6 +515,26 @@ describe('서버 안의 묶음과 되돌리기', () => {
     expect(rejected).toMatchObject({ ok: false, rejection: { code: 'GONE' } })
   })
 
+  it('사람의 연결로 온 묶음은 actor를 에이전트로 적어도 사람의 편집으로 확정한다(M3-18 보안)', async () => {
+    r = await startRooms()
+    const a = await LiveClient.open(r.f.owner, r.path())
+    await a.hello()
+    const b = await LiveClient.open(r.f.writer, r.path())
+    await b.hello()
+    const message = a.submitMessage([thickness('w1', 321)])
+    a.send({ ...message, batch: { ...message.batch, actor: { type: 'agent', name: 'Claude Code' } } })
+    const confirm = await a.result(message.opNo)
+    expect(confirm).toMatchObject({ type: 'confirm', actor: { type: 'user' }, userId: r.f.ids.owner })
+    expect(await b.result(message.opNo, a.clientId)).toMatchObject({ actor: { type: 'user' } })
+    // 저장된 변경 기록에도 사람으로 남는다.
+    const room = (await r.manager.open(r.f.spaceId, 'main'))!
+    const result = await room.serverSubmit({
+      userId: r.f.ids.owner, clientId: 'agent:claude', actor: { type: 'agent', name: 'claude' }, label: '에이전트',
+      build: (scene) => [thickness('w1', scene.walls.w1!.thickness + 1)],
+    })
+    expect(result).toMatchObject({ ok: true, confirm: { actor: { type: 'agent', name: 'claude' } } })
+  })
+
   it('reset은 세대를 올려 모두에게 알리고, 이전 세대의 묶음은 거절한다', async () => {
     r = await startRooms()
     const a = await LiveClient.open(r.f.owner, r.path())

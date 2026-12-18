@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Principal } from '../access.ts'
+import type { LinkPass, Principal } from '../access.ts'
 import type { ImageFiles } from './files.ts'
 import { hashOfId, ImageError, imageId, inspectImage, type ImageLimits, type InspectedImage } from './format.ts'
 import { ImageRecords, type ImageOwner, type ImageRecord, type SpaceImageStatus } from './records.ts'
-import { createUrlSigner, grantOf, type UrlSigner } from './signing.ts'
+import { acceptedGrants, createUrlSigner, grantOf, type LinkImageClass, type UrlSigner } from './signing.ts'
 
 /**
  * 이미지가 어디에 쓰이는지 알려주는 곳(M3-6 기준 5). 정리 작업은 여기서 받은 것을 지우지 않는다.
@@ -149,10 +149,11 @@ export class ImageService {
   /**
    * 이미지 주소. owner에 이어져 있지 않거나 요청한 쪽의 권한 id가 없으면 null이다.
    * 주소는 경로와 쿼리만이며, 받는 쪽이 같은 서버 주소에 붙여 쓴다.
+   * link는 접근 근거가 읽기 링크일 때 그 링크이고, linkClass는 이 이미지가 장면에서 쓰인 갈래다(grantOf).
    */
-  url(owner: ImageOwner, id: string, principal: Principal): string | null {
+  url(owner: ImageOwner, id: string, principal: Principal, link: LinkPass | null = null, linkClass?: LinkImageClass): string | null {
     const hash = hashOfId(id)
-    const grant = grantOf(principal, owner.kind === 'space' ? owner.spaceId : undefined)
+    const grant = grantOf(principal, owner.kind === 'space' ? link : null, linkClass)
     if (!hash || !grant || !this.records.linked(owner, hash)) return null
     const expiresAt = Math.ceil((this.now() + this.urlTtlMs) / BUCKET_MS) * BUCKET_MS
     const signature = this.signer.sign(owner, hash, grant, expiresAt)
@@ -160,14 +161,17 @@ export class ImageService {
     return `${base}?e=${expiresAt}&s=${signature}`
   }
 
-  /** 주소의 서명과 만료를 확인한다. 요청한 사람이 주소를 받은 사람과 같아야 한다. */
-  checkUrl(owner: ImageOwner, hash: string, principal: Principal, query: URLSearchParams): 'ok' | 'expired' | 'invalid' {
-    const grant = grantOf(principal, owner.kind === 'space' ? owner.spaceId : undefined)
+  /**
+   * 주소의 서명과 만료를 확인한다. 요청한 쪽이 주소를 받은 쪽과 같고, 지금의 접근 근거(link)로 받은 주소여야 한다.
+   * 근거가 읽기 링크면 그 링크가 고른 갈래로 서명한 주소만 받는다.
+   */
+  checkUrl(owner: ImageOwner, hash: string, principal: Principal, link: LinkPass | null, query: URLSearchParams): 'ok' | 'expired' | 'invalid' {
+    const grants = acceptedGrants(principal, owner.kind === 'space' ? link : null)
     const e = query.get('e') ?? ''
     const s = query.get('s') ?? ''
-    if (!grant || !/^\d{1,16}$/.test(e) || s.length === 0 || s.length > 100) return 'invalid'
+    if (grants.length === 0 || !/^\d{1,16}$/.test(e) || s.length === 0 || s.length > 100) return 'invalid'
     const expiresAt = Number(e)
-    if (!this.signer.verify(owner, hash, grant, expiresAt, s)) return 'invalid'
+    if (!grants.some((grant) => this.signer.verify(owner, hash, grant, expiresAt, s))) return 'invalid'
     return expiresAt <= this.now() ? 'expired' : 'ok'
   }
 

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { inflateSync } from 'node:zlib'
 
 /**
  * 서버가 받는 이미지 형식. 앱은 평면도와 사진을 모두 PNG나 JPEG로 다시 그려 저장하므로(app의 StoredImageType) 이 둘만 받는다.
@@ -105,6 +106,41 @@ const PNG_CRITICAL = new Set(['IHDR', 'PLTE', 'IDAT', 'IEND'])
 /** 색 정보 구간. 앱의 stripMetadata(floorplan format.ts)가 남기는 것과 같다. 나머지 부가 구간은 위치정보, 설명, 시각을 담을 수 있다. */
 const PNG_KEPT = new Set(['tRNS', 'sRGB', 'gAMA', 'cHRM', 'iCCP', 'cICP'])
 
+/** 색상 프로필을 풀었을 때의 최대 크기. 실제 프로필은 수 KB~수백 KB다. */
+const MAX_ICC_BYTES = 4 * 1024 * 1024
+
+/**
+ * 색상 프로필(ICC)의 겉모양을 본다: 머리글의 크기가 실제 크기와 같고, 'acsp' 표식이 있고, 태그 표의 항목이 모두 프로필 안이다.
+ * 색 정보 구간에 위치정보 같은 다른 자료를 통째로 넣는 것을 막는다. 태그 내용까지는 보지 않는다(그림 픽셀에도 자료는 숨길 수 있다).
+ */
+function isIccProfile(profile: Uint8Array): boolean {
+  if (profile.length < 132 || profile.length > MAX_ICC_BYTES) return false
+  const view = viewOf(profile)
+  if (view.getUint32(0) !== profile.length || ascii(profile, 36, 4) !== 'acsp') return false
+  const count = view.getUint32(128)
+  const table = 132 + count * 12
+  if (count > 1000 || table > profile.length) return false
+  for (let i = 0; i < count; i++) {
+    const offset = view.getUint32(132 + i * 12 + 4)
+    const size = view.getUint32(132 + i * 12 + 8)
+    if (offset < table || offset + size > profile.length) return false
+  }
+  return true
+}
+
+/** PNG iCCP: 이름(1~79바이트), 0, 압축 방식 0, zlib로 압축한 ICC 프로필 */
+function isPngIccp(body: Uint8Array): boolean {
+  const end = body.indexOf(0)
+  if (end < 1 || end > 79 || body[end + 1] !== 0) return false
+  let profile: Uint8Array
+  try {
+    profile = inflateSync(body.subarray(end + 2), { maxOutputLength: MAX_ICC_BYTES })
+  } catch {
+    return false
+  }
+  return isIccProfile(profile)
+}
+
 function inspectPng(bytes: Uint8Array): { width: number; height: number } {
   const view = viewOf(bytes)
   let at = 8
@@ -123,6 +159,8 @@ function inspectPng(bytes: Uint8Array): { width: number; height: number } {
       if (!PNG_CRITICAL.has(type)) throw new ImageError('UNSUPPORTED_TYPE')
     } else if (!PNG_KEPT.has(type)) {
       throw new ImageError('METADATA', `PNG 부가 구간 ${type}`)
+    } else if (type === 'iCCP' && !isPngIccp(bytes.subarray(at + 8, end - 4))) {
+      throw new ImageError('METADATA', 'PNG iCCP가 색상 프로필이 아니다')
     }
     if (type === 'IHDR') {
       if (length !== 13 || size) throw new ImageError('CORRUPT')
@@ -141,13 +179,56 @@ function inspectPng(bytes: Uint8Array): { width: number; height: number } {
 /**
  * 앱의 stripMetadata(floorplan format.ts)가 남기는 JPEG 구간: APP0(JFIF), APP2의 색상 프로필, APP14(색 변환 방식).
  * 그 밖의 APPn(EXIF, XMP, IPTC)과 설명(COM)은 위치정보를 담을 수 있다.
+ * 남기는 구간도 형식을 본다. 표식만 맞추고 다른 자료(EXIF 등)를 넣어 숨기는 것을 막는다.
+ * - APP0: JFIF(작은 그림 크기와 길이가 맞아야 한다) 또는 JFXX(작은 그림이 JPEG이면 그것도 같은 규칙으로 본다)
+ * - APP14: Adobe의 12바이트 구간
+ * - APP2: ICC_PROFILE 조각. 조각을 모아 색상 프로필 형식인지 끝에서 본다
  */
-function allowedApp(bytes: Uint8Array, at: number, marker: number): boolean {
-  if (marker === 0xe0 || marker === 0xee) return true
-  return marker === 0xe2 && ascii(bytes, at + 4, 12) === 'ICC_PROFILE\0'
+function checkApp(bytes: Uint8Array, at: number, marker: number, length: number, nested: boolean, icc: Map<number, { count: number; data: Uint8Array }>): boolean {
+  const body = bytes.subarray(at + 4, at + 2 + length)
+  if (marker === 0xe0) {
+    const id = ascii(body, 0, 5)
+    if (id === 'JFIF\0') return body.length >= 14 && body.length === 14 + 3 * body[12]! * body[13]!
+    if (id !== 'JFXX\0' || nested || body.length < 6) return false
+    const code = body[5]
+    if (code === 0x10) {
+      try {
+        inspectJpeg(body.subarray(6), true)
+        return true
+      } catch {
+        return false
+      }
+    }
+    if (code === 0x11) return body.length >= 8 && body.length === 8 + 768 + body[6]! * body[7]!
+    if (code === 0x13) return body.length >= 8 && body.length === 8 + 3 * body[6]! * body[7]!
+    return false
+  }
+  if (marker === 0xee) return length === 14 && ascii(body, 0, 5) === 'Adobe'
+  if (marker === 0xe2 && ascii(body, 0, 12) === 'ICC_PROFILE\0' && body.length > 14) {
+    const seq = body[12]!
+    const count = body[13]!
+    if (seq < 1 || seq > count || icc.has(seq)) return false
+    for (const chunk of icc.values()) if (chunk.count !== count) return false
+    icc.set(seq, { count, data: body.subarray(14) })
+    return true
+  }
+  return false
 }
 
-function inspectJpeg(bytes: Uint8Array): { width: number; height: number } {
+/** APP2 조각이 1부터 빠짐없이 모였고, 이으면 색상 프로필인지 */
+function iccComplete(icc: Map<number, { count: number; data: Uint8Array }>): boolean {
+  if (icc.size === 0) return true
+  const count = icc.values().next().value!.count
+  if (icc.size !== count) return false
+  const parts: Uint8Array[] = []
+  for (let seq = 1; seq <= count; seq++) parts.push(icc.get(seq)!.data)
+  return isIccProfile(Buffer.concat(parts))
+}
+
+/** nested는 JFXX 안의 작은 JPEG 그림이다. 그 안에는 다시 JFXX를 두지 않는다. */
+function inspectJpeg(bytes: Uint8Array, nested = false): { width: number; height: number } {
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) throw new ImageError('CORRUPT')
+  const icc = new Map<number, { count: number; data: Uint8Array }>()
   const view = viewOf(bytes)
   let size: { width: number; height: number } | null = null
   let scanned = false
@@ -171,6 +252,7 @@ function inspectJpeg(bytes: Uint8Array): { width: number; height: number } {
     if (marker === 0xd9) {
       if (!size || !scanned) throw new ImageError('CORRUPT')
       if (at + 2 !== bytes.length) throw new ImageError('CORRUPT')
+      if (!iccComplete(icc)) throw new ImageError('METADATA', 'JPEG APP2가 색상 프로필이 아니다')
       return size
     }
     if (marker === 0xd8 || marker === 0x01) throw new ImageError('CORRUPT')
@@ -178,7 +260,7 @@ function inspectJpeg(bytes: Uint8Array): { width: number; height: number } {
     const length = view.getUint16(at + 2)
     if (length < 2 || at + 2 + length > bytes.length) throw new ImageError('CORRUPT')
     if ((marker >= 0xe0 && marker <= 0xef) || marker === 0xfe) {
-      if (!allowedApp(bytes, at, marker)) throw new ImageError('METADATA', `JPEG 구간 ${marker.toString(16)}`)
+      if (!checkApp(bytes, at, marker, length, nested, icc)) throw new ImageError('METADATA', `JPEG 구간 ${marker.toString(16)}`)
     }
     const isFrame = marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc
     if (isFrame) {

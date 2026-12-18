@@ -1,3 +1,4 @@
+import { request as httpRequest } from 'node:http'
 import { WebSocket } from 'ws'
 import { createServerApp, type ServerApp, type ServerOptions } from '../src/app.ts'
 import { createFakeLoginProvider, type FakeLoginProvider, type FakeUser } from '../src/auth/fake.ts'
@@ -187,6 +188,36 @@ export function closed(socket: WebSocket, timeoutMs = 2000): Promise<{ code: num
       resolve({ code, messages })
     })
   })
+}
+
+/**
+ * 본문을 다 보내지 않고 멈춘 요청. 큰 본문 경로가 본문을 읽기 전에 답하는지, 읽는 동안 자리를 잡는지 볼 때 쓴다.
+ * declared만큼 보낸다고 밝히고 first만 보낸다. finish는 나머지를 채워 보내고, abort는 연결을 끊는다.
+ */
+export function partialRequest(b: Browser, path: string, first: string, declared: number) {
+  const req = httpRequest(b.h.base + path, {
+    method: 'POST',
+    headers: {
+      cookie: b.cookieHeader, ...(b.origin === null ? {} : { origin: b.origin }),
+      'content-type': 'application/json', 'content-length': String(declared),
+    },
+  })
+  const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+    req.on('response', (res) => {
+      let body = ''
+      res.setEncoding('utf8')
+      res.on('data', (c: string) => { body += c })
+      res.on('end', () => resolve({ status: res.statusCode!, body }))
+    })
+    req.on('error', reject)
+  })
+  req.write(first)
+  return {
+    response,
+    finish: (rest: string) => req.end(rest),
+    write: (more: string) => { if (!req.destroyed) req.write(more) },
+    abort: () => { req.destroy(); response.catch(() => {}) },
+  }
 }
 
 /** 공간 하나와 소유자, 쓰기, 읽기, 구성원 아닌 사람 */

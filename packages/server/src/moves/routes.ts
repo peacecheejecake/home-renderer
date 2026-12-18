@@ -5,20 +5,21 @@ import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { transaction } from '../db/sqlite.ts'
 import type { HistoryService } from '../history/service.ts'
-import { readBody } from '../http/io.ts'
+import { BIG_BODY_SLOTS, BIG_BODY_TIMING, BodySlots, readBody, type BodyTiming } from '../http/io.ts'
 import { HttpError, type Reply, type RequestContext, type Route } from '../http/router.ts'
 import type { ImageService } from '../images/service.ts'
 import type { RoomManager } from '../rooms/manager.ts'
 import type { AppDeps } from '../routes/deps.ts'
-import { SPACE_LIMITS } from '../routes/spaces.ts'
+import { spaceName } from '../routes/spaces.ts'
 import { newId } from '../tokens.ts'
 
 /**
  * 집 옮기기(M3-13, 계획 2.6). 앱이 이 기기의 집을 서버 공간으로 옮기는 순서:
  * 1. POST /api/moves {requestId, name}: 공간을 만든다. 같은 요청 id면 같은 공간을 돌려준다.
  * 2. POST /api/spaces/:spaceId/images: 장면이 쓰는 이미지를 올린다(M3-6 경로 그대로).
- * 3. POST /api/spaces/:spaceId/move/scene {requestId, scene}: 첫 장면을 넣는다. 끝내기 전에는 다시 보내 바꿀 수 있다.
- *    장면이 가리키는 이미지가 모두 이 공간에 있어야 받는다.
+ * 3. POST /api/spaces/:spaceId/move/scene?requestId=… {scene}: 첫 장면을 넣는다. 끝내기 전에는 다시 보내 바꿀 수 있다.
+ *    장면이 가리키는 이미지가 모두 이 공간에 있어야 받는다. requestId를 쿼리로 받아 큰 본문을 읽기 전에 이 사람의
+ *    끝나지 않은 옮기기인지 본다. 본문에 requestId를 함께 적으면 쿼리와 같아야 한다.
  * 4. POST /api/spaces/:spaceId/move/finish {requestId, sceneToken}: 첫 커밋을 만들고 끝낸다. 다시 보내도 같은 결과다.
  * 앱은 3과 4 사이에 이 기기의 집이 그대로인지 확인하고, 바뀌었으면 3을 다시 한다(M3-13 기준 3).
  */
@@ -31,9 +32,9 @@ export const MOVE_LIMITS = {
 export const MOVE_COMMIT_MESSAGE = '이 기기에서 옮김'
 
 const requestId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/)
-const startInput = z.strictObject({ requestId, name: z.string().trim().min(1).max(SPACE_LIMITS.name) })
+const startInput = z.strictObject({ requestId, name: spaceName })
 const finishInput = z.strictObject({ requestId, sceneToken: z.string().regex(/^[0-9a-f]{64}$/) })
-const sceneInput = z.strictObject({ requestId, scene: z.unknown() })
+const sceneInput = z.strictObject({ requestId: requestId.optional(), scene: z.unknown() })
 
 export type MoveState = 'pending' | 'done'
 
@@ -57,7 +58,7 @@ const toRecord = (row: Row): MoveRecord => ({
   createdAt: row.created_at, finishedAt: row.finished_at,
 })
 
-async function parse<T>(ctx: RequestContext, schema: z.ZodType<T>, limit?: number): Promise<T> {
+async function parse<T>(ctx: RequestContext, schema: z.ZodType<T>, limit?: number, timing?: BodyTiming): Promise<T> {
   let value: unknown
   if (limit === undefined) {
     value = await ctx.json()
@@ -66,7 +67,7 @@ async function parse<T>(ctx: RequestContext, schema: z.ZodType<T>, limit?: numbe
     if ((ctx.req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase() !== 'application/json') {
       throw new HttpError(415, 'UNSUPPORTED_MEDIA_TYPE')
     }
-    const body = await readBody(ctx.req, limit)
+    const body = await readBody(ctx.req, limit, timing)
     try {
       value = JSON.parse(body.toString('utf8'))
     } catch {
@@ -80,6 +81,13 @@ async function parse<T>(ctx: RequestContext, schema: z.ZodType<T>, limit?: numbe
 
 export interface MoveRouteOptions {
   db: DatabaseSync
+  /**
+   * 큰 본문(첫 장면)을 동시에 받는 수. 메모 가져오기와 같은 것을 넘겨 서버 전체로 묶는다.
+   * 기본은 이 경로만의 BIG_BODY_SLOTS 크기다.
+   */
+  slots?: BodySlots
+  /** 첫 장면 본문을 받는 시간 제한. 기본 BIG_BODY_TIMING */
+  bodyTiming?: BodyTiming
   rooms: RoomManager
   history: HistoryService
   /** 장면이 가리키는 이미지가 공간에 있는지 본다. */
@@ -119,6 +127,7 @@ function checkScene(raw: unknown, spaceId: string, images: Pick<ImageService, 's
 /** 집 옮기기 경로(M3-13). createServerApp의 routes에 더한다. */
 export function moveRoutes(options: MoveRouteOptions): (deps: AppDeps) => Route[] {
   const { db, rooms, history, images } = options
+  const slots = options.slots ?? new BodySlots(BIG_BODY_SLOTS.perUser, BIG_BODY_SLOTS.total)
   const lock = new KeyedLock()
   const q = {
     get: db.prepare('SELECT * FROM space_moves WHERE user_id = ? AND request_id = ?'),
@@ -141,6 +150,30 @@ export function moveRoutes(options: MoveRouteOptions): (deps: AppDeps) => Route[
   const owned = (ctx: RequestContext, id: string): Row | null => {
     const found = row(ctx.user!.id, id)
     return found && found.space_id === ctx.params.spaceId ? found : null
+  }
+
+  /** 첫 장면을 읽어 넣는다. 부르는 쪽이 이 사람의 끝나지 않은 옮기기인지 먼저 보고 자리를 잡는다. */
+  const putScene = async (ctx: RequestContext, id: string): Promise<Reply> => {
+    const input = await parse(ctx, sceneInput, MOVE_LIMITS.sceneBytes, options.bodyTiming ?? BIG_BODY_TIMING)
+    if (input.requestId !== undefined && input.requestId !== id) throw new HttpError(400, 'INVALID')
+    const spaceId = ctx.params.spaceId!
+    return lock.run(`${ctx.user!.id}\n${id}`, async (): Promise<Reply> => {
+      const found = owned(ctx, id)
+      if (!found) return notMoving
+      if (found.state === 'done') return { status: 409, json: { error: 'DONE' } }
+      const checked = checkScene(input.scene, spaceId, images)
+      if ('reply' in checked) return checked.reply
+      const { scene } = checked
+      const token = createHash('sha256').update(JSON.stringify(scene)).digest('hex')
+      if (!await rooms.createWorkingCopy(spaceId, MAIN_BRANCH, scene)) {
+        // 앞서 넣은 장면이 있다(이 기기의 집이 그사이 바뀌어 다시 보낸 경우). 방의 차례 안에서 통째로 바꾼다.
+        const room = await rooms.open(spaceId, MAIN_BRANCH)
+        if (!room) return { status: 404, json: { error: 'NOT_FOUND' } }
+        await room.replace(() => ({ scene, write: () => ({ result: undefined }) }))
+      }
+      q.token.run(token, ctx.user!.id, id)
+      return { status: 200, json: { sceneToken: token } }
+    })
   }
 
   return (deps) => [
@@ -175,25 +208,20 @@ export function moveRoutes(options: MoveRouteOptions): (deps: AppDeps) => Route[
     {
       method: 'POST', path: '/api/spaces/:spaceId/move/scene', access: { kind: 'space', action: 'edit' },
       async handler(ctx) {
-        const input = await parse(ctx, sceneInput, MOVE_LIMITS.sceneBytes)
-        const spaceId = ctx.params.spaceId!
-        return lock.run(`${ctx.user!.id}\n${input.requestId}`, async (): Promise<Reply> => {
-          const found = owned(ctx, input.requestId)
-          if (!found) return notMoving
-          if (found.state === 'done') return { status: 409, json: { error: 'DONE' } }
-          const checked = checkScene(input.scene, spaceId, images)
-          if ('reply' in checked) return checked.reply
-          const { scene } = checked
-          const token = createHash('sha256').update(JSON.stringify(scene)).digest('hex')
-          if (!await rooms.createWorkingCopy(spaceId, MAIN_BRANCH, scene)) {
-            // 앞서 넣은 장면이 있다(이 기기의 집이 그사이 바뀌어 다시 보낸 경우). 방의 차례 안에서 통째로 바꾼다.
-            const room = await rooms.open(spaceId, MAIN_BRANCH)
-            if (!room) return { status: 404, json: { error: 'NOT_FOUND' } }
-            await room.replace(() => ({ scene, write: () => ({ result: undefined }) }))
-          }
-          q.token.run(token, ctx.user!.id, input.requestId)
-          return { status: 200, json: { sceneToken: token } }
-        })
+        // 큰 본문을 읽기 전에 이 사람이 이 공간으로 옮기는 중인지 보고, 동시에 받는 수의 자리를 잡는다.
+        const id = requestId.safeParse(ctx.url.searchParams.get('requestId'))
+        if (!id.success) throw new HttpError(400, 'INVALID')
+        const early = owned(ctx, id.data)
+        if (!early) return notMoving
+        if (early.state === 'done') return { status: 409, json: { error: 'DONE' } }
+        // 읽은 본문과 장면은 처리가 끝날 때까지 메모리에 있으므로 자리도 끝까지 잡는다.
+        const release = slots.acquire(ctx.user!.id)
+        if (!release) return { status: 429, json: { error: 'BUSY' } }
+        try {
+          return await putScene(ctx, id.data)
+        } finally {
+          release()
+        }
       },
     },
     {

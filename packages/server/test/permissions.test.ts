@@ -271,7 +271,10 @@ const TABLE: Record<string, Case> = {
   // 옮기는 사람이 아니면 처리기가 409(NOT_MOVING)로 답한다. 권한 판정은 쓰기 권한이다.
   'POST /api/spaces/:spaceId/move/scene': {
     access: { kind: 'space', action: 'edit' },
-    request: (s) => ({ path: `/api/spaces/${s}/move/scene`, json: { requestId: `move-request-${++seed}`, scene: {} } }),
+    request: (s) => {
+      const id = `move-request-${++seed}`
+      return { path: `/api/spaces/${s}/move/scene?requestId=${id}`, json: { requestId: id, scene: {} } }
+    },
     expect: writers,
   },
   'POST /api/spaces/:spaceId/move/finish': {

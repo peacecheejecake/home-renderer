@@ -9,6 +9,7 @@ import { combineReferences } from './images/service.ts'
 import { loadHistoryConfig } from './history/config.ts'
 import { historyRoutes } from './history/routes.ts'
 import { moveRoutes } from './moves/routes.ts'
+import { BIG_BODY_SLOTS, BodySlots } from './http/io.ts'
 import { HistoryService, historyFirstScene } from './history/service.ts'
 import { createHistoryStores } from './history/store.ts'
 import { SpaceTrash } from './history/trash.ts'
@@ -50,7 +51,9 @@ const storage = createStorage({
   onPurged: (spaceId, hash) => rooms.imagePurged(spaceId, hash),
 })
 // 메모 알림은 장면 방과 따로 연결한다(M3-12). 메모는 공간에 속하고 브랜치에 매이지 않기 때문이다.
-const memos = createMemoService({ db: store.db, accounts: store, branches: historyBranches(store.db, historyStores) })
+// 큰 본문 경로(집 옮기기의 첫 장면, 메모 가져오기)는 동시에 받는 수를 서버 전체로 함께 센다.
+const bigBodies = new BodySlots(BIG_BODY_SLOTS.perUser, BIG_BODY_SLOTS.total)
+const memos = createMemoService({ db: store.db, accounts: store, branches: historyBranches(store.db, historyStores), slots: bigBodies })
 const sharing = new SharingService({ db: store.db })
 // 서버 MCP(M3-16). 에이전트는 /mcp에 토큰으로 붙는다. 편집 계산은 작업자 스레드에서 한다.
 const agents = createAgentService({ db: store.db, accounts: store, rooms, memos, publicOrigin: config.publicOrigin, trustProxy: config.trustProxy, log })
@@ -61,7 +64,7 @@ const app = createServerApp({
     ...historyRoutes({ history, trash, rooms, linkView: linkCommitView(storage.images) })(deps),
     ...sharingRoutes({ sharing, log })(deps),
     ...memos.routes(),
-    ...moveRoutes({ db: store.db, rooms, history, images: storage.images })(deps),
+    ...moveRoutes({ db: store.db, rooms, history, images: storage.images, slots: bigBodies })(deps),
     ...agents.routes(deps),
     ...spaceNameRoutes({ db: store.db }),
   ],

@@ -78,3 +78,31 @@ export const exifWithGps = () => {
   ])
   return jpegSegment(0xe1, Buffer.concat([text('Exif\0\0'), tiff]))
 }
+
+/** 형식만 맞춘 작은 색상 프로필(ICC). 머리글 128바이트, 태그 하나('desc') */
+export function iccProfile(text = 'sRGB'): Buffer {
+  const tag = Buffer.concat([Buffer.from('desc', 'latin1'), Buffer.alloc(4), Buffer.from(text, 'latin1')])
+  const table = 132 + 12
+  const size = table + tag.length
+  const header = Buffer.alloc(128)
+  header.writeUInt32BE(size, 0)
+  header.write('appl', 4, 'latin1')
+  header.write('mntrRGB XYZ ', 12, 'latin1')
+  header.write('acsp', 36, 'latin1')
+  const entries = Buffer.alloc(16)
+  entries.writeUInt32BE(1, 0)
+  entries.write('desc', 4, 'latin1')
+  entries.writeUInt32BE(table, 8)
+  entries.writeUInt32BE(tag.length, 12)
+  return Buffer.concat([header, entries, tag])
+}
+
+/** JPEG APP2 ICC_PROFILE 조각들 */
+export const iccSegments = (profile: Buffer, parts = 1) => {
+  const size = Math.ceil(profile.length / parts)
+  return Array.from({ length: parts }, (_, i) =>
+    jpegSegment(0xe2, Buffer.concat([Buffer.from('ICC_PROFILE\0', 'latin1'), Buffer.from([i + 1, parts]), profile.subarray(i * size, (i + 1) * size)])))
+}
+
+/** PNG iCCP 구간 */
+export const iccpChunk = (profile: Buffer) => pngChunk('iCCP', Buffer.concat([Buffer.from('ICC Profile\0\0', 'latin1'), deflateSync(profile)]))

@@ -10,7 +10,15 @@ export const SPACE_LIMITS = {
   name: 100,
 } as const
 
-const spaceInput = z.strictObject({ name: z.string().trim().min(1).max(SPACE_LIMITS.name) })
+/**
+ * 공간 이름. 만들기, 이름 바꾸기, 집 옮기기가 함께 쓴다.
+ * 줄바꿈이나 제어 문자, 글의 방향을 바꾸는 문자(U+202A~202E, U+2066~2069, U+200E·200F, U+061C)가 있으면
+ * 목록에서 다른 이름처럼 보이거나 뒤의 글자 순서가 뒤집혀 보인다.
+ */
+export const spaceName = z.string().trim().min(1).max(SPACE_LIMITS.name)
+  .regex(/^[^\p{Cc}\p{Zl}\p{Zp}\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069]*$/u)
+
+const spaceInput = z.strictObject({ name: spaceName })
 const roleInput = z.strictObject({ role: z.enum(ROLES) })
 
 async function parse<T>(ctx: RequestContext, schema: z.ZodType<T>): Promise<T> {

@@ -1,9 +1,11 @@
+import type { IncomingMessage } from 'node:http'
 import { describe, expect, it } from 'vitest'
 import { createServerApp } from '../src/app.ts'
 import { createFakeLoginProvider } from '../src/auth/fake.ts'
 import { createGoogleLoginProvider } from '../src/auth/google.ts'
 import { LoginError } from '../src/auth/provider.ts'
 import { DEFAULT_PORT, loadConfig } from '../src/config.ts'
+import { clientAddress } from '../src/http/io.ts'
 import { createSqliteStore } from '../src/sqlite-store.ts'
 
 const PROD = {
@@ -49,6 +51,67 @@ describe('설정(M3-5 기준 3)', () => {
     expect(config.allowedOrigins).toEqual(['http://localhost:5331', 'http://localhost:5304'])
   })
 })
+
+describe('가짜 로그인과 묶는 주소(M3-18 보안)', () => {
+  const DEV = { HOME_RENDERER_ENV: 'development', HOME_RENDERER_LOGIN: 'fake' }
+
+  it('루프백 주소에만 묶을 수 있고, 다른 주소는 명시적으로 켜야 한다', () => {
+    for (const host of ['127.0.0.1', '127.0.0.2', '::1', 'localhost']) {
+      expect(loadConfig({ ...DEV, HOME_RENDERER_HOST: host }).host).toBe(host)
+    }
+    for (const host of ['0.0.0.0', '::', '192.168.0.10', '127.0.0.1.example.com']) {
+      expect(() => loadConfig({ ...DEV, HOME_RENDERER_HOST: host })).toThrow(/루프백/)
+      expect(loadConfig({ ...DEV, HOME_RENDERER_HOST: host, HOME_RENDERER_FAKE_LOGIN_REMOTE: '1' }).host).toBe(host)
+    }
+    // Google 로그인은 주소와 상관없다.
+    expect(loadConfig({ ...PROD, HOME_RENDERER_HOST: '0.0.0.0' }).host).toBe('0.0.0.0')
+    // 운영에서는 명시해도 가짜 로그인을 켤 수 없다.
+    expect(() => loadConfig({ ...PROD, HOME_RENDERER_LOGIN: 'fake', HOME_RENDERER_FAKE_LOGIN_REMOTE: '1' })).toThrow(/가짜 로그인/)
+  })
+})
+
+describe('프록시 신뢰 설정과 요청 주소(M3-18 보안)', () => {
+  it('HOME_RENDERER_TRUST_PROXY를 단수 또는 cloudflare로 읽는다. 예전 값 1은 1단이다', () => {
+    expect(loadConfig(PROD).trustProxy).toBe(false)
+    expect(loadConfig({ ...PROD, HOME_RENDERER_TRUST_PROXY: '0' }).trustProxy).toBe(false)
+    expect(loadConfig({ ...PROD, HOME_RENDERER_TRUST_PROXY: '1' }).trustProxy).toBe(1)
+    expect(loadConfig({ ...PROD, HOME_RENDERER_TRUST_PROXY: '2' }).trustProxy).toBe(2)
+    expect(loadConfig({ ...PROD, HOME_RENDERER_TRUST_PROXY: 'cloudflare' }).trustProxy).toBe('cloudflare')
+    for (const bad of ['true', '-1', '11', '01', '1.5', 'yes', 'Cloudflare']) {
+      expect(() => loadConfig({ ...PROD, HOME_RENDERER_TRUST_PROXY: bad })).toThrow(/TRUST_PROXY/)
+    }
+  })
+
+  const request = (headers: Record<string, string | string[]>, remoteAddress = '10.0.0.1') =>
+    ({ headers, socket: { remoteAddress } }) as unknown as IncomingMessage
+
+  it('믿지 않으면 머리글을 보지 않는다', () => {
+    expect(clientAddress(request({ 'x-forwarded-for': '1.2.3.4', 'cf-connecting-ip': '5.6.7.8' }), false)).toBe('10.0.0.1')
+  })
+
+  it('프록시 N단이면 X-Forwarded-For의 오른쪽에서 N번째 값을 쓰고, 요청한 쪽이 앞에 적은 값은 쓰지 않는다', () => {
+    // 요청한 쪽이 X-Forwarded-For: 203.0.113.7 을 보내면 프록시가 실제 주소를 뒤에 붙인다.
+    const forged = request({ 'x-forwarded-for': '203.0.113.7, 198.51.100.1' })
+    expect(clientAddress(forged, 1)).toBe('198.51.100.1')
+    expect(clientAddress(forged, 2)).toBe('203.0.113.7')
+    expect(clientAddress(request({ 'x-forwarded-for': '9.9.9.9, 198.51.100.1, 192.0.2.5' }), 2)).toBe('198.51.100.1')
+    // 값이 단수보다 적으면 가장 왼쪽(가장 가까운 믿는 프록시가 붙인 값)
+    expect(clientAddress(request({ 'x-forwarded-for': '198.51.100.1' }), 3)).toBe('198.51.100.1')
+    // 머리글이 여러 줄이면 이어 붙인 것으로 본다.
+    expect(clientAddress(request({ 'x-forwarded-for': ['203.0.113.7', '198.51.100.1'] }), 1)).toBe('198.51.100.1')
+    // 없거나 주소 형식이 아니면 연결한 쪽의 주소
+    expect(clientAddress(request({}), 1)).toBe('10.0.0.1')
+    expect(clientAddress(request({ 'x-forwarded-for': '1.2.3.4, not-an-ip' }), 1)).toBe('10.0.0.1')
+    expect(clientAddress(request({ 'x-forwarded-for': '2001:db8::1' }), 1)).toBe('2001:db8::1')
+  })
+
+  it('cloudflare면 CF-Connecting-IP만 쓴다', () => {
+    expect(clientAddress(request({ 'x-forwarded-for': '1.2.3.4', 'cf-connecting-ip': '198.51.100.1' }, '127.0.0.1'), 'cloudflare')).toBe('198.51.100.1')
+    expect(clientAddress(request({ 'x-forwarded-for': '1.2.3.4' }, '127.0.0.1'), 'cloudflare')).toBe('127.0.0.1')
+    expect(clientAddress(request({ 'cf-connecting-ip': '1.2.3.4, 5.6.7.8' }, '127.0.0.1'), 'cloudflare')).toBe('127.0.0.1')
+  })
+})
+
 
 describe('Google 제공자(실제 요청 없이)', () => {
   const now = Date.UTC(2026, 11, 18)

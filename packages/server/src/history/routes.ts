@@ -38,6 +38,15 @@ async function parse<T>(ctx: RequestContext, schema: z.ZodType<T>): Promise<T> {
 
 const authorOf = (ctx: RequestContext): Author => ({ userId: ctx.user!.id, name: ctx.user!.name })
 
+/** 읽기 링크에 보내는 작성자. 링크 방문자에게는 사용자 id를 보내지 않고 이름과 에이전트 이름만 보낸다. */
+export type LinkAuthor = Omit<Author, 'userId'>
+export const linkAuthor = (author: Author): LinkAuthor =>
+  ({ name: author.name, ...(author.agent !== undefined && { agent: author.agent }) })
+
+/** 읽기 링크에 보내는 커밋. 작성자와 공동 작성자의 사용자 id를 뺀다. */
+export const linkCommit = (commit: Commit) =>
+  ({ ...commit, author: linkAuthor(commit.author), coAuthors: commit.coAuthors.map(linkAuthor) })
+
 const STATUS: Record<HistoryError['code'], number> = { NOT_FOUND: 404, CONFLICT: 409, INVALID: 422, DUPLICATE: 409 }
 
 /** HistoryError를 응답으로 바꾼다. CONFLICT에는 지금 브랜치를 붙여 다시 확인받게 한다(M3-10 기준 5). */
@@ -66,7 +75,9 @@ export function historyRoutes(options: HistoryRouteOptions): (deps: AppDeps) => 
     {
       method: 'GET', path: '/api/spaces/:spaceId/branches', access: { kind: 'space', action: 'viewHistory' },
       async handler(ctx) {
-        return { status: 200, json: { branches: await history.listBranches(ctx.params.spaceId!) } }
+        const branches = await history.listBranches(ctx.params.spaceId!)
+        if (!ctx.link) return { status: 200, json: { branches } }
+        return { status: 200, json: { branches: branches.map((b) => ({ ...b, createdBy: b.createdBy && linkAuthor(b.createdBy) })) } }
       },
     },
     {
@@ -91,7 +102,8 @@ export function historyRoutes(options: HistoryRouteOptions): (deps: AppDeps) => 
         const from = id.safeParse(ctx.url.searchParams.get('from'))
         const limitText = ctx.url.searchParams.get('limit') ?? '50'
         if (!from.success || !/^\d{1,4}$/.test(limitText)) return { status: 400, json: { error: 'INVALID' } }
-        return { status: 200, json: await history.listCommits(ctx.params.spaceId!, from.data, Number(limitText)) }
+        const page = await history.listCommits(ctx.params.spaceId!, from.data, Number(limitText))
+        return { status: 200, json: ctx.link ? { ...page, commits: page.commits.map(linkCommit) } : page }
       },
     },
     {

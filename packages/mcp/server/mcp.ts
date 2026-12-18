@@ -35,6 +35,8 @@ export interface AgentHandlerOptions<C> {
   exclude?: readonly ToolName[]
   /** 요청마다 부른다. false면 BUSY로 답한다. 없으면 처리기 전체에 하나인 한도를 쓴다. */
   take?: (context: C) => boolean
+  /** 세션 id를 묶을 값(서버에서는 토큰 id). 주면 다른 값으로 온 같은 세션 id를 없는 세션(404)으로 본다. */
+  bind?: (context: C) => string
 }
 
 const failure = (message: string, code: string): ToolReply => ({ isError: true, body: { message, code } })
@@ -107,7 +109,7 @@ export function createAgentHandler<C = undefined>(
     else {
       const session = request.headers.get('mcp-session-id')
       if (session === null) return refuse(400, 'Mcp-Session-Id가 필요합니다')
-      name = nameOfSession(session)
+      name = nameOfSession(session, options.bind?.(context))
       if (name === null) return refuse(404, 'Session not found')
     }
     note(name)
@@ -116,7 +118,7 @@ export function createAgentHandler<C = undefined>(
     const response = await sdk.fetch(request, { authInfo, parsedBody: body })
     if (!isOpening || !response.ok) return response
     const headers = new Headers(response.headers)
-    headers.set('mcp-session-id', sessionOf(name))
+    headers.set('mcp-session-id', sessionOf(name, options.bind?.(context)))
     return new Response(response.body, { status: response.status, headers })
   }
 

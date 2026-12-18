@@ -1,5 +1,5 @@
 import { createHmac, randomBytes } from 'node:crypto'
-import type { Principal } from '../access.ts'
+import type { LinkPass, Principal } from '../access.ts'
 import { safeEqual } from '../tokens.ts'
 import type { ImageOwner } from './records.ts'
 
@@ -25,13 +25,27 @@ export function createUrlSigner(key: Uint8Array = randomBytes(32)): UrlSigner {
   }
 }
 
+/** 읽기 링크가 받을 수 있는 이미지의 갈래(SH-6). photos는 공간 사진과 가구 사본의 대표 사진, underlay는 평면도 배경이다. */
+export type LinkImageClass = 'photos' | 'underlay'
+
+const LINK_IMAGE_CLASSES: readonly LinkImageClass[] = ['photos', 'underlay']
+
 /**
  * 요청한 쪽의 권한 id. 서명한 사람과 요청한 사람이 같아야 한다. 주소가 새어도 다른 사람의 쿠키로는 열리지 않는다.
- * 로그인한 사람은 사용자 id, 로그인하지 않은 읽기 링크 방문자는 그 공간 링크의 id다(M3-11). 에이전트 토큰(M3-16)은 토큰 id를 쓴다.
+ * 근거가 구성원 역할이면 사람은 사용자 id, 에이전트 토큰(M3-16)은 토큰 id를 쓴다.
+ * 근거가 읽기 링크(link)면 로그인했어도 링크 id와 이미지 갈래를 쓴다(M3-11). 그래서 구성원일 때 받은 주소는
+ * 회수된 뒤 읽기 링크로 볼 때 열리지 않고, 링크 주소는 링크가 고른 갈래(photos, underlay)의 이미지에만 나온다.
  * 회수하거나 폐기하면 권한 함수가 거절한다.
  */
-export function grantOf(principal: Principal, spaceId?: string): string | null {
+export function grantOf(principal: Principal, link: LinkPass | null, linkClass?: LinkImageClass): string | null {
+  if (link) return linkClass !== undefined && link.options[linkClass] ? `l:${link.linkId}:${linkClass}` : null
   if (principal.kind === 'user') return principal.agent ? `t:${principal.agent.tokenId}` : `u:${principal.userId}`
-  const link = spaceId === undefined ? undefined : principal.links?.find((l) => l.spaceId === spaceId)
-  return link ? `l:${link.linkId}` : null
+  return null
+}
+
+/** 주소를 확인할 때 받아 줄 권한 id들. 링크면 링크가 고른 갈래마다 하나씩이고, 고른 것이 없으면 비어 있다. */
+export function acceptedGrants(principal: Principal, link: LinkPass | null): string[] {
+  if (link) return LINK_IMAGE_CLASSES.map((c) => grantOf(principal, link, c)).filter((g): g is string => g !== null)
+  const grant = grantOf(principal, null)
+  return grant === null ? [] : [grant]
 }

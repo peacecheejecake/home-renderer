@@ -121,6 +121,9 @@ export function scanCost(scene: Scene, changes: unknown): number {
   return cost
 }
 
+/** 사람의 연결로 온 묶음의 actor */
+const HUMAN: Actor = Object.freeze({ type: 'user' })
+
 const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
 
@@ -470,8 +473,10 @@ export class Room {
       const outcome = this.#check(batch.changes as WireChange[], batch.kind)
       if (!outcome.ok) return await this.#reject(submit, outcome.rejection)
       const others = this.#recent.filter((c) => c.seq > submit.baseSeq)
+      // 사람의 연결로 온 묶음은 적힌 actor와 상관없이 사람의 편집이다. 에이전트 actor는 서버 MCP 경로(serverSubmit)만
+      // 정한다. 그러지 않으면 사람이 편집을 에이전트가 한 것처럼 꾸며 이력과 커밋 공동 작성자에 남길 수 있다.
       await this.#confirm({
-        clientId: submit.clientId, opNo: submit.opNo, batchId: batch.id, userId: peer.context.userId, actor: batch.actor,
+        clientId: submit.clientId, opNo: submit.opNo, batchId: batch.id, userId: peer.context.userId, actor: HUMAN,
         kind: batch.kind, label: batch.label, changes: outcome.changes, notes: outcome.notes,
         conflicts: findConflicts(outcome.changes, submit.clientId, others),
       }, outcome.scene)

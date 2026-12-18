@@ -104,6 +104,24 @@ describe('/mcp의 인증', () => {
     expect((await rawMcp(a.mcpUrl, { authorization: `Bearer ${secret}` })).status).toBe(200)
   })
 
+  it('세션 id는 받은 토큰에 묶여 다른 토큰으로 보내면 없는 세션이다(M3-18 보안)', async () => {
+    a = await startAgents()
+    const mine = a.token()
+    const other = a.token({ access: 'read' }, a.f.ids.writer)
+    const opened = await rawMcp(a.mcpUrl, { authorization: `Bearer ${mine.secret}` })
+    const session = opened.headers.get('mcp-session-id')!
+    expect(session).toMatch(/^[0-9a-f-]{36}\.[\w-]+\.[\w-]{22}$/)
+    const list = { jsonrpc: '2.0', id: 2, method: 'tools/list' }
+    const send = (secret: string, id: string) =>
+      rawMcp(a!.mcpUrl, { authorization: `Bearer ${secret}`, 'mcp-session-id': id, 'mcp-protocol-version': '2025-06-18' }, list)
+    expect((await send(mine.secret, session)).status).toBe(200)
+    expect((await send(other.secret, session)).status).toBe(404)
+    // 묶음 표시를 떼거나 바꾼 세션 id도 받지 않는다.
+    const [uuid, name] = session.split('.')
+    expect((await send(mine.secret, `${uuid}.${name}`)).status).toBe(404)
+    expect((await send(mine.secret, `${uuid}.${name}.${'A'.repeat(22)}`)).status).toBe(404)
+  })
+
   it('토큰마다 요청 빈도를 제한한다', async () => {
     a = await startAgents({ limits: { burst: 1, perSecond: 0.001 } })
     const agent = await mcpClient(a.mcpUrl, a.token().secret)

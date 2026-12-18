@@ -123,6 +123,70 @@ describe('읽기 링크(M3-11 기준 1, 2)', () => {
     expect((await both.get(url)).status).toBe(403)
   })
 
+  it('회수된 구성원이 읽기 링크를 열어도 구성원 때 받은 이미지 주소는 열리지 않는다', async () => {
+    const plain = await t.link({ kind: 'read' })
+    const withPhotos = await t.link({ kind: 'read', include: { photos: true } })
+    const writer = t.f.writer
+    const old = (await writer.request('POST', t.api('/images/urls'), { json: { ids: [t.images.photo] } })).data.images[t.images.photo].url
+    expect((await writer.get(old)).status).toBe(200)
+    expect((await t.f.owner.request('DELETE', t.api(`/members/${t.f.ids.writer}`))).status).toBe(204)
+    expect((await writer.get(old)).status).toBe(404)
+    // 사진을 빼고 공유한 링크: 공간은 볼 수 있지만 사진 주소는 어느 것도 열리지 않는다.
+    expect((await writer.request('POST', '/api/share/open', { json: { token: plain.token } })).status).toBe(200)
+    expect((await writer.get(t.api())).status).toBe(200)
+    expect((await writer.get(old)).status).toBe(403)
+    // 사진을 넣은 링크를 열어도 구성원 때 받은 주소는 안 열리고, 링크가 준 주소만 열린다.
+    expect((await writer.request('POST', '/api/share/open', { json: { token: withPhotos.token } })).status).toBe(200)
+    expect((await writer.get(old)).status).toBe(403)
+  })
+
+  it('읽기 링크 주소는 링크가 고른 갈래의 이미지에만 서명되고, 고르지 않은 갈래로 서명한 주소는 받지 않는다', async () => {
+    const photos = await t.link({ kind: 'read', include: { photos: true } })
+    const both = await t.link({ kind: 'read', include: { photos: true, underlay: true } })
+    const a = (await visitor(photos.token)).b
+    const b = (await visitor(both.token)).b
+    const view = (await b.get(t.api(`/commits/${await head(b)}`))).data
+    expect(Object.keys(view.images).sort()).toEqual(Object.values(t.images).sort())
+    for (const url of Object.values(view.images) as { url: string }[]) expect((await b.get(url.url)).status).toBe(200)
+    // 사진만 고른 링크로 평면도 배경 갈래의 서명을 만들어 보면 서버가 받지 않는다.
+    const spaceId = t.f.spaceId
+    const link = { linkId: photos.link.id, spaceId, options: { photos: true, underlay: false, memos: false } }
+    const hash = t.images.underlay.split(':')[0]!
+    const forged = t.h.storage.images.url({ kind: 'space', spaceId }, t.images.underlay, { kind: 'anonymous' }, { ...link, options: { ...link.options, underlay: true } }, 'underlay')!
+    expect(forged).toContain(hash)
+    expect((await a.get(forged)).status).toBe(403)
+    expect(t.h.storage.images.url({ kind: 'space', spaceId }, t.images.underlay, { kind: 'anonymous' }, link, 'underlay')).toBeNull()
+    expect(t.h.storage.images.url({ kind: 'space', spaceId }, t.images.photo, { kind: 'anonymous' }, link)).toBeNull()
+  })
+
+  it('읽기 링크의 커밋 목록, 커밋, 브랜치 응답에는 사용자 id가 없고 이름만 있다(M3-18 보안)', async () => {
+    const { token } = await t.link({ kind: 'read' })
+    // 쓰기 구성원의 편집과 에이전트 편집이 든 커밋(공동 작성자)과 쓰기 구성원이 만든 브랜치
+    const room = (await t.manager.open(t.f.spaceId, 'main'))!
+    await room.serverSubmit({
+      userId: t.f.ids.writer, clientId: 'agent:Claude Code', actor: { type: 'agent', name: 'Claude Code' }, label: '에이전트',
+      build: () => [{ type: 'patch', kind: 'walls', id: 'w1', set: { thickness: 321 }, unset: [] }],
+    })
+    const commitId = await t.commit('함께')
+    expect((await t.f.writer.request('POST', t.api('/branches'), { json: { name: '다른 안', from: commitId, requestId: 'req-branch-link-1' } })).status).toBe(201)
+    const member = await t.f.owner.get(t.api(`/commits/${commitId}`))
+    expect(member.data.commit.coAuthors).toEqual([{ userId: t.f.ids.writer, name: 'writer', agent: 'Claude Code' }])
+    const { b } = await visitor(token)
+    const texts = [
+      await b.get(t.api(`/commits?from=${commitId}`)), await b.get(t.api(`/commits/${commitId}`)), await b.get(t.api('/branches')),
+    ]
+    for (const res of texts) {
+      expect(res.status).toBe(200)
+      for (const id of Object.values(t.f.ids)) expect(res.text).not.toContain(id)
+      expect(res.text).not.toContain('userId')
+    }
+    const view = texts[1]!.data.commit
+    expect(view.author).toEqual({ name: 'owner' })
+    expect(view.coAuthors).toEqual([{ name: 'writer', agent: 'Claude Code' }])
+    expect(texts[0]!.data.commits[0]).toEqual(view)
+    expect(texts[2]!.data.branches.find((x: any) => x.name === '다른 안').createdBy).toEqual({ name: 'writer' })
+  })
+
   it('평면도 배경을 넣기로 고르면 배경만 남는다', async () => {
     const { token } = await t.link({ kind: 'read', include: { underlay: true } })
     const { b } = await visitor(token)

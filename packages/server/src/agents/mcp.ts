@@ -1,6 +1,6 @@
 import { AGENT_LIMITS, createAgentHandler, type AgentLimits } from '@home-renderer/mcp/agent-http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { clientAddress } from '../http/io.ts'
+import { clientAddress, type TrustProxy } from '../http/io.ts'
 import { AgentHost, type AgentDeps } from './host.ts'
 import type { AgentRunner } from './pool.ts'
 import { AGENT_TOKEN_PREFIX, principalOfToken, type AgentTokenStore } from './tokens.ts'
@@ -18,7 +18,7 @@ export interface AgentEndpointOptions {
   deps: AgentDeps
   tokens: AgentTokenStore
   runner: AgentRunner
-  trustProxy: boolean
+  trustProxy: TrustProxy
   limits?: Partial<AgentLimits>
   /** 한 주소에서 1분에 받는 맞지 않는 토큰 수. 넘으면 그 1분 동안 맞는 토큰도 막는다. 기본 20 */
   strangersPerMinute?: number
@@ -97,7 +97,11 @@ export function createAgentEndpoint(options: AgentEndpointOptions) {
   const handler = createAgentHandler<CallContext>(
     async (call, _signal, context) => context.host.shownReply(await runner.run(context.host, context.owner, call)),
     limits, () => {},
-    { instructions: INSTRUCTIONS, exclude: ['add_furniture_photo'], take: (context) => buckets.take(context.tokenId) },
+    {
+      instructions: INSTRUCTIONS, exclude: ['add_furniture_photo'], take: (context) => buckets.take(context.tokenId),
+      // 세션 id를 토큰에 묶는다. 남의 세션 id를 다른 토큰과 섞어 보내면 없는 세션이다.
+      bind: (context) => context.tokenId,
+    },
   )
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {

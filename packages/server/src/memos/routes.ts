@@ -2,9 +2,9 @@ import { MEMO_LIMITS, MemoError, type MemoStore } from '@home-renderer/memo/core
 import type { DatabaseSync } from 'node:sqlite'
 import { WebSocket } from 'ws'
 import { z } from 'zod'
-import { readBody } from '../http/io.ts'
+import { BIG_BODY_SLOTS, BIG_BODY_TIMING, BodySlots, readBody, type BodyTiming } from '../http/io.ts'
 import { HttpError, type LiveRoute, type Reply, type RequestContext, type Route } from '../http/router.ts'
-import type { LiveHandler } from '../live.ts'
+import { CLOSE_FORBIDDEN, type LiveHandler } from '../live.ts'
 import { authorize } from '../access.ts'
 import type { ServerStore } from '../store.ts'
 import type { MemoBranches } from './branches.ts'
@@ -46,6 +46,15 @@ export interface MemoServiceOptions {
   branches?: MemoBranches
   now?: () => number
   hub?: MemoHub
+  /**
+   * 알림 연결의 세션과 권한을 다시 확인하는 간격(ms). 기본은 응답 확인과 같은 30초.
+   * 알림 연결은 받는 메시지가 없어 장면 연결처럼 메시지마다 확인할 수 없으므로 주기로 본다.
+   */
+  recheckMs?: number
+  /** 가져오기(큰 본문)를 동시에 받는 수. 집 옮기기와 같은 것을 넘겨 서버 전체로 묶는다. 기본은 이 서비스만의 것 */
+  slots?: BodySlots
+  /** 가져오기 본문을 받는 시간 제한. 기본 BIG_BODY_TIMING */
+  bodyTiming?: BodyTiming
 }
 
 export interface MemoService {
@@ -76,10 +85,10 @@ const doneBody = z.strictObject({ done: z.boolean() })
 const placeBody = z.strictObject({ place: z.unknown(), branch: branchSchema.optional() })
 const restoreBody = z.strictObject({ memos: z.array(z.unknown()).max(MEMO_SPACE_LIMIT) })
 
-async function readJsonBody<T>(ctx: RequestContext, schema: z.ZodType<T>, limit: number): Promise<T> {
+async function readJsonBody<T>(ctx: RequestContext, schema: z.ZodType<T>, limit: number, timing?: BodyTiming): Promise<T> {
   const type = (ctx.req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase()
   if (type !== 'application/json') throw new HttpError(415, 'UNSUPPORTED_MEDIA_TYPE')
-  const body = await readBody(ctx.req, limit)
+  const body = await readBody(ctx.req, limit, timing)
   let data: unknown
   try {
     data = JSON.parse(body.toString('utf8'))
@@ -121,6 +130,7 @@ async function attempt(fn: () => Promise<Reply>): Promise<Reply> {
 
 export function createMemoService(options: MemoServiceOptions): MemoService {
   const hub = options.hub ?? new MemoHub()
+  const slots = options.slots ?? new BodySlots(BIG_BODY_SLOTS.perUser, BIG_BODY_SLOTS.total)
   const storeFor: MemoService['storeFor'] = (principal, context = {}) => createServerMemoStore({
     db: options.db, accounts: options.accounts, principal, hub,
     ...(options.branches ? { branches: options.branches } : {}),
@@ -158,10 +168,30 @@ export function createMemoService(options: MemoServiceOptions): MemoService {
       socket.ping()
     }, PING_MS)
     timer.unref()
+    // 세션이 만료됐거나(로그아웃·회수는 LiveConnections가 바로 닫는다) 권한이 없어졌으면 닫는다.
+    // 닫기 전에 closed(FORBIDDEN)를 보내 앱이 다시 연결하지 않고 다시 읽게 한다.
+    let checking = false
+    const recheck = setInterval(() => {
+      if (checking || socket.readyState !== WebSocket.OPEN) return
+      checking = true
+      ctx.recheck().then((role) => role, () => null).then((role) => {
+        checking = false
+        if (role !== null || socket.readyState !== WebSocket.OPEN) return
+        try {
+          socket.send(JSON.stringify({ type: 'closed', reason: 'FORBIDDEN' }))
+        } catch {
+          // 닫히는 중이면 아래 close가 정리한다.
+        }
+        socket.close(CLOSE_FORBIDDEN, 'FORBIDDEN')
+        setTimeout(() => socket.terminate(), 1000).unref()
+      })
+    }, options.recheckMs ?? PING_MS)
+    recheck.unref()
     socket.on('pong', () => { alive = true })
     socket.once('close', () => {
       stop()
       clearInterval(timer)
+      clearInterval(recheck)
     })
     // 보내는 쪽은 아무것도 보내지 않는다. 받은 것은 버린다.
     socket.on('message', () => {})
@@ -248,11 +278,18 @@ export function createMemoService(options: MemoServiceOptions): MemoService {
           if (space === null || !idSchema.safeParse(space).success) throw new HttpError(422, 'INVALID')
           const decision = await authorize(options.accounts, ctx.principal, space, 'writeMemo')
           if (!decision.ok) return { status: decision.status, json: { error: decision.error } }
-          const body = await readJsonBody(ctx, restoreBody, RESTORE_BYTES)
-          if (body.memos.some((m) => (m as { homeId?: unknown } | null)?.homeId !== space)) {
-            return { status: 422, json: { error: 'INVALID', message: '가져오는 메모가 모두 이 집의 것이어야 합니다' } }
+          // 읽은 본문은 가져오기가 끝날 때까지 메모리에 있으므로 동시에 받는 수의 자리를 끝까지 잡는다.
+          const release = slots.acquire(ctx.user!.id)
+          if (!release) return { status: 429, json: { error: 'BUSY' } }
+          try {
+            const body = await readJsonBody(ctx, restoreBody, RESTORE_BYTES, options.bodyTiming ?? BIG_BODY_TIMING)
+            if (body.memos.some((m) => (m as { homeId?: unknown } | null)?.homeId !== space)) {
+              return { status: 422, json: { error: 'INVALID', message: '가져오는 메모가 모두 이 집의 것이어야 합니다' } }
+            }
+            return await attempt(async () => ({ status: 200, json: await storeFor(ctx.principal).restore(body.memos as never) }))
+          } finally {
+            release()
           }
-          return attempt(async () => ({ status: 200, json: await storeFor(ctx.principal).restore(body.memos as never) }))
         },
       },
     ],

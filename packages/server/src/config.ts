@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { TrustProxy } from './http/io.ts'
 
 export type ServerEnv = 'production' | 'development' | 'test'
 
@@ -24,8 +25,8 @@ export interface ServerConfig {
   login: LoginConfig
   sessionTtlMs: number
   loginTtlMs: number
-  /** 앞단 프록시가 붙인 X-Forwarded-For를 믿고 요청 제한의 주소로 쓴다. */
-  trustProxy: boolean
+  /** 요청 제한의 주소를 앞단 프록시가 붙인 머리글에서 얼마나 믿고 읽을지(clientAddress) */
+  trustProxy: TrustProxy
 }
 
 export const DEFAULT_PORT = 5331
@@ -47,6 +48,22 @@ function origin(value: string, name: string): string {
     throw new ConfigError(`${name}는 scheme://host[:port] 형식이어야 한다`)
   }
   return url.origin
+}
+
+/** 이 기기 안에서만 닿는 주소인지. 0.0.0.0, ::처럼 모든 주소에 묶는 값은 루프백이 아니다. */
+function isLoopback(host: string): boolean {
+  return host === 'localhost' || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+}
+
+/**
+ * HOME_RENDERER_TRUST_PROXY: 없거나 0이면 믿지 않고, 1~10이면 그 단수의 프록시를, cloudflare면 CF-Connecting-IP를 믿는다.
+ * 예전 값 1은 프록시 1단으로 읽힌다.
+ */
+function trustProxyOf(value: string | undefined): TrustProxy {
+  if (value === undefined || value === '' || value === '0') return false
+  if (value === 'cloudflare') return 'cloudflare'
+  if (/^[1-9]\d?$/.test(value) && Number(value) <= 10) return Number(value)
+  throw new ConfigError('HOME_RENDERER_TRUST_PROXY는 0~10의 수 또는 cloudflare다')
 }
 
 /**
@@ -81,8 +98,13 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
 
   const provider = env.HOME_RENDERER_LOGIN ?? 'google'
   let login: LoginConfig
+  const host = env.HOME_RENDERER_HOST ?? '127.0.0.1'
   if (provider === 'fake') {
     if (production) throw new ConfigError('운영 설정에서는 가짜 로그인을 켤 수 없다')
+    // 가짜 로그인은 아무나 아무 이름으로 들어온다. 같은 기기 밖에서 닿는 주소에 묶을 때는 명시적으로 켠 경우만 허용한다.
+    if (!isLoopback(host) && env.HOME_RENDERER_FAKE_LOGIN_REMOTE !== '1') {
+      throw new ConfigError('가짜 로그인은 루프백 주소(127.0.0.1, ::1, localhost)에 묶을 때만 켠다. 다른 주소면 HOME_RENDERER_FAKE_LOGIN_REMOTE=1이 필요하다')
+    }
     login = { provider: 'fake' }
   } else if (provider === 'google') {
     const clientId = env.GOOGLE_CLIENT_ID
@@ -93,9 +115,11 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     throw new ConfigError('HOME_RENDERER_LOGIN은 google 또는 fake다')
   }
 
+  const trustProxy = trustProxyOf(env.HOME_RENDERER_TRUST_PROXY)
+
   return {
     env: mode,
-    host: env.HOME_RENDERER_HOST ?? '127.0.0.1',
+    host,
     port,
     publicOrigin,
     appOrigin,
@@ -105,6 +129,6 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     login,
     sessionTtlMs: 30 * DAY,
     loginTtlMs: 10 * 60 * 1000,
-    trustProxy: env.HOME_RENDERER_TRUST_PROXY === '1',
+    trustProxy,
   }
 }

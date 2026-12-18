@@ -1,12 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { z } from 'zod'
 import { HttpError, type RequestContext, type Route } from '../http/router.ts'
-import { SPACE_LIMITS } from './spaces.ts'
+import { spaceName } from './spaces.ts'
 
-// 줄바꿈이나 제어 문자가 있으면 목록에서 다른 이름처럼 보인다.
-const nameInput = z.strictObject({
-  name: z.string().trim().min(1).max(SPACE_LIMITS.name).regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u),
-})
+const nameInput = z.strictObject({ name: spaceName })
 
 async function parse<T>(ctx: RequestContext, schema: z.ZodType<T>): Promise<T> {
   const result = schema.safeParse(await ctx.json())

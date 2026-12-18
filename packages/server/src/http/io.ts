@@ -1,4 +1,5 @@
 import type { IncomingMessage } from 'node:http'
+import { isIP } from 'node:net'
 import { HttpError } from './router.ts'
 
 /** API 요청 본문의 최대 크기(byte). 이 단계의 경로는 이름, 역할 정도만 받는다. */
@@ -30,17 +31,121 @@ export function serializeCookie(name: string, value: string, options: CookieOpti
   return parts.join('; ')
 }
 
-export async function readBody(req: IncomingMessage, limit = BODY_LIMIT): Promise<Buffer> {
+/** 본문을 받는 시간 제한. idleMs 동안 자료가 오지 않거나 totalMs 안에 다 오지 않으면 408로 끊는다. */
+export interface BodyTiming {
+  idleMs: number
+  totalMs: number
+}
+
+/**
+ * 큰 본문 경로(집 옮기기, 메모 가져오기, 이미지 업로드)의 시간 제한. 이 경로들은 동시에 받는 자리가 적어서,
+ * 느리게 보내는 연결이 자리를 오래 잡으면 다른 사람이 쓰지 못한다. 32MB도 약 2Mbps 망에서 3분 안에 보낸다.
+ */
+export const BIG_BODY_TIMING: BodyTiming = { idleMs: 15_000, totalMs: 180_000 }
+
+export async function readBody(req: IncomingMessage, limit = BODY_LIMIT, timing?: BodyTiming): Promise<Buffer> {
   const declared = Number(req.headers['content-length'])
   if (Number.isFinite(declared) && declared > limit) throw new HttpError(413, 'TOO_LARGE')
-  const chunks: Buffer[] = []
-  let size = 0
-  for await (const chunk of req as AsyncIterable<Buffer>) {
-    size += chunk.length
-    if (size > limit) throw new HttpError(413, 'TOO_LARGE')
-    chunks.push(chunk)
+  if (timing === undefined) {
+    const chunks: Buffer[] = []
+    let size = 0
+    for await (const chunk of req as AsyncIterable<Buffer>) {
+      size += chunk.length
+      if (size > limit) throw new HttpError(413, 'TOO_LARGE')
+      chunks.push(chunk)
+    }
+    return Buffer.concat(chunks)
   }
-  return Buffer.concat(chunks)
+  return await new Promise<Buffer>((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let size = 0
+    let idle: NodeJS.Timeout | undefined
+    const fail = (error: unknown) => {
+      cleanup()
+      reject(error)
+    }
+    const timedOut = () => {
+      fail(new HttpError(408, 'TIMEOUT'))
+      // 남은 본문을 기다리지 않는다. 408 응답을 보낼 틈을 둔 뒤 연결을 끊는다.
+      setTimeout(() => req.destroy(), 1000).unref()
+    }
+    const total = setTimeout(timedOut, timing.totalMs)
+    const restartIdle = () => {
+      clearTimeout(idle)
+      idle = setTimeout(timedOut, timing.idleMs)
+    }
+    const onData = (chunk: Buffer) => {
+      size += chunk.length
+      if (size > limit) return fail(new HttpError(413, 'TOO_LARGE'))
+      chunks.push(chunk)
+      restartIdle()
+    }
+    const onEnd = () => {
+      cleanup()
+      resolve(Buffer.concat(chunks))
+    }
+    const onError = (error: Error) => fail(error)
+    // 보내는 쪽이 끊으면 'end' 없이 닫힌다. 자리를 바로 놓는다.
+    const onClose = () => fail(new HttpError(400, 'ABORTED'))
+    function cleanup() {
+      clearTimeout(total)
+      clearTimeout(idle)
+      req.off('data', onData)
+      req.off('end', onEnd)
+      req.off('error', onError)
+      req.off('close', onClose)
+      req.pause()
+    }
+    req.on('data', onData)
+    req.on('end', onEnd)
+    req.on('error', onError)
+    req.on('close', onClose)
+    restartIdle()
+  })
+}
+
+/**
+ * 큰 본문 경로(집 옮기기의 첫 장면 16MB, 메모 가져오기 32MB)의 기본 동시 수. JSON은 읽은 뒤 풀면 본문보다 몇 배 커지므로
+ * 서버 전체로 4개까지만 받는다. 한 사람이 두 탭에서 하는 정도는 받는다.
+ */
+export const BIG_BODY_SLOTS = { perUser: 2, total: 4 } as const
+
+/**
+ * 큰 본문을 받는 요청의 동시 수. 본문을 끝까지 메모리에 모은 뒤 검사하므로 사람마다, 서버 전체로 동시에 받는 수를 묶는다.
+ * 자리가 없으면 본문을 읽지 않고 429로 거절한다.
+ */
+export class BodySlots {
+  readonly #byUser = new Map<string, number>()
+  #total = 0
+  readonly perUser: number
+  readonly total: number
+
+  constructor(perUser: number, total: number) {
+    this.perUser = perUser
+    this.total = total
+  }
+
+  /** 지금 잡힌 자리 수 */
+  get inUse(): number {
+    return this.#total
+  }
+
+  /** 자리가 있으면 잡고 놓는 함수를 돌려준다. 없으면 null */
+  acquire(key: string): (() => void) | null {
+    const mine = this.#byUser.get(key) ?? 0
+    if (mine >= this.perUser || this.#total >= this.total) return null
+    this.#byUser.set(key, mine + 1)
+    this.#total++
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.#total--
+      const left = (this.#byUser.get(key) ?? 1) - 1
+      if (left === 0) this.#byUser.delete(key)
+      else this.#byUser.set(key, left)
+    }
+  }
 }
 
 const mediaType = (req: IncomingMessage) => (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase()
@@ -60,14 +165,37 @@ export async function readForm(req: IncomingMessage): Promise<URLSearchParams> {
   return new URLSearchParams((await readBody(req)).toString('utf8'))
 }
 
-/** 요청 제한의 열쇠가 되는 주소. 프록시를 믿을 때만 X-Forwarded-For의 첫 값을 쓴다. */
-export function clientAddress(req: IncomingMessage, trustProxy: boolean): string {
-  if (trustProxy) {
-    const forwarded = req.headers['x-forwarded-for']
-    const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim()
-    if (first) return first
+/**
+ * 앞단 프록시를 얼마나 믿을지(HOME_RENDERER_TRUST_PROXY).
+ * - false: 믿지 않는다. 연결한 쪽의 주소를 쓴다
+ * - 수 N: 서버 앞에 프록시가 N단 있다. X-Forwarded-For의 오른쪽에서 N번째 값을 쓴다
+ * - 'cloudflare': Cloudflare Tunnel 뒤다. CF-Connecting-IP만 쓴다
+ */
+export type TrustProxy = false | number | 'cloudflare'
+
+/**
+ * 요청 제한의 열쇠가 되는 주소.
+ * X-Forwarded-For의 왼쪽 값은 요청한 쪽이 마음대로 적을 수 있다. 프록시마다 자기에게 연결한 쪽의 주소를 오른쪽 끝에
+ * 붙이므로, 믿는 프록시가 N단이면 오른쪽에서 N번째 값이 마지막으로 믿을 수 있는 주소다. 값이 N개보다 적으면
+ * 앞쪽 프록시를 거치지 않은 요청이라 가장 왼쪽 값(가장 가까운 믿는 프록시가 붙인 값)을 쓴다.
+ * 'cloudflare'는 cloudflared가 넣는 CF-Connecting-IP만 본다. 이때 서버는 cloudflared만 닿는 주소(루프백)에 묶어야 한다.
+ * 주소 형식이 아니면 연결한 쪽의 주소를 쓴다.
+ */
+export function clientAddress(req: IncomingMessage, trustProxy: TrustProxy): string {
+  const socket = req.socket.remoteAddress ?? 'unknown'
+  if (trustProxy === 'cloudflare') {
+    const value = req.headers['cf-connecting-ip']
+    const address = (Array.isArray(value) ? value.join(',') : value)?.trim()
+    return address && isIP(address) ? address : socket
   }
-  return req.socket.remoteAddress ?? 'unknown'
+  if (typeof trustProxy === 'number' && trustProxy >= 1) {
+    const value = req.headers['x-forwarded-for']
+    const entries = (Array.isArray(value) ? value.join(',') : value ?? '').split(',').map((s) => s.trim()).filter(Boolean)
+    if (entries.length === 0) return socket
+    const address = entries[Math.max(0, entries.length - trustProxy)]!
+    return isIP(address) ? address : socket
+  }
+  return socket
 }
 
 /** 열쇠마다 시간 창 안의 횟수를 센다. 서버 하나라 메모리로 충분하다. */

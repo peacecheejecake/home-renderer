@@ -5,13 +5,14 @@ import { mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'nod
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createDiskImageFiles } from '../src/images/files.ts'
 import { inspectImage, LIBRARY_IMAGE_LIMITS, SPACE_IMAGE_LIMITS } from '../src/images/format.ts'
 import type { ImageReferences } from '../src/images/service.ts'
 import { createSqliteLibraryStore } from '../src/library/store.ts'
 import { APP_ORIGIN, Browser, fixture, startServer, type Harness } from './helpers.ts'
-import { exifWithGps, jpeg, jpegSegment, png, pngChunk } from './image-fixtures.ts'
+import { exifWithGps, iccpChunk, iccProfile, iccSegments, jpeg, jpegSegment, png, pngChunk } from './image-fixtures.ts'
 
 let h: Harness
 beforeEach(async () => {
@@ -102,10 +103,48 @@ describe('업로드 검사(M3-6 기준 1)', () => {
       expect(res.data).toEqual({ error: 'METADATA' })
     }
     // 앱이 남기는 색 정보는 받는다(floorplan stripMetadata와 같은 규칙).
-    const icc = Buffer.concat([Buffer.from('ICC_PROFILE\0'), Buffer.from([1, 1, 0, 0])])
-    expect((await spaceUpload(f.writer, f.spaceId, jpeg({ segments: [jpegSegment(0xe2, icc), jpegSegment(0xee, Buffer.from('Adobe\0\0\0\0\0\0\0'))] }), 'image/jpeg')).status).toBe(201)
+    expect((await spaceUpload(f.writer, f.spaceId, jpeg({ segments: [...iccSegments(iccProfile()), jpegSegment(0xee, Buffer.from('Adobe\0\0\0\0\0\0\0'))] }), 'image/jpeg')).status).toBe(201)
     expect((await spaceUpload(f.writer, f.spaceId, png({ extra: [pngChunk('sRGB', Buffer.from([0])), pngChunk('gAMA', Buffer.alloc(4))] }))).status).toBe(201)
     expect(storedCount()).toBe(2)
+  })
+
+  it('남기는 색 정보 구간도 형식을 보고, 그 안에 다른 자료를 숨긴 것은 METADATA로 거절한다(M3-18 보안)', async () => {
+    const f = await fixture(h)
+    const gps = Buffer.from('Exif\0\0MM\0*\0\0\0\x08GPSLatitude=37.5665N', 'latin1')
+    const noJfif = (segments: Buffer[]) => {
+      // jpeg()가 넣는 JFIF 구간을 빼고 segments를 그 자리에 넣는다.
+      const bytes = jpeg({ segments })
+      return Buffer.concat([bytes.subarray(0, 2), bytes.subarray(2 + 4 + 14)])
+    }
+    const thumbnail = jpeg({ width: 8, height: 8 })
+    const exifThumbnail = jpeg({ width: 8, height: 8, segments: [exifWithGps()] })
+    const rejected = [
+      noJfif([jpegSegment(0xe0, gps)]),
+      noJfif([jpegSegment(0xe0, Buffer.concat([Buffer.from('JFIF\0'), Buffer.from([1, 1, 0, 0, 1, 0, 1, 0, 0]), gps]))]),
+      noJfif([jpegSegment(0xe0, Buffer.concat([Buffer.from('JFXX\0'), Buffer.from([0x10]), exifThumbnail]))]),
+      jpeg({ segments: [jpegSegment(0xee, Buffer.from('GPS 37.5665N 126.9780E'))] }),
+      jpeg({ segments: [jpegSegment(0xee, Buffer.from('Adobe\0\0\0\0\0\0\0GPS'))] }),
+      jpeg({ segments: [jpegSegment(0xe2, Buffer.concat([Buffer.from('ICC_PROFILE\0'), Buffer.from([1, 1]), gps]))] }),
+      jpeg({ segments: iccSegments(iccProfile(), 3).slice(0, 2) }),
+      jpeg({ segments: [...iccSegments(iccProfile()), ...iccSegments(iccProfile())] }),
+      png({ extra: [pngChunk('iCCP', Buffer.concat([Buffer.from('GPS 37.5665N\0\0'), deflateSync(gps)]))] }),
+      png({ extra: [pngChunk('iCCP', Buffer.concat([Buffer.from('ICC\0\0'), Buffer.from('not zlib')]))] }),
+    ]
+    for (const [i, bytes] of rejected.entries()) {
+      const res = await spaceUpload(f.writer, f.spaceId, bytes, 'application/octet-stream')
+      expect([i, res.status, res.data]).toEqual([i, 422, { error: 'METADATA' }])
+    }
+    // 정상 구간: 작은 그림이 든 JFIF, 깨끗한 JPEG 작은 그림의 JFXX, 여러 조각의 ICC, PNG iCCP
+    const accepted = [
+      noJfif([jpegSegment(0xe0, Buffer.concat([Buffer.from('JFIF\0'), Buffer.from([1, 2, 0, 0, 72, 0, 72, 2, 1]), Buffer.alloc(6, 9)]))]),
+      jpeg({ segments: [jpegSegment(0xe0, Buffer.concat([Buffer.from('JFXX\0'), Buffer.from([0x10]), thumbnail]))] }),
+      jpeg({ segments: iccSegments(iccProfile('Display P3'), 3) }),
+      png({ extra: [iccpChunk(iccProfile())] }),
+    ]
+    for (const [i, bytes] of accepted.entries()) {
+      const res = await spaceUpload(f.writer, f.spaceId, bytes, 'application/octet-stream')
+      expect([i, res.status]).toEqual([i, 201])
+    }
   })
 
   it('크기 한도를 넘으면 거절한다. 라이브러리 사진은 긴 변 2048까지다', async () => {

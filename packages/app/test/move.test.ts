@@ -184,7 +184,7 @@ describe('집 옮기기(M3-13)', () => {
     const meddling: typeof fetch = async (input, init) => {
       const res = await fetcher(input, init)
       // 첫 장면을 보낸 직후 다른 탭이 벽 두께를 바꿔 저장한다.
-      if (!edited && String(input).endsWith('/move/scene')) {
+      if (!edited && String(input).includes('/move/scene?')) {
         const stored = (await platform.documents.load(documentName('h1')))!
         const wall = Object.keys(scene.walls)[0]!
         edited = applyChanges(scene, updateEntity(scene, 'walls', wall, { thickness: 321 }))
@@ -234,7 +234,7 @@ describe('집 옮기기(M3-13)', () => {
   it('옮기던 서버 집을 지웠으면 다시 옮길 때 새 집으로 옮긴다', async () => {
     await storeHome('h1', await richScene())
     const failing: typeof fetch = async (input, init) => {
-      if (String(input).endsWith('/move/scene')) throw new TypeError('끊김')
+      if (String(input).includes('/move/scene?')) throw new TypeError('끊김')
       return fetcher(input, init)
     }
     await expect(moveHome(deps({ api: new ServerApi({ baseUrl: server.base, fetch: failing }) }), 'h1')).rejects.toBeInstanceOf(OfflineError)
