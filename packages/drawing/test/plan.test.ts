@@ -1,4 +1,4 @@
-import { emptyScene, type Scene } from '@home-renderer/scene-core'
+import { emptyScene, placementGaps, type Scene } from '@home-renderer/scene-core'
 import { describe, expect, test } from 'vitest'
 import { elevationDrawing, elevationWalls, planDrawing } from '../src/index.ts'
 import { furnishedScene } from './furnished.ts'
@@ -118,6 +118,47 @@ describe('평면도', () => {
         expect(new Set(sums).size).toBe(1)
       }
     }
+  })
+
+  test('방 하나에서 가구와 벽·가구 사이 간격 치수를 켜고 끈다', () => {
+    // 방 안쪽 x 50~3950, y 50~2950. 책상(x 400~1600)과 의자(x 1900~2200) 사이는 300이다.
+    const scene = new Builder().box('a', 0, 0, 4000, 3000).room('A', 2000, 1500, '작은 방')
+      .furniture('desk', 1000, 400, { width: 1200, depth: 600, height: 750 }, { name: '책상' })
+      .furniture('chair', 2050, 400, { width: 300, depth: 300, height: 450 }, { name: '의자' })
+      .build()
+    const off = planDrawing(scene, { roomId: 'A' })
+    const on = planDrawing(scene, { roomId: 'A', gaps: true })
+    const gaps = (d: typeof on) => dims(d).filter((x) => !dims(off).some((y) => y.from.x === x.from.x && y.from.y === x.from.y && y.to.x === x.to.x && y.to.y === x.to.y))
+    expect(gaps(off)).toEqual([])
+    const values = gaps(on).map((x) => x.value).sort((a, b) => a - b)
+    // 간격 치수는 placementGaps가 내놓은 선과 하나씩 맞는다.
+    const expected = new Set<string>()
+    for (const p of Object.values(scene.placements)) {
+      for (const g of placementGaps(scene, p)) {
+        if (g.distance && !g.overlap) expected.add([g.from, g.to].map((q) => `${Math.round(q.x)},${Math.round(q.y)}`).sort().join('|'))
+      }
+    }
+    // 책상 오른쪽과 의자 왼쪽은 같은 선이라 한 번만 넣는다.
+    expect(values).toContain(300)
+    expect(values.filter((v) => v === 300)).toHaveLength(1)
+    expect(gaps(on)).toHaveLength(expected.size)
+    for (const x of gaps(on)) {
+      expect(x.value).toBe(Math.round(Math.hypot(x.to.x - x.from.x, x.to.y - x.from.y)))
+    }
+    expect(overlappingTexts(on)).toEqual([])
+    // 치수를 끄거나 층 전체를 그리면 넣지 않는다.
+    expect(dims(planDrawing(scene, { roomId: 'A', gaps: true, dimensions: false }))).toEqual([])
+    expect(dims(planDrawing(scene, { gaps: true }))).toEqual(dims(planDrawing(scene)))
+  })
+
+  test('간격 치수는 가벽이나 트인 곳 너머 다른 방의 것까지 잰 것을 넣지 않는다', () => {
+    const plain = planDrawing(furnishedScene, { roomId: 'room-living' })
+    const d = planDrawing(furnishedScene, { roomId: 'room-living', gaps: true })
+    const added = dims(d).length - dims(plain).length
+    expect(added).toBeGreaterThan(0)
+    // 거실 영역 x 50~2620(가벽 x 2620)을 넘는 치수가 없다.
+    for (const x of dims(d)) expect(Math.max(x.from.x, x.to.x)).toBeLessThanOrEqual(2622)
+    expect(overlappingTexts(d)).toEqual([])
   })
 
   test('이름과 치수를 각각 끄고 켠다', () => {

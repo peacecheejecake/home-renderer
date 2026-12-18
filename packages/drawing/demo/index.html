@@ -7,12 +7,12 @@
     <link rel="icon" href="data:," />
     <style>
       body { margin: 0; font: 14px system-ui, sans-serif; color: #1f2937; background: #e5e7eb; }
-      main { display: grid; grid-template-rows: auto auto 1fr; gap: 8px; height: 100dvh; padding: 8px; box-sizing: border-box; }
+      main { display: flex; flex-direction: column; gap: 8px; height: 100dvh; padding: 8px; box-sizing: border-box; }
       .bar { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
       .bar label { display: flex; gap: 6px; align-items: center; min-height: 40px; }
       .bar select, .bar input[type=number], .bar button { min-height: 40px; padding: 0 10px; border: 1px solid #9ca3af; border-radius: 6px; background: #fff; font: inherit; }
       .bar input[type=number] { width: 90px; }
-      .stage { min-height: 0; overflow: auto; background: #fff; border-radius: 8px; }
+      .stage { flex: 1; min-height: 0; overflow: auto; background: #fff; border-radius: 8px; }
       .stage canvas { display: block; }
       .notices { margin: 0; padding: 0 0 0 18px; color: #92400e; }
     </style>

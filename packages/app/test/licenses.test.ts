@@ -9,7 +9,7 @@ const find = (name: string) => entries.find((e) => e.name === name)
 
 describe('라이선스 고지', () => {
   it('모든 모듈이 실행할 때 쓰는 외부 패키지가 설치된 버전으로 들어 있다', () => {
-    for (const module of ['app', 'editor-2d', 'floorplan', 'platform', 'renderer-3d', 'scene-core']) {
+    for (const module of ['app', 'drawing', 'editor-2d', 'floorplan', 'platform', 'renderer-3d', 'scene-core']) {
       const manifest = JSON.parse(readFileSync(resolve(app, '..', module, 'package.json'), 'utf8')) as { dependencies?: object; peerDependencies?: object }
       for (const name of Object.keys({ ...manifest.dependencies, ...manifest.peerDependencies })) {
         if (!name.startsWith('@home-renderer/')) expect(find(name), name).toBeDefined()
@@ -34,6 +34,16 @@ describe('라이선스 고지', () => {
     expect(text).toContain('GNU LESSER GENERAL PUBLIC LICENSE')
     expect(text).toMatch(/^ +GNU GENERAL PUBLIC LICENSE\n +Version 3/m)
     expect(note).toContain('https://github.com/strukturag/libheif')
+  })
+
+  it('도면 PDF에 쓰는 글꼴 파일의 OFL 고지가 저작권 문구, 예약 이름과 함께 있다', () => {
+    const font = find('Pretendard')!
+    expect(font.license).toBe('OFL-1.1')
+    const text = font.texts.map((t) => t.text).join()
+    expect(text).toContain('Copyright (c) 2021, Kil Hyung-jin')
+    expect(text).toContain('Reserved Font Name Pretendard')
+    expect(text).toContain('SIL OPEN FONT LICENSE Version 1.1')
+    expect(find('pdfkit')).toBeDefined()
   })
 
   it('PDF 처리기에 함께 든 글꼴과 처리기의 고지도 있다', () => {

@@ -11,6 +11,8 @@ interface Manifest {
   homepage?: string
   author?: string | { name?: string }
   dependencies?: Record<string, string>
+  /** 우리 모듈이 npm 패키지가 아닌 파일(글꼴 등)을 함께 배포할 때 그 고지. file은 모듈 폴더 기준 경로다. */
+  bundledLicenses?: { name: string; version: string; license: string; source: string; file: string }[]
 }
 
 const manifestOf = (folder: string) => JSON.parse(readFileSync(join(folder, 'package.json'), 'utf8')) as Manifest
@@ -81,6 +83,10 @@ export function collectLicenses(appFolder: string): LicenseEntry[] {
         ...(notes[manifest.name] && { note: notes[manifest.name]! }),
         texts: unique.length > 0 ? unique : [{ file: 'LICENSE', text: standardText(manifest) }],
       })
+    } else {
+      for (const { file, ...bundled } of manifest.bundledLicenses ?? []) {
+        entries.push({ ...bundled, texts: [{ file: file.split('/').at(-1)!, text: readFileSync(join(folder, file), 'utf8') }] })
+      }
     }
     for (const name of Object.keys(manifest.dependencies ?? {})) {
       if (name.startsWith('@types/')) continue

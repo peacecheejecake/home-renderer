@@ -1,20 +1,25 @@
 import {
-  distance, distanceToSegment, doorSwing, faceContains, findEntity, levelOutlines, openingOutline, openingSpan, roomRegions,
-  wallOutline, type Face, type Point, type Room, type Scene, type Wall,
+  distance, distanceToSegment, doorSwing, faceContains, findEntity, levelOutlines, openingOutline, openingSpan,
+  placementGaps, roomRegions, wallOutline, type Face, type Placement, type Point, type Room, type Scene, type Wall,
 } from '@home-renderer/scene-core'
 import {
   bodyOf, commonOptions, emptyDrawing, lighten, missingNotice, solidFootprint, sortedScene, type Body,
   type CommonOptions,
 } from './common.ts'
-import { INK, PAPER, chainDimensions } from './dimensions.ts'
-import { boundsOf, shapesBounds, type Drawing, type Notice, type Shape } from './shapes.ts'
-import { TextLayout, withRef } from './text.ts'
+import { DIM_INK, INK, PAPER, chainDimensions } from './dimensions.ts'
+import { boundsOf, shapesBounds, type DimensionShape, type Drawing, type Notice, type Shape } from './shapes.ts'
+import { TextLayout, readableAngle, withRef, type MeasureText } from './text.ts'
 
 export interface PlanOptions extends CommonOptions {
   /** 그릴 층. 없으면 roomId의 층, 그것도 없으면 id가 가장 앞인 층 */
   levelId?: string
   /** 방 하나만 그릴 때 그 방. 없으면 층 전체 */
   roomId?: string
+  /**
+   * 방 하나를 그릴 때 가구(빈 공간 포함)와 벽·가구·설비 사이의 간격 치수를 넣는지. 기본은 넣지 않는다.
+   * dimensions가 꺼져 있거나 층 전체를 그릴 때는 넣지 않는다.
+   */
+  gaps?: boolean
 }
 
 const WALL_FILL = '#4b5563'
@@ -200,6 +205,10 @@ export function planDrawing(input: Scene, options: PlanOptions = {}): Drawing {
   if (dimensions) {
     if (face) shapes.push(...roomDimensions(face, walls, scene, scale, layout, measure))
     else shapes.push(...levelDimensions(levelWalls, scale, layout, measure))
+    if (face && options.gaps) {
+      const placements = bodies.filter((b) => b.kind === 'placements').map((b) => b.entity as Placement)
+      shapes.push(...gapDimensions(scene, face, placements, scale, layout, measure))
+    }
   }
   if (names) {
     for (const body of bodies) {
@@ -409,4 +418,63 @@ function levelDimensions(walls: readonly Wall[], scale: number, layout: TextLayo
     ...chainDimensions({ ...base, dir: { x: 1, y: 0 }, out: { x: 0, y: -1 }, breaks: [0, bounds.maxX - bounds.minX] }),
     ...chainDimensions({ ...base, dir: { x: 0, y: 1 }, out: { x: -1, y: 0 }, breaks: [0, bounds.maxY - bounds.minY] }),
   ]
+}
+
+/** 영역 안이거나 테두리에서 FACE_TOLERANCE 안에 있는지. 벽면 위의 점은 테두리 위에 있다. */
+const withinFace = (face: Face, p: Point) => faceContains(face, p)
+  || [face.outline, ...face.holes].some((ring) => ring.some((a, i) =>
+    distanceToSegment(p, { start: a, end: ring[(i + 1) % ring.length]! }) <= FACE_TOLERANCE))
+
+/**
+ * 가구마다 네 면에서 처음 닿는 것까지의 간격 치수. 닿는 것이 없거나 맞닿았거나 겹친 면은 넣지 않는다.
+ * 가벽이나 트인 곳 너머 다른 방의 것까지 잰 간격은 이 방의 도면에서 읽기 어려워 뺀다.
+ * 두 가구가 서로를 재면 같은 선이 두 번 나오므로 하나만 남긴다.
+ */
+function gapDimensions(
+  scene: Scene, face: Face, placements: readonly Placement[], scale: number, layout: TextLayout, measure: MeasureText,
+) {
+  const shapes: DimensionShape[] = []
+  const seen = new Set<string>()
+  const size = PAPER.dimensionText * scale
+  const stroke = { color: DIM_INK, width: PAPER.hairline * scale }
+  const key = (a: Point, b: Point) => [a, b].map((p) => `${Math.round(p.x)},${Math.round(p.y)}`).sort().join('|')
+  for (const placement of placements) {
+    for (const gap of placementGaps(scene, placement)) {
+      if (gap.distance === null || gap.distance <= 0 || gap.overlap || !gap.target) continue
+      if (!withinFace(face, gap.to) || !withinFace(face, mix(gap.from, gap.to, 0.5))) continue
+      const id = key(gap.from, gap.to)
+      if (seen.has(id)) continue
+      seen.add(id)
+      const { from, to } = gap
+      const length = distance(from, to)
+      const u = unit(from, to)
+      const side = { x: u.y, y: -u.x }
+      const middle = mix(from, to, 0.5)
+      const label = String(gap.distance)
+      const width = measure(label, size)
+      const angle = readableAngle(from, to)
+      const lift = size * 0.8
+      const shift = (p: Point, v: Point, t: number) => ({ x: p.x + v.x * t, y: p.y + v.y * t })
+      const text = layout.place({
+        text: label, layer: 'dimension', color: INK, size,
+        spots: [
+          { at: shift(middle, side, lift), angle, fits: (w) => w + size * 0.5 <= length },
+          { at: shift(middle, side, -lift), angle, fits: (w) => w + size * 0.5 <= length },
+          // 간격이 좁으면 대상 쪽 끝 너머에 쓴다.
+          { at: shift(shift(to, u, width / 2 + size * 0.9), side, lift), angle },
+          { at: shift(shift(from, u, -(width / 2 + size * 0.9)), side, lift), angle },
+        ],
+        away: (step) => ({
+          at: shift(middle, side, lift + step * size * 1.4),
+          angle,
+          leader: [middle, shift(middle, side, lift + step * size * 1.4 - size * 0.6)],
+        }),
+      })
+      shapes.push({
+        type: 'dimension', layer: 'dimension', value: gap.distance, from, to, start: from, end: to, text, stroke,
+        tick: PAPER.tick * scale,
+      })
+    }
+  }
+  return shapes
 }
