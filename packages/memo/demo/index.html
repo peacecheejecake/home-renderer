@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>memo 데모</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { margin: 0; font: 14px system-ui, sans-serif; color: #1f2937; background: #e5e7eb; }
+      main { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(320px, 1.4fr); gap: 8px; padding: 8px; }
+      @media (max-width: 720px) { main { grid-template-columns: 1fr; } }
+      .panel { background: #f9fafb; border-radius: 8px; padding: 10px; display: grid; gap: 8px; align-content: start; }
+      .panel h2 { font-size: 15px; margin: 4px 0 0; }
+      .row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+      .row label { display: flex; gap: 4px; align-items: center; min-height: 36px; }
+      .row input[type=number] { width: 80px; }
+      button, select { min-height: 36px; font: inherit; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
