@@ -1,4 +1,5 @@
 import {
+  findConflicts, placementGaps, type Placement,
   distance, faceContains, findEntity, isUserOwned, kinds, openingSpan, validateScene, wallLengths, type EntityOf, type Fixture, type FaceOutline, type Issue,
   type Kind, type LineKind, type Opening, type Room, type Scene,
 } from '@home-renderer/scene-core'
@@ -87,9 +88,41 @@ export function fixtureSummary(scene: Scene, fixture: Fixture): Data {
   return {
     id: fixture.id, name: cut(fixture.name), kind: fixture.kind, room: plan ? spaceLabel(scene, plan, face ?? null) : OUTSIDE,
     width: fixture.size.width, depth: fixture.size.depth, height: fixture.size.height,
-    front: QUARTERS[fixture.rotation as keyof typeof QUARTERS] ?? `${fixture.rotation}도`, set_by: setBy(fixture),
+    front: front(fixture.rotation), set_by: setBy(fixture),
   }
 }
+const front = (rotation: number) => QUARTERS[rotation as keyof typeof QUARTERS] ?? `${rotation}도`
+
+/** 놓인 가구나 빈 공간. 가구면 라이브러리의 가구 id와 고른 옵션을 함께 알린다. */
+export function placementSummary(scene: Scene, placement: Placement): Data {
+  const plan = findEntity(scene, 'levels', placement.levelId) && planOf(scene, placement.levelId)
+  const face = plan && plan.faces.find((f) => faceContains(f, placement.position))
+  const version = placement.item.type === 'furniture' ? findEntity(scene, 'furnitureVersions', placement.item.variantVersionId) : undefined
+  return {
+    id: placement.id, name: cut(placement.name), type: placement.item.type,
+    ...(version && { furniture_id: version.furnitureId, ...(version.options.length > 0 && { options: Object.fromEntries(version.options.map((o) => [cut(o.name, 40), cut(o.value, 40)])) }) }),
+    ...(version?.mount === 'wall' && { mount: 'wall' }), ...(version?.rug && { rug: true }),
+    room: plan ? spaceLabel(scene, plan, face ?? null) : OUTSIDE,
+    center: { x: placement.position.x, y: placement.position.y }, elevation: placement.position.elevation,
+    width: placement.size.width, depth: placement.size.depth, height: placement.size.height, front: front(placement.rotation), set_by: setBy(placement),
+  }
+}
+
+const FACE_NAMES = { back: 'back', right: 'right', front: 'front', left: 'left' } as const
+/** 네 면의 간격과 부딪히는 것. 면의 left와 right는 가구의 앞면을 보고 섰을 때다. */
+export function placementClearance(scene: Scene, placement: Placement): Data {
+  const named = (kind: Kind, id: string) => {
+    const entity = findEntity(scene, kind, id)
+    return { kind, id, ...(entity && 'name' in entity && { name: cut(entity.name) }) }
+  }
+  const gaps = Object.fromEntries(placementGaps(scene, placement).map((g) => [FACE_NAMES[g.face], g.target === null ? null
+    : { mm: g.distance, ...(g.overlap && { overlap: true }), to: named(g.target.kind, g.target.id) }]))
+  const conflicts = findConflicts(scene, [placement.id]).map((c) => ({
+    kind: c.kind, with: c.placementId === placement.id ? named(c.target.kind, c.target.id) : named('placements', c.placementId),
+  }))
+  return { gaps, conflicts }
+}
+
 // ---- 문제 ----
 
 function targetOf(scene: Scene, { kind, id }: { kind: Kind; id: string }): Data {
@@ -125,9 +158,9 @@ export function countBy(issues: readonly Issue[]): Record<string, number> {
 
 export function homeSummary({ id, name, scene, lastBatch }: HomeState): Data & { message: string } {
   const all = <T>(items: readonly T[], show: (item: T) => Data) => items.slice(0, SUMMARY).map(show)
-  const [rooms, openings, fixtures] = [Object.values(scene.rooms), Object.values(scene.openings), Object.values(scene.fixtures)]
+  const [rooms, openings, fixtures, placements] = [Object.values(scene.rooms), Object.values(scene.openings), Object.values(scene.fixtures), Object.values(scene.placements)]
   const levels = Object.values(scene.levels)
-  const cutOff = [['rooms', rooms], ['openings', openings], ['fixtures', fixtures]].filter(([, list]) => list!.length > SUMMARY).map(([kind]) => kind as string)
+  const cutOff = [['rooms', rooms], ['openings', openings], ['fixtures', fixtures], ['placements', placements]].filter(([, list]) => list!.length > SUMMARY).map(([kind]) => kind as string)
   const isEmpty = Object.keys(scene.walls).length === 0
   return {
     message: isEmpty ? '아직 벽이 없는 빈 집입니다. edit_home의 add_room으로 첫 방을 만듭니다.'
@@ -141,6 +174,7 @@ export function homeSummary({ id, name, scene, lastBatch }: HomeState): Data & {
     rooms: all(rooms, (x) => roomSummary(scene, x)),
     openings: all(openings, (x) => openingSummary(scene, x)),
     fixtures: all(fixtures, (x) => fixtureSummary(scene, x)),
+    ...(placements.length > 0 && { furniture: all(placements, (x) => placementSummary(scene, x)) }),
     issues: issueReport(scene, validateScene(scene), 5),
     ...fixtureReport(fixtureProblems(scene)),
     last_batch: lastBatch && { id: lastBatch.id, label: cut(lastBatch.label, 80), by: lastBatch.actor.type === 'agent' ? cut(lastBatch.actor.name) : 'user' },
@@ -219,7 +253,11 @@ function fixtureDetail(scene: Scene, fixture: Fixture): Data {
   return { ...fixtureSummary(scene, fixture), center: fixture.position, rotation: fixture.rotation, sources: sources(fixture) }
 }
 
-const shown = ['rooms', 'walls', 'openings', 'dividers', 'fixtures'] as const
+function placementDetail(scene: Scene, placement: Placement): Data {
+  return { ...placementSummary(scene, placement), rotation: placement.rotation, ...placementClearance(scene, placement), sources: sources(placement) }
+}
+
+const shown = ['rooms', 'walls', 'openings', 'dividers', 'fixtures', 'placements'] as const
 type Shown = (typeof shown)[number]
 function detail(scene: Scene, kind: Shown, id: string): Data {
   switch (kind) {
@@ -227,6 +265,7 @@ function detail(scene: Scene, kind: Shown, id: string): Data {
     case 'walls': case 'dividers': return lineDetail(scene, kind, id)
     case 'openings': return openingDetail(scene, findEntity(scene, kind, id)!)
     case 'fixtures': return fixtureDetail(scene, findEntity(scene, kind, id)!)
+    case 'placements': return placementDetail(scene, findEntity(scene, kind, id)!)
   }
 }
 
@@ -241,6 +280,7 @@ function around(scene: Scene, room: Room): { kind: Shown; id: string }[] {
     ...[...lines].map(([id, kind]) => ({ kind, id })),
     ...Object.values(scene.openings).filter((o) => lines.has(o.position.wallId) && (openingSummary(scene, o).connects as string[]).includes(label)).map((o) => ({ kind: 'openings' as const, id: o.id })),
     ...Object.values(scene.fixtures).filter((f) => face && f.levelId === room.levelId && faceContains(face, f.position)).map((f) => ({ kind: 'fixtures' as const, id: f.id })),
+    ...Object.values(scene.placements).filter((p) => face && p.levelId === room.levelId && faceContains(face, p.position)).map((p) => ({ kind: 'placements' as const, id: p.id })),
   ]
 }
 

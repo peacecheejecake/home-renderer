@@ -9,6 +9,8 @@ import { configDir } from '../../server/store.ts'
 import { freePort } from './port.ts'
 
 const PORT = await freePort()
+/** 자식 프로세스를 띄우는 시험. 기기가 바쁘면 Node를 켜는 데만 몇 초가 걸려 기본 5초를 넘는다. */
+const SPAWNS = { timeout: 60_000 }
 const main = resolve(import.meta.dirname, '../../server/main.ts')
 const exec = promisify(execFile)
 let root = ''
@@ -32,7 +34,7 @@ async function serve() {
   return { child, ended, output: () => output, stop: () => { child.kill('SIGINT'); return ended } }
 }
 
-it('켜면 주소와 코드, 등록 방법이 나오고 토큰은 나오지 않는다. Ctrl+C로 깨끗이 끝난다', async () => {
+it('켜면 주소와 코드, 등록 방법이 나오고 토큰은 나오지 않는다. Ctrl+C로 깨끗이 끝난다', SPAWNS, async () => {
   const program = await serve()
   try {
     const url = `http://127.0.0.1:${PORT}/mcp`
@@ -63,7 +65,7 @@ it('켜면 주소와 코드, 등록 방법이 나오고 토큰은 나오지 않�
   }
 })
 
-it('다시 켜도 토큰이 그대로고, 남이 읽을 수 있던 파일은 막으며, 망가진 토큰은 새로 만든다', async () => {
+it('다시 켜도 토큰이 그대로고, 남이 읽을 수 있던 파일은 막으며, 망가진 토큰은 새로 만든다', SPAWNS, async () => {
   const dir = env.HOME_RENDERER_CONFIG_DIR!
   const file = join(dir, 'agent-headers.json')
   await run('new-token')
@@ -80,7 +82,7 @@ it('다시 켜도 토큰이 그대로고, 남이 읽을 수 있던 파일은 막
   }
 })
 
-it('짝지은 앱을 지우고, 모르는 명령에는 쓰는 법을 알린다', async () => {
+it('짝지은 앱을 지우고, 모르는 명령에는 쓰는 법을 알린다', SPAWNS, async () => {
   const apps = join(env.HOME_RENDERER_CONFIG_DIR!, 'apps.json')
   mkdirSync(env.HOME_RENDERER_CONFIG_DIR!)
   writeFileSync(apps, '[]')
@@ -90,7 +92,7 @@ it('짝지은 앱을 지우고, 모르는 명령에는 쓰는 법을 알린다',
   await expect(run('new-tokn')).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('pnpm mcp new-token') })
 })
 
-it('따옴표가 든 폴더도 명령에 바르게 적는다', async () => {
+it('따옴표가 든 폴더도 명령에 바르게 적는다', SPAWNS, async () => {
   const file = join(root, `it's "a" $HOME \\ b.json`)
   writeFileSync(file, '{"a":"b"}')
   const line = claudeCommand(1, file).replace(/^claude /, `printf '%s\\n' `)

@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto'
-import type { ToolReply } from '@home-renderer/mcp'
+import type { ImageRequest, ToolReply } from '@home-renderer/mcp'
 import { PlatformError, type Platform } from '@home-renderer/platform'
 import { createWebPlatform } from '@home-renderer/platform/web'
 import { addEntity, applyChanges, removeEntity, updateEntity, type ElementRef, type Scene } from '@home-renderer/scene-core'
@@ -12,6 +12,7 @@ import { createBackup } from '../src/state/backup.ts'
 import { Cleanup } from '../src/state/cleanup.ts'
 import { Desk, openHome } from '../src/state/desk.ts'
 import { blankScene, documentName, listHomes, parseHome, renameHome, toDocument } from '../src/state/homes.ts'
+import type { LogEntry } from '../src/state/library-log.ts'
 import { LocalHomeSession } from '../src/state/session.ts'
 import { inTurn, leavePage, returnToPage } from '../src/state/tabs.ts'
 import { plainText } from '../src/state/names.ts'
@@ -31,13 +32,19 @@ function openTab({ patience = 400 } = {}) {
   const platform: Platform = createWebPlatform(database)
   const desk = new Desk(platform)
   desks.push(desk)
-  const state = { busy: false, using: [] as ElementRef[], write: true, events: [] as AgentEvent[] }
+  const state = { busy: false, using: [] as ElementRef[], write: true, events: [] as AgentEvent[], library: [] as LogEntry[], images: [] as ImageRequest[] }
   const connect = () => new AppConnection({
     documents: platform.documents, tab: desk.tab, open: () => {
       const session = desk.get()?.session
       return session instanceof LocalHomeSession ? session : null
     },
     activity: { busy: () => state.busy, using: () => state.using }, canWrite: () => state.write, onDone: (e) => state.events.push(e),
+    library: desk.workspace.get().library, assets: platform.assets, onLibrary: (e) => state.library.push(e),
+    // 이 시험은 브라우저가 아니라 그리지 못한다. 그림은 브라우저 시험(agent.spec.ts)에서 본다.
+    render: async (request) => {
+      state.images.push(request)
+      return { data: 'AA==', mimeType: 'image/png', width: 1, height: 1 }
+    },
   }, patience)
   let connection = connect()
   return {

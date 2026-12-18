@@ -1,15 +1,19 @@
 import {
-  ConnectionError, RequestLedger, runTool, type HomeConnection, type HomeState, type LedgerEntry, type Outcome, type Request,
+  ConnectionError, Refused, RequestLedger, runTool, type HomeConnection, type HomeState, type LedgerEntry, type Outcome, type Request,
   type ToolCall, type ToolReply,
 } from '@home-renderer/mcp'
-import { PlatformError, type DocumentStore } from '@home-renderer/platform'
+import { PlatformError, type AssetStore, type DocumentStore } from '@home-renderer/platform'
 import { applyChanges, createId, findEntity, type Scene } from '@home-renderer/scene-core'
 import { parseRecord, type AgentChange, type AgentStep } from '../state/agent-record.ts'
 import { UserError, isUnreadable } from '../state/errors.ts'
 import { cleanTitle, documentName, isHomeDocument, listHomes, uniqueTitle } from '../state/homes.ts'
 import { LocalHomeSession } from '../state/session.ts'
+import type { Library } from '../state/library.ts'
+import { LibraryLog, type LogEntry } from '../state/library-log.ts'
 import { inTurn, type Tab } from '../state/tabs.ts'
 import type { Activity } from './activity.ts'
+import { renderImage, type ImageRenderer } from './images.ts'
+import { AgentLibrary } from './library.ts'
 import { allowedKey, describeItems } from './items.ts'
 
 /** 사용자의 손이 비기를 기다리는 한도. 에이전트가 답을 기다리다 포기하기 전에 이유를 알려야 한다. */
@@ -26,23 +30,18 @@ const refusals = {
 } as const
 
 /** 약속된 오류(ConnectionProblem)에 없는 이유로 하지 않은 것 */
-export class Refusal extends Error {
-  readonly code: keyof typeof refusals
+export class Refusal extends Refused {
+  declare readonly code: keyof typeof refusals
   constructor(code: keyof typeof refusals, options?: ErrorOptions) {
-    super(refusals[code], options)
-    this.code = code
+    super(code, refusals[code], options)
   }
 }
 
 /** 에이전트의 도구 호출 하나를 처리한다. 실패도 답으로 돌려준다. */
 export async function answer(connection: AppConnection, call: ToolCall): Promise<ToolReply> {
   connection.expect(call)
-  let refusal: Refusal | undefined
-  const reply = await runTool(connection, call, (error) => {
-    if (error instanceof Refusal) refusal = error
-    else console.error(error)
-  })
-  return refusal ? { isError: true, body: { message: refusal.message, code: refusal.code } } : reply
+  // 거절(Refusal)은 runTool이 그 문구와 코드로 답한다.
+  return runTool(connection, call, (error) => console.error(error))
 }
 
 export interface AgentEvent {
@@ -65,6 +64,13 @@ export interface Host {
   canWrite(): boolean
   /** 바꾸고 저장까지 해 본 뒤에 부른다. */
   onDone(event: AgentEvent): void
+  /** 가구 라이브러리. 집과 같은 저장소에 둔다. */
+  library: Library
+  assets: AssetStore
+  /** 라이브러리를 바꾸고 저장한 뒤에 부른다. */
+  onLibrary?(entry: LogEntry): void
+  /** 기본은 drawing과 renderer-3d로 그린다. 시험은 바꿔 넣는다. */
+  render?: ImageRenderer
 }
 
 type Waiting = { wait: 'USER_BUSY' | 'SWITCHING' }
@@ -108,11 +114,26 @@ export class AppConnection implements HomeConnection {
   private isClosed = false
   private readonly host: Host
   private readonly patience: number
+  private readonly furniture: AgentLibrary
 
   constructor(host: Host, patience = PATIENCE) {
     this.host = host
     this.patience = patience
+    this.furniture = new AgentLibrary({
+      library: host.library, assets: host.assets, log: new LibraryLog(host.documents), render: host.render ?? renderImage,
+      check: () => this.check(), onChanged: (entry) => host.onLibrary?.(entry),
+    })
   }
+
+  // 가구 라이브러리는 집의 차례(inTurn)와 실행 취소 밖에 있다. library.ts가 따로 맡는다.
+  searchFurniture: HomeConnection['searchFurniture'] = (query) => this.furniture.searchFurniture(query)
+  readFurniture: HomeConnection['readFurniture'] = (id) => this.furniture.readFurniture(id)
+  furnitureVersion: HomeConnection['furnitureVersion'] = (id, pick) => this.furniture.furnitureVersion(id, pick)
+  mountElevation: HomeConnection['mountElevation'] = (version, ceiling) => this.furniture.mountElevation(version, ceiling)
+  registerFurniture: HomeConnection['registerFurniture'] = (...args) => this.furniture.registerFurniture(...args)
+  updateFurniture: HomeConnection['updateFurniture'] = (...args) => this.furniture.updateFurniture(...args)
+  addFurniturePhoto: HomeConnection['addFurniturePhoto'] = (...args) => this.furniture.addFurniturePhoto(...args)
+  renderImage: HomeConnection['renderImage'] = (request) => this.furniture.renderImage(request)
 
   /** 연결을 껐다. 기다리던 변경도 적용하지 않는다. */
   close() { this.isClosed = true }
@@ -148,7 +169,7 @@ export class AppConnection implements HomeConnection {
     await this.load()
     // 같은 요청을 처리하는 중이면 저장까지 끝난 결과를 본다.
     await this.running.get(keyOf(request))?.catch(() => {})
-    return this.recall(request)
+    return (await this.recall(request)) ?? this.furniture.find(request)
   }
 
   createHome: HomeConnection['createHome'] = (request, { name, scene }, reply) => this.mutate(request, async () => {

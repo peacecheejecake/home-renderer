@@ -7,7 +7,8 @@ import { rid, agent, clone, homeOwnedBy, patch, sound, twoRooms, type Json } fro
 describe('도구 정의', () => {
   it('이름, 설명, JSON Schema가 있고 집을 지우거나 통째로 덮어쓰는 도구는 없다', () => {
     expect(tools.map((t) => t.name)).toEqual(
-      ['list_homes', 'get_home', 'get_home_details', 'create_home', 'rename_home', 'edit_home', 'preview_edits', 'undo_edit'])
+      ['list_homes', 'get_home', 'get_home_details', 'create_home', 'rename_home', 'edit_home', 'preview_edits', 'undo_edit',
+      'search_furniture', 'get_furniture', 'register_furniture', 'update_furniture', 'add_furniture_photo', 'get_image'])
     for (const tool of tools) {
       expect(tool.description.length).toBeGreaterThan(30)
       expect(tool.jsonSchema.type).toBe('object')
@@ -16,7 +17,8 @@ describe('도구 정의', () => {
     }
     const edit = JSON.stringify(tools.find((t) => t.name === 'edit_home')!.jsonSchema)
     expect(edit).toContain('직접 바꾸라고 시킨 항목만 적는다')
-    expect(edit.length).toBeLessThan(20_000)
+    // M2-14에서 가구 편집이 더해져 늘었다. 그래도 대화마다 실리므로 더 늘지 않게 지킨다.
+    expect(edit.length).toBeLessThan(25_000)
   })
 
   it('preview_edits의 형식에도 편집 이름이 모두 있어 지어낸 이름을 보내지 않게 한다', () => {

@@ -1,5 +1,6 @@
 import { entitySchemas, kinds, roomTypes, type Kind } from '@home-renderer/scene-core'
 import { z } from 'zod'
+import { OVERWRITABLE, clearable, furnitureFields, unitInput } from './library.ts'
 
 /** 도구 하나가 받는 크기의 한도. scene-core는 이름의 길이를 제한하지 않으므로 여기서 막는다. */
 export const INPUT_LIMITS = { name: 60, label: 80, id: 200, ref: 40, edits: 50, permissions: 300, ids: 30 } as const
@@ -52,6 +53,52 @@ export const fixtureKinds = [
 ] as const
 const openingShape = { width: length(100), height: length(100), sill_height: length(0, 10_000).describe('바닥에서 아랫면까지') }
 const against = { against: side.optional().describe('뒷면을 붙일 방의 벽'), wall: wallRef.optional(), at: place.optional(), gap: length(0).optional().describe('벽에서 띄울 거리') }
+
+export const BODY_SIDES = ['left', 'right', 'front', 'back'] as const
+const alignment = z.enum(['start', 'center', 'end'])
+const turn = z.number().min(0).lt(360)
+const elevation = length(0, 20_000)
+const placementRef = id.describe('가구·빈 공간(배치)의 id나 이 요청에서 붙인 ref')
+const choose = z.record(z.string().min(1).max(100), z.union([z.number(), z.string().min(1).max(100)]))
+  .describe('{옵션 이름: 값}. 선택 옵션은 값의 이름, 치수 옵션은 mm, 모듈은 개수. 적지 않은 옵션은 기본값')
+/**
+ * 가구를 놓을 자리. 정렬의 정의는 scene-core의 placeAgainstWall, placeBeside와 같다(계획 README의 M2-14 행).
+ * 한 가지 방법만 쓴다: 벽에 붙이기(against 또는 wall), 다른 가구 옆(beside), 다른 가구 위(on), 좌표(center).
+ */
+/** 설명은 place_furniture에만 싣는다. 같은 설명을 편집마다 실으면 도구 목록이 커진다. */
+const spotFields = (described: boolean) => {
+  const d = <T extends z.ZodType>(schema: T, text: string): T => (described ? schema.describe(text) as T : schema)
+  return {
+    room: d(roomRef.optional(), '놓을 방. against와 함께 쓰거나, 혼자 쓰면 방 가운데'),
+    against: d(side.optional(), '뒷면을 붙일 방(room)의 벽 쪽'),
+    wall: d(wallRef.optional(), '뒷면을 붙일 벽. 벽의 양쪽에 방이 있으면 room도 적는다'),
+    align: d(alignment.optional(), '벽면 어디에 맞출지. center(기본)는 가운데, start는 벽면에서 벽의 start(get_home_details의 start 좌표)에 가까운 끝, end는 반대쪽 끝'),
+    from: d(side.optional(), 'align 대신: 벽면의 이쪽 끝에 맞춘다'),
+    inset: d(length(0).optional(), 'start, end, from으로 맞출 때 그 끝에서 띄울 거리'),
+    gap: d(length(0).optional(), '벽면에서 뒷면까지 띄울 거리'),
+    beside: d(z.strictObject({
+      target: d(placementRef, '기준 가구·빈 공간·설비'),
+      side: d(z.enum(BODY_SIDES), '기준의 앞면을 보고 섰을 때의 left, right, 그리고 front, back'),
+      gap: d(length(0).optional(), '기준과 띄울 거리'),
+      align: d(alignment.optional(), '왼쪽·오른쪽 면 옆이면 start(기본)는 뒷면 맞춤, end는 앞면 맞춤. 앞·뒷면 옆이면 start는 왼쪽 끝, end는 오른쪽 끝'),
+    }).optional(), '다른 가구나 설비 옆에 같은 방향으로'),
+    on: d(placementRef.optional(), '이 가구나 설비 위에 올린다. center를 안 적으면 그 가운데'),
+    center: d(point.optional(), '바닥면 중심의 좌표'),
+    rotation: d(turn.optional(), 'center나 on일 때. 0이면 앞면이 아래쪽(down), 시계 방향'),
+    elevation: d(elevation.optional(), '바닥에서 띄운 높이. 벽걸이 가구는 안 적으면 가운데가 1400mm'),
+  }
+}
+const spot = spotFields(true)
+const bareSpot = spotFields(false)
+type Spot = { [K in keyof typeof spot]?: z.infer<(typeof spot)[K]> }
+/** 자리를 정하는 방법을 몇 가지 적었는지 */
+export const spotModes = (e: Spot) => [e.against !== undefined || e.wall !== undefined, e.beside !== undefined, e.on !== undefined || e.center !== undefined].filter(Boolean).length
+const spotRule = (e: Spot) => spotModes(e) <= 1 && (e.against === undefined || e.room !== undefined)
+  && (e.align === undefined || e.from === undefined)
+  && (e.against !== undefined || e.wall !== undefined || (e.align === undefined && e.from === undefined && e.inset === undefined && e.gap === undefined))
+  && (e.rotation === undefined || e.center !== undefined || e.on !== undefined)
+const SPOT_RULE = '자리는 한 가지로 정합니다: {room, against} 또는 wall로 벽에 붙이기(align이나 from, inset, gap), beside, on(과 center), center. against는 room과 함께, rotation은 center나 on과 함께 씁니다. align과 from은 함께 쓰지 않습니다'
+const voidSize = z.strictObject({ width: length(10), depth: length(10), height: length(10) })
 
 /** 편집 하나의 형식. 사람이 말하는 수준의 편집이 앞에, 좌표로 하는 편집이 뒤에 있다. */
 const editSchemas = [
@@ -129,7 +176,7 @@ const editSchemas = [
     elevation: length(0, 20_000).optional(),
   }).describe('깊이를 바꾸면 뒷면의 자리를 지킨다'),
   z.strictObject({
-    action: z.literal('remove'), target: id.describe('방·벽·문·창·경계선·설비의 id, ref, 또는 방 이름'),
+    action: z.literal('remove'), target: id.describe('방·벽·문·창·경계선·설비·가구·빈 공간의 id, ref, 또는 방 이름'),
     with_walls: z.boolean().optional().describe('방일 때: 이 방만 쓰는 벽과 그 문·창, 설비까지 없앤다. 안 적으면 방 이름만 없어지고 벽은 남는다'),
   }).describe('벽을 지우면 그 벽의 문·창도 지워진다'),
   z.strictObject({ action: z.literal('set_ceiling_height'), height: length(1000, 20_000), level }),
@@ -140,6 +187,32 @@ const editSchemas = [
   z.strictObject({ action: z.literal('move_corner'), from: point, to: point, level }).describe('from에서 만나는 벽의 끝을 모두 to로 옮긴다. 벽이 기울 수 있다'),
   z.strictObject({ action: z.literal('split_wall'), wall: id, from: side, distance: length(1).describe('벽 중심선의 from 쪽 끝에서 나눌 곳까지') }).describe('벽 하나를 둘로 나눈다'),
   z.strictObject({ action: z.literal('find_rooms'), level }).describe('닫혔는데 방이 없는 공간마다 방을 만든다'),
+  z.strictObject({
+    action: z.literal('place_furniture'), ref, furniture: id.optional().describe('라이브러리 가구의 id(search_furniture)'), choose: choose.optional(),
+    variant: z.string().min(1).max(100).optional().describe('저장한 변형의 이름. choose 대신'),
+    void: voidSize.optional().describe('furniture 대신: 이 크기(mm)의 빈 공간을 만든다'), name: name.optional().describe('이 배치에만 붙일 이름'), ...spot,
+  }).refine((e) => (e.furniture === undefined) !== (e.void === undefined), 'furniture와 void 가운데 하나를 적습니다')
+    .refine((e) => spotRule(e) && (e.room !== undefined || spotModes(e) === 1), SPOT_RULE).refine((e) => e.choose === undefined || e.variant === undefined, 'choose와 variant 가운데 하나만 적습니다')
+    .refine((e) => e.furniture !== undefined || (e.choose === undefined && e.variant === undefined), 'choose와 variant는 furniture와 함께 씁니다')
+    .describe('라이브러리의 가구나 빈 공간을 놓는다. 좌표 없이 {room, against}, wall, beside, on으로 놓을 수 있다'),
+  z.strictObject({
+    action: z.literal('move_furniture'), placement: placementRef, toward: side.optional(), distance: length(1).optional(),
+    turn: z.union([z.literal(90), z.literal(180), z.literal(270)]).optional().describe('제자리에서 시계 방향으로 돌릴 각도'), ...bareSpot,
+  }).refine((e) => (e.toward === undefined) === (e.distance === undefined), 'toward와 distance는 함께 적습니다')
+    .refine((e) => {
+      const ways = [e.toward !== undefined, e.turn !== undefined, spotModes(e) > 0 || e.room !== undefined].filter(Boolean).length
+      return spotRule(e) && (ways === 1 || (ways === 0 && e.elevation !== undefined))
+    }, `toward+distance, turn, 자리(place_furniture와 같은 방법) 가운데 한 가지만 적습니다. 높이만 바꾸려면 elevation만 적습니다. ${SPOT_RULE}`)
+    .describe('가구나 빈 공간을 옮기거나 돌린다. 위에 얹힌 가구도 함께 움직인다'),
+  z.strictObject({
+    action: z.literal('replace_furniture'), placement: placementRef, furniture: id.optional().describe('바꿔 넣을 라이브러리 가구. 같은 가구의 다른 변형이면 그 가구의 id'),
+    choose: choose.optional(), variant: z.string().min(1).max(100).optional(), void: voidSize.optional().describe('가구 대신 이 크기의 빈 공간으로'), name: name.optional(),
+  }).refine((e) => (e.furniture === undefined) !== (e.void === undefined), 'furniture와 void 가운데 하나만 적습니다')
+    .refine((e) => e.furniture !== undefined || (e.choose === undefined && e.variant === undefined), 'choose와 variant는 furniture와 함께 씁니다')
+    .describe('놓인 가구나 빈 공간을 다른 가구, 다른 변형, 빈 공간으로 바꾼다. 자리, 회전, 높이는 그대로이고 벽에 붙은 면은 붙은 채로 둔다'),
+  z.strictObject({
+    action: z.literal('update_placement'), placement: placementRef, name: name.optional(), size: voidSize.optional().describe('빈 공간일 때만'),
+  }).refine((e) => e.name !== undefined || e.size !== undefined, 'name이나 size를 적습니다').describe('배치의 이름이나 빈 공간의 크기를 바꾼다'),
 ] as const
 
 export const editSchema = z.discriminatedUnion('action', editSchemas)
@@ -199,8 +272,9 @@ const permissions = {
     .describe('사용자가 만든 요소 가운데, 사용자가 이번에 직접 지우라고 시킨 것만 적는다'),
 }
 const edits = z.array(editSchema).min(1).max(INPUT_LIMITS.edits)
+const range = z.strictObject({ min: length(0).optional(), max: length(1).optional() }).describe('mm 범위')
 
-export const detailKinds = ['rooms', 'walls', 'openings', 'dividers', 'fixtures', 'issues'] as const
+export const detailKinds = ['rooms', 'walls', 'openings', 'dividers', 'fixtures', 'placements', 'issues'] as const
 
 export const inputSchemas = {
   list_homes: z.strictObject({}),
@@ -223,6 +297,43 @@ export const inputSchemas = {
   }),
   preview_edits: z.strictObject({ home_id: homeId, edits, ...permissions }),
   undo_edit: z.strictObject({ request_id: requestId, home_id: homeId, batch_id: id.describe('edit_home이 돌려준 batch_id, 또는 get_home의 last_batch') }),
+  search_furniture: z.strictObject({
+    text: z.string().trim().min(1).max(100).optional().describe('이름에 든 글자'),
+    category: furnitureFields.category.optional(),
+    width: range.optional(), depth: range.optional(), height: range.optional(),
+    color: z.string().trim().min(1).max(40).optional().describe('#RRGGBB면 비슷한 색, 아니면 색 옵션의 값 이름(예: 화이트)'),
+    fits: z.strictObject({ home_id: homeId, placement: id.describe('빈 공간의 id') }).optional().describe('이 빈 공간에 들어가는 가구와 조합(90도 돌린 것 포함)을 찾는다'),
+    offset: z.int().min(0).max(100_000).optional().describe('앞의 결과가 알려준 next_offset'),
+  }),
+  get_furniture: z.strictObject({ furniture_id: id.describe('search_furniture가 알려준 가구 id') }),
+  register_furniture: z.strictObject({
+    request_id: requestId, name: text(100).describe('상품 이름'), unit: unitInput,
+    ...Object.fromEntries(Object.entries(furnitureFields).map(([k, v]) => [k, v.optional()])) as { [K in keyof typeof furnitureFields]: z.ZodOptional<(typeof furnitureFields)[K]> },
+    place: z.strictObject({
+      home_id: homeId, label: text(INPUT_LIMITS.label).optional().describe('앱의 실행 취소 목록에 보일 짧은 설명'),
+      choose: choose.optional(), variant: z.string().min(1).max(100).optional(), name: name.optional(), ...bareSpot,
+    }).refine((e) => spotRule(e) && (e.room !== undefined || spotModes(e) === 1), SPOT_RULE).optional()
+      .describe('등록하면서 바로 놓는다. 길이는 mm이고 놓는 방법은 edit_home의 place_furniture와 같다. 배치가 실패해도 등록은 남는다'),
+  }),
+  update_furniture: z.strictObject({
+    request_id: requestId, furniture_id: id, unit: unitInput.optional().describe('길이가 든 항목을 적으면 꼭 적는다'), name: text(100).optional(),
+    ...Object.fromEntries(Object.entries(furnitureFields).map(([k, v]) => [k, v.optional()])) as { [K in keyof typeof furnitureFields]: z.ZodOptional<(typeof furnitureFields)[K]> },
+    clear: z.array(z.enum(clearable)).max(clearable.length).optional().describe('비울 필드'),
+    allow_overwrite: z.array(z.enum(OVERWRITABLE)).max(OVERWRITABLE.length).optional()
+      .describe('사용자가 정한 값 가운데, 사용자가 이번에 직접 바꾸라고 시킨 필드만 적는다(결과의 needs 그대로)'),
+  }),
+  add_furniture_photo: z.strictObject({
+    request_id: requestId, furniture_id: id,
+    path: z.string().min(1).max(4096).describe('이 컴퓨터에 있는 이미지 파일(PNG, JPEG, WebP, GIF, HEIC)의 절대 경로'),
+    primary: z.boolean().optional().describe('대표 사진으로 정한다. 놓을 때 이 사진이 가구와 함께 집에 들어간다'),
+  }),
+  get_image: z.strictObject({
+    home_id: homeId, view: z.enum(['plan', 'elevation', '3d']).describe('plan 평면도, elevation 입면도(방 안에서 벽 하나를 본 그림), 3d 위에서 비스듬히 본 3D'),
+    room: roomRef.optional().describe('plan이면 이 방만 그린다. elevation이면 꼭 적는다. 3d면 이 방을 보게 한다'),
+    wall: wallRef.optional().describe('elevation에서 바라볼 벽. 예: {room:"거실", side:"up"}'),
+    level, names: z.boolean().optional().describe('이름을 넣는지. 기본 true'), dimensions: z.boolean().optional().describe('치수를 넣는지. 기본 true'),
+  }).refine((i) => i.view !== 'elevation' || (i.room !== undefined && i.wall !== undefined), 'elevation에는 room과 wall을 적습니다')
+    .refine((i) => i.view === 'elevation' || i.wall === undefined, 'wall은 elevation에만 씁니다'),
 } as const
 export type ToolName = keyof typeof inputSchemas
 export type InputOf<T extends ToolName> = z.infer<(typeof inputSchemas)[T]>

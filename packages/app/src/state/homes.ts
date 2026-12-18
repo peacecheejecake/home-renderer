@@ -2,6 +2,7 @@ import {
   NewerSceneError, addEntity, applyChanges, createId, emptyScene, parseScene, type Scene,
 } from '@home-renderer/scene-core'
 import { LIBRARY_PREFIX, fromLibraryDocument } from '@home-renderer/furniture'
+import { LIBRARY_LOG, logImages } from './library-log.ts'
 import { PlatformError, type DocumentStore } from '@home-renderer/platform'
 import { parseRecord, stepImages, type AgentRecord } from './agent-record.ts'
 import { UserError, isUnreadable } from './errors.ts'
@@ -70,6 +71,7 @@ export const homeImages = ({ scene, agent }: Pick<Home, 'scene' | 'agent'>): str
  */
 export function imagesInDocument({ name, data }: { name: string; data: unknown }): string[] {
   if (name.startsWith(LIBRARY_PREFIX)) return fromLibraryDocument(data, name.slice(LIBRARY_PREFIX.length)).photos.map((p) => p.imageId)
+  if (name === LIBRARY_LOG) return logImages(data)
   if (!name.startsWith(PREFIX)) throw new Error(`${name}: 모르는 문서입니다`)
   return homeImages(parseHome(data))
 }

@@ -1,3 +1,4 @@
+import type { LogEntry } from '../state/library-log.ts'
 import { LocalHomeSession } from '../state/session.ts'
 import { agentSettings, changeAgentSettings, currentAgentSettings } from '../state/agent-settings.ts'
 import type { AgentStatus, RunningAgent } from '../state/agent.ts'
@@ -41,9 +42,13 @@ export function runAgent(desk: Desk, status: Store<AgentStatus>): RunningAgent {
       activity,
       canWrite: () => currentAgentSettings().write,
       onDone: (event) => { if (live) announce(desk, event) },
+      library: desk.workspace.get().library,
+      assets: desk.workspace.get().platform.assets,
+      onLibrary: (entry) => { if (live) announceLibrary(entry) },
     })
     const opened = openAgentLink({
       credential: agentSettings.get().credential,
+      write: currentAgentSettings().write,
       onCredential: (credential) => { if (live) changeAgentSettings({ credential }) },
       onState: (state) => { if (live) status.set(state) },
       // 껐거나 떠난 화면은 답하지 않는다. 한 일이 저장됐다면 이어받은 쪽이 같은 요청을 보고 그 결과로 답한다.
@@ -53,10 +58,13 @@ export function runAgent(desk: Desk, status: Store<AgentStatus>): RunningAgent {
         return live ? reply : silence()
       },
     })
+    // 연결 프로그램은 쓰기를 허용한 앱에만 사진 파일을 읽어 보낸다. 설정이 바뀌면 바로 알린다.
+    const unwatch = agentSettings.subscribe(() => { if (live) opened.setWrite?.(currentAgentSettings().write) })
     link = {
       link: opened,
       close() {
         live = false
+        unwatch()
         connection.close()
         opened.close()
       },
@@ -106,6 +114,13 @@ export function runAgent(desk: Desk, status: Store<AgentStatus>): RunningAgent {
       activity.stop()
     },
   }
+}
+
+const libraryActions: Record<LogEntry['action'], string> = { registered: '등록했습니다', updated: '고쳤습니다', photo: '사진을 더했습니다' }
+
+/** 에이전트가 라이브러리를 바꾼 것을 알린다. 되돌리기는 가구 창의 '에이전트가 바꾼 가구'에서 한다. */
+function announceLibrary(entry: LogEntry) {
+  notify(`${plainText(entry.agent)}: 가구 라이브러리의 ‘${plainText(entry.name)}’을(를) ${libraryActions[entry.action]}. 가구 창의 ‘에이전트가 바꾼 가구’에서 직전 내용으로 되돌릴 수 있습니다.`)
 }
 
 /** 에이전트가 바꾼 것을 알린다. 열지 않은 집이면 바로 열어 볼 수 있게 한다. */

@@ -41,6 +41,11 @@ export const connectionTexts: Record<ConnectionProblem, string> = {
   UNKNOWN_OUTCOME: '답을 받지 못해 적용됐는지 알 수 없습니다. 같은 request_id로 똑같은 요청을 다시 보냅니다. 이미 적용됐으면 두 번 적용하지 않고 그때의 결과를 돌려줍니다.',
   NOT_LAST_BATCH: '되돌릴 수 없습니다. 이미 되돌렸거나, 그 뒤에 다른 변경이 있습니다. get_home의 last_batch가 지금 되돌릴 수 있는 변경입니다. 사용자의 편집은 사용자가 앱에서 되돌립니다.',
   REQUEST_REUSED: '이 request_id는 앞서 다른 내용의 요청에 썼습니다. 적용하지 않았습니다. 새 request_id로 다시 보냅니다.',
+  FURNITURE_NOT_FOUND: '라이브러리에 그런 가구가 없습니다. search_furniture로 가구 id를 다시 확인합니다. 없으면 register_furniture로 등록합니다.',
+  FURNITURE_INVALID: '그 가구를 그대로는 쓸 수 없어 아무것도 바꾸지 않았습니다. reason을 보고 고칩니다. 빠진 치수는 update_furniture로 채우고, 조합은 get_furniture의 options와 variants에서 고릅니다.',
+  FURNITURE_UNREADABLE: '라이브러리에 저장된 그 가구가 손상되어 읽을 수 없습니다. 사용자에게 알립니다.',
+  IMAGE_UNAVAILABLE: '이미지를 만들지 못했습니다. reason을 보고, 사용자가 할 일이면 사용자에게 알립니다. 잠시 뒤 다시 보내도 됩니다.',
+  PHOTO_INVALID: '사진을 쓸 수 없어 아무것도 바꾸지 않았습니다. reason을 보고 다른 파일을 고릅니다.',
 }
 
 export const kindNames: Record<Kind, string> = {

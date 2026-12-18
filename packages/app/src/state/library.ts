@@ -24,11 +24,14 @@ function userFacing<T>(work: () => Promise<T>): Promise<T> {
  */
 export class Library {
   readonly store: LibraryStore
+  /** 라이브러리를 둔 저장소. 에이전트가 바꾼 내역(library-log.ts)도 여기에 둔다. */
+  readonly documents: DocumentStore
   /** 바뀔 때마다 커진다. */
   readonly changes = new Store(0)
   private readonly channel: BroadcastChannel | null
 
   constructor(documents: DocumentStore, shared: boolean) {
+    this.documents = documents
     const inner = documentLibraryStore(documents)
     this.store = {
       list: () => userFacing(() => inner.list()),

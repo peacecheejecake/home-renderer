@@ -11,12 +11,15 @@ export type LinkState =
 
 export interface AgentLink {
   pair(code: string): void
+  /** 사용자가 쓰기 허용을 바꿨다. 대역은 없을 수 있다. */
+  setWrite?(write: boolean): void
   close(): void
 }
 
 export interface LinkOptions {
   url?: string
   credential: string | null
+  write?: boolean
   onCredential(credential: string | null): void
   onState(state: LinkState): void
   handle(call: ToolCall): Promise<ToolReply>

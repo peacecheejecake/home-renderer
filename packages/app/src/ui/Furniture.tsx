@@ -14,6 +14,7 @@ import { mountElevation } from '../state/library-sync.ts'
 import { useStore } from '../state/store.ts'
 import type { Workspace } from '../state/desk.ts'
 import { NumberField } from './fields.tsx'
+import { LibraryChanges } from './LibraryChanges.tsx'
 import { ImageColorPicker } from './Photos.tsx'
 import { Modal } from './Modal.tsx'
 import { notify, notifyError } from './toasts.tsx'
@@ -35,6 +36,7 @@ type Page =
   | { type: 'pick'; itemId: string }
   | { type: 'space' }
   | { type: 'import'; plan: ImportPlan; choices: Map<string, ImportChoice> }
+  | { type: 'agent' }
 
 /** 고른 것을 놓을 때 넘기는 것. elevation은 바닥에서의 높이다. */
 export type PlaceRequest =
@@ -177,6 +179,7 @@ export function FurnitureDialog({ workspace, files, task, ceiling, onPlace, onRe
               {task.type === 'place' && <button type="button" onClick={() => setPage({ type: 'space' })}>빈 공간 놓기</button>}
               <button type="button" disabled={busy || items.length === 0} onClick={() => void exportAll()}>라이브러리 내보내기</button>
               <button type="button" disabled={busy} onClick={() => void importFile()}>파일에서 불러오기</button>
+              <button type="button" onClick={() => setPage({ type: 'agent' })}>에이전트가 바꾼 가구</button>
             </div>
             <FurnitureList items={items} broken={state.broken} photos={photos ?? undefined}
               onOpen={(item) => setPage({ type: 'pick', itemId: item.id })} onNew={() => setPage({ type: 'form', itemId: undefined })} />
@@ -210,6 +213,7 @@ export function FurnitureDialog({ workspace, files, task, ceiling, onPlace, onRe
               else onReplace(picked.version, 0)
             }} />
         )}
+        {page.type === 'agent' && <LibraryChanges library={library} />}
         {page.type === 'space' && (
           <SpaceForm submitLabel="놓을 자리 고르기" onCancel={() => setPage({ type: 'list' })}
             onCreate={(space) => onPlace({ type: 'void', size: space.size, name: space.name })} />

@@ -5,11 +5,11 @@ import type { ToolReply } from './connection.ts'
 import type { RunContext } from './edits.ts'
 import { fixtureReport, newFixtureProblems } from './fixtures.ts'
 import { planOf, roomSize } from './plan.ts'
-import { fixtureSummary, issueReport, kindOf, openingSummary } from './summary.ts'
+import { fixtureSummary, issueReport, kindOf, openingSummary, placementClearance, placementSummary } from './summary.ts'
 import { cut, skipTexts } from './text.ts'
 
 /** 결과에 넣는 수. 나머지는 수로만 알린다. */
-const MAX = { changes: 30, skipped: 20, needs: 150, newIssues: 10, oldIssues: 3, created: 60, rooms: 30, notes: 10 } as const
+const MAX = { furniture: 10, changes: 30, skipped: 20, needs: 150, newIssues: 10, oldIssues: 3, created: 60, rooms: 30, notes: 10 } as const
 
 type Data = Record<string, unknown>
 
@@ -64,8 +64,28 @@ function describe(scene: Scene, kind: Kind, id: string): Data {
     const { name, kind: type, room, front } = fixtureSummary(scene, findEntity(scene, kind, id)!)
     return { name, type, room, front }
   }
+  if (kind === 'placements') {
+    const { name, type, room } = placementSummary(scene, findEntity(scene, kind, id)!)
+    return { name, type, room }
+  }
   const entity = findEntity(scene, kind, id)!
   return 'name' in entity ? { name: cut(entity.name) } : {}
+}
+
+/**
+ * 놓거나 옮긴 가구의 최종 자리, 네 면의 간격, 부딪히는 것. 상대 위치로 놓은 에이전트가 결과를 다시 읽지 않고 확인한다.
+ * 새로 생긴 문제는 new_issues에도 있다.
+ */
+function furnitureReport(after: Scene, result: BatchResult, refs: ReadonlyMap<string, string>): Data {
+  const ids = [...new Set(result.applied.filter((a) => a.kind === 'placements' && a.type !== 'removed').map((a) => a.id))]
+  const placed = ids.flatMap((id) => {
+    const placement = findEntity(after, 'placements', id)
+    if (!placement) return []
+    const { name, type, furniture_id, room, center, elevation, width, depth, height, front } = placementSummary(after, placement)
+    return [{ id, ...(refs.has(id) && { ref: refs.get(id) }), name, type, ...(furniture_id !== undefined && { furniture_id }), room, center, elevation, rotation: placement.rotation, front, size: { width, depth, height }, ...placementClearance(after, placement) }]
+  })
+  if (placed.length === 0) return {}
+  return { furniture: placed.slice(0, MAX.furniture), ...(placed.length > MAX.furniture && { furniture_total: placed.length }) }
 }
 
 type Skipped = Skip & { edit: number }
@@ -109,7 +129,8 @@ export function editReply({ before, after, result, context, batchId, isPreview }
   const changes = result.applied.filter((a) => a.type !== 'added').toSorted((a, b) => Number(isFollower(a)) - Number(isFollower(b)))
   const rooms = roomChanges(before, after)
   const refs = new Map([...context.refs].map(([ref, { id }]) => [id, ref]))
-  const created = context.created.filter((c) => findEntity(after, c.kind, c.id))
+  // 가구 사본은 놓은 가구(placements)를 따라 들어간 것이라 따로 알리지 않는다.
+  const created = context.created.filter((c) => c.kind !== 'furnitureVersions' && findEntity(after, c.kind, c.id))
   const { appeared, resolved, remaining } = result.issues
   const notes = newFixtureProblems(before, after)
   const unknown = unknownPermissions(before, after, context.allow)
@@ -136,6 +157,7 @@ export function editReply({ before, after, result, context, batchId, isPreview }
         return { edit, kind, id, ...(refs.has(id) && { ref: refs.get(id) }), ...describe(after, kind, id) }
       }), ...(created.length > MAX.created && { created_total: created.length }) }),
       ...(rooms.length > 0 && { rooms: rooms.slice(0, MAX.rooms), ...(rooms.length > MAX.rooms && { rooms_total: rooms.length }) }),
+      ...furnitureReport(after, result, refs),
       ...(changes.length > 0 && { changes: changes.slice(0, MAX.changes).map((c) => change(after, before, c)), ...(changes.length > MAX.changes && { changes_total: changes.length }) }),
       ...skippedReport(before, skipped),
       ...(appeared.length > 0 && { new_issues: issueReport(after, appeared, MAX.newIssues) }),

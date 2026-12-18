@@ -10,6 +10,9 @@ importers:
 
   packages/app:
     dependencies:
+      '@home-renderer/drawing':
+        specifier: workspace:*
+        version: link:../drawing
       '@home-renderer/editor-2d':
         specifier: workspace:*
         version: link:../editor-2d

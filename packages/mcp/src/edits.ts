@@ -1,5 +1,5 @@
 import {
-  SceneError, bodyOutline, createId, distance, faceContains, findEntity, interiorPoint, isUserOwned, joinPoint, kinds, openingPosition, openingSpan, runEdits, wallHeight,
+  SceneError, bodyOutline, carryStacked, placeAgainstWall, placeBeside, stackElevation, type FurnitureVersion, type RelativePlacement, createId, distance, faceContains, findEntity, interiorPoint, isUserOwned, joinPoint, kinds, openingPosition, openingSpan, runEdits, wallHeight,
   type Actor, type Edit, type Editor, type EntityPatch, type FaceOutline, type Fixture, type Kind, type LineKind, type LineRef, type Opening,
   type Permissions, type Point, type Room, type Scene, type Size, type Skip, type Wall,
 } from '@home-renderer/scene-core'
@@ -32,13 +32,21 @@ export interface RunContext {
   edit: number
   /** 실패한 편집이 남긴 안내 자료 */
   problem: SceneError | null
+  furniture: FurnitureSupply
 }
 
-export function newContext(actor: Actor, { overwrite = [], remove = [] }: Permissions, refused: ReadonlyMap<number, Skip> = new Map()): RunContext {
+/** 가구 편집이 쓰는 것. 라이브러리는 기다림이 필요해서, 놓을 사본은 실행하기 전에 편집 순서별로 구해 둔다. */
+export interface FurnitureSupply {
+  versions: ReadonlyMap<number, FurnitureVersion>
+  mountElevation(version: FurnitureVersion, ceiling: number): number
+}
+export const NO_FURNITURE: FurnitureSupply = { versions: new Map(), mountElevation: () => 0 }
+
+export function newContext(actor: Actor, { overwrite = [], remove = [] }: Permissions, refused: ReadonlyMap<number, Skip> = new Map(), furniture = NO_FURNITURE): RunContext {
   return {
     // 요청 도중에 허용이 늘면 뒤의 편집이 사용자 값을 말없이 바꾸므로, 실수로도 더할 수 없게 얼린다.
     actor, allow: Object.freeze({ overwrite: Object.freeze([...overwrite]), remove: Object.freeze([...remove]) }),
-    refused, refs: new Map(), skipped: [], created: [], notes: [], edit: 0, problem: null,
+    refused, refs: new Map(), skipped: [], created: [], notes: [], edit: 0, problem: null, furniture,
   }
 }
 
@@ -69,11 +77,11 @@ const NAMES: Record<Side, string> = { left: '왼쪽(left)', right: '오른쪽(ri
  * count는 시험에서 세는 쪽이 틀린 경우를 만들 때만 바꾼다.
  */
 export function execute(
-  scene: Scene, edits: readonly ToolEdit[], { actor, label, allow }: { actor: Actor; label: string; allow: Permissions }, count = missingPermissions,
+  scene: Scene, edits: readonly ToolEdit[], { actor, label, allow, furniture = NO_FURNITURE }: { actor: Actor; label: string; allow: Permissions; furniture?: FurnitureSupply }, count = missingPermissions,
 ) {
   const refused = new Map<number, Skip>()
   for (;;) {
-    const context = newContext(actor, allow, refused)
+    const context = newContext(actor, allow, refused, furniture)
     const ran = runEdits(scene, { actor, label, allow: context.allow, id: createId() }, compile(edits, context, count))
     const halves = ran.ok ? ran.result.skipped.filter((s) => isBlocked(s) && COMPOSITE.includes(edits[s.edit]!.action) && !refused.has(s.edit)) : []
     if (halves.length === 0) return { ran, context }
@@ -119,7 +127,7 @@ export function compile(edits: readonly ToolEdit[], context: RunContext, count =
  * 일부만 되면 설비가 벽에 묻히는 것처럼 어중간하게 남으므로 전부 하거나 전부 하지 않는다.
  */
 const COMPOSITE: readonly ToolEdit['action'][] = [
-  'add_room', 'split_room', 'join_rooms', 'update_wall', 'remove', 'update_opening', 'move_fixture', 'update_fixture',
+  'add_room', 'split_room', 'join_rooms', 'update_wall', 'remove', 'update_opening', 'move_fixture', 'update_fixture', 'move_furniture',
 ]
 
 /** 서로 상관없는 값은 따로 실행한다. 사용자가 이름을 정해 두었다고 크기까지 못 바꾸지 않게 한다. */
@@ -148,7 +156,7 @@ function missingPermissions(edit: ToolEdit, scene: Scene, context: RunContext): 
   let needs = merge([])
   let first: Skip | null = null
   for (let round = 0; round < 10; round++) {
-    const trial: RunContext = { ...newContext(context.actor, merge([context.allow, needs])), refs: new Map(context.refs), edit: context.edit }
+    const trial: RunContext = { ...newContext(context.actor, merge([context.allow, needs]), new Map(), context.furniture), refs: new Map(context.refs), edit: context.edit }
     const done = runEdits(scene, { actor: context.actor, label: '', allow: trial.allow }, [(editor) => {
       try { run(edit, editor, trial) } catch (error) {
         if (error instanceof SceneError) trial.problem = error
@@ -810,12 +818,12 @@ function updateOpening(editor: Editor, context: RunContext, e: EditOf<'update_op
 function remove(editor: Editor, context: RunContext, e: EditOf<'remove'>) {
   const { scene } = editor
   const text = e.target
-  const removable = ['rooms', 'walls', 'openings', 'dividers', 'fixtures'] as const
+  const removable = ['rooms', 'walls', 'openings', 'dividers', 'fixtures', 'placements'] as const
   const ref = context.refs.get(text)
   const id = ref?.id ?? text
   const kind = removable.find((k) => findEntity(scene, k, id))
-  if (!kind && ['levels', 'placements', 'photos'].some((k) => findEntity(scene, k as Kind, id))) {
-    throw new EditProblem('층, 가구, 사진은 지울 수 없습니다. 사용자가 앱에서 직접 합니다.')
+  if (!kind && ['levels', 'photos', 'furnitureVersions'].some((k) => findEntity(scene, k as Kind, id))) {
+    throw new EditProblem('층, 사진, 가구 정보는 지울 수 없습니다. 사용자가 앱에서 직접 합니다.')
   }
   const target = kind ? { kind, id } : { kind: 'rooms' as const, id: findRoom(editor, context, text).id }
   if (!e.with_walls) return editor.remove(target.kind, target.id)
@@ -940,7 +948,147 @@ const handlers: Handlers = {
     editor.splitWall(id, isStart ? e.distance : span.length - e.distance, createId())
   },
   find_rooms: (e, editor) => editor.detectRooms(findLevel(editor, e.level)),
+  place_furniture: (e, editor, context) => {
+    const id = createId()
+    if (e.void) {
+      const spot = findSpot(editor, context, e, e.void)
+      editor.add('placements', {
+        id, levelId: spot.levelId, name: e.name ?? '빈 공간', item: { type: 'void' }, size: e.void,
+        position: { ...spot.position, elevation: e.elevation ?? spot.elevation ?? 0 }, rotation: spot.rotation,
+      })
+    } else {
+      const version = versionFor(context)
+      const spot = findSpot(editor, context, e, version.size)
+      const ceiling = findEntity(editor.scene, 'levels', spot.levelId)!.ceilingHeight
+      const elevation = e.elevation ?? spot.elevation ?? context.furniture.mountElevation(version, ceiling)
+      editor.place(version, { id, levelId: spot.levelId, position: { ...spot.position, elevation }, rotation: spot.rotation, ...(e.name !== undefined && { name: e.name }) })
+    }
+    label(context, e.ref, 'placements', id)
+  },
+  move_furniture: (e, editor, context) => moveFurniture(editor, context, e),
+  replace_furniture: (e, editor, context) => {
+    const { id } = findElement(editor, context, e.placement, ['placements'] as const)
+    editor.replace(id, e.void ? { void: e.void } : { version: versionFor(context) }, e.name)
+  },
+  update_placement: (e, editor, context) => {
+    const { id } = findElement(editor, context, e.placement, ['placements'] as const)
+    const placement = findEntity(editor.scene, 'placements', id)!
+    if (e.size && placement.item.type !== 'void') throw new EditProblem('가구의 크기는 바꿀 수 없습니다. replace_furniture로 다른 변형이나 가구를 고릅니다.')
+    editor.update('placements', id, given({ name: e.name, size: e.size }))
+  },
 }
+
+// ---- 가구 ----
+
+function versionFor(context: RunContext): FurnitureVersion {
+  const version = context.furniture.versions.get(context.edit)
+  // 도구가 실행하기 전에 구해 둔다(tools.ts). 없으면 부르는 쪽의 잘못이다.
+  if (!version) throw new Error(`편집 ${context.edit}의 가구 사본을 구해 두지 않았습니다`)
+  return version
+}
+
+type SpotInput = Pick<EditOf<'place_furniture'>, 'room' | 'against' | 'wall' | 'align' | 'from' | 'inset' | 'gap' | 'beside' | 'on' | 'center' | 'rotation'>
+interface Spot { levelId: string; position: Point; rotation: number; elevation?: number }
+
+const RELATIVE_NOTES: Record<RelativePlacement['notes'][number]['code'], string> = {
+  TOO_WIDE: '가구가 벽면보다 넓어 벽면 밖으로 나갑니다. 다른 벽에 놓거나 작은 변형을 고릅니다.',
+  NO_ROOM: '띄울 거리를 둘 자리가 없어 벽면 끝에 맞췄습니다.',
+  HITS_WALL: '놓은 자리가 벽과 겹칩니다. 결과의 gaps와 conflicts를 보고 옮깁니다.',
+}
+/** 상대 위치의 알릴 것을 결과에 남긴다. scene-core의 문장에는 요소 id가 들어 있어 이 도구의 문장으로 바꾼다. */
+function noteRelative(context: RunContext, placed: RelativePlacement) {
+  for (const { code } of placed.notes) context.notes.push({ edit: context.edit, note: RELATIVE_NOTES[code], code })
+}
+
+/** 가구를 놓을 자리. 계산은 scene-core가 한다. selfId는 옮기는 가구 자신이다. */
+function findSpot(editor: Editor, context: RunContext, e: SpotInput, size: Pick<Size, 'width' | 'depth'>, selfId?: string): Spot {
+  const { scene } = editor
+  const target = (text: string) => {
+    const found = findElement(editor, context, text, ['placements', 'fixtures'] as const)
+    if (found.id === selfId) throw new EditProblem('옮기는 가구 자신을 기준으로 삼을 수 없습니다.')
+    return findEntity(scene, found.kind, found.id)!
+  }
+  if (e.against !== undefined || e.wall !== undefined) {
+    const { span } = e.against !== undefined ? findSide(editor, context, e.room!, e.against, typeof e.wall === 'string' ? e.wall : e.wall?.id) : findSpan(editor, context, e.wall!)
+    const wall = span.parts.find((p) => p.kind === 'walls')
+    if (!wall) throw new EditProblem('여기에는 벽이 없고 경계선만 있습니다. 가구는 벽에만 붙일 수 있습니다.')
+    const roomId = e.room !== undefined ? findRoom(editor, context, e.room).id : undefined
+    const near = pointAt(span, span.length / 2)
+    const request = { wallId: wall.id, ...(roomId !== undefined && { roomId }), near, size, gap: e.gap ?? 0, inset: e.inset ?? 0 }
+    let align = e.align ?? 'center'
+    if (e.from !== undefined) {
+      // 벽면 조각의 start 쪽에 맞춘 자리와 end 쪽에 맞춘 자리 중 from 쪽에 있는 것을 고른다.
+      const [a, b] = (['start', 'end'] as const).map((which) => placeAgainstWall(scene, { ...request, align: which }).position)
+      const d = VECTORS[e.from]
+      const lean = (a!.x - b!.x) * d.x + (a!.y - b!.y) * d.y
+      if (Math.abs(lean) < 1) throw new EditProblem(`이 벽은 ${NAMES[e.from]} 방향으로 끝이 없습니다. from 대신 align을 씁니다.`)
+      align = lean > 0 ? 'start' : 'end'
+    }
+    const placed = placeAgainstWall(scene, { ...request, align })
+    noteRelative(context, placed)
+    return { levelId: findEntity(scene, 'walls', wall.id)!.levelId, position: placed.position, rotation: placed.rotation }
+  }
+  if (e.beside) {
+    const base = target(e.beside.target)
+    const placed = placeBeside(scene, { targetId: base.id, side: e.beside.side, size, gap: e.beside.gap ?? 0, ...(e.beside.align && { align: e.beside.align }) })
+    noteRelative(context, placed)
+    return { levelId: base.levelId, position: placed.position, rotation: placed.rotation }
+  }
+  if (e.on !== undefined) {
+    const base = target(e.on)
+    const position = e.center ?? { x: base.position.x, y: base.position.y }
+    const rotation = e.rotation ?? base.rotation
+    const elevation = stackElevation(scene, base.id, { position, rotation, size })
+    if (elevation === null) throw new EditProblem('그 자리는 아래 가구와 겹치지 않아 올릴 수 없습니다. center를 아래 가구 위로 옮깁니다.')
+    return { levelId: base.levelId, position, rotation, elevation }
+  }
+  if (e.center) {
+    const levelId = e.room !== undefined ? findRoom(editor, context, e.room).levelId : findLevel(editor, undefined)
+    return { levelId, position: e.center, rotation: e.rotation ?? 0 }
+  }
+  const room = findRoom(editor, context, e.room!)
+  const { face } = faceOf(editor, room)
+  const inside = interiorPoint(face)
+  if (!inside) throw new EditProblem('방의 가운데를 찾지 못했습니다. center로 자리를 적습니다.')
+  const xs = face.outline.map((p) => p.x)
+  const ys = face.outline.map((p) => p.y)
+  const middle = { x: Math.round((Math.min(...xs) + Math.max(...xs)) / 2) + 0, y: Math.round((Math.min(...ys) + Math.max(...ys)) / 2) + 0 }
+  // ㄱ자 방이면 감싸는 사각형의 가운데가 방 밖일 수 있다.
+  return { levelId: room.levelId, position: faceContains(face, middle) ? middle : { x: Math.round(inside.x) + 0, y: Math.round(inside.y) + 0 }, rotation: 0 }
+}
+
+function moveFurniture(editor: Editor, context: RunContext, e: EditOf<'move_furniture'>) {
+  const { scene } = editor
+  const { id } = findElement(editor, context, e.placement, ['placements'] as const)
+  const placement = findEntity(scene, 'placements', id)!
+  let position = placement.position
+  let rotation = placement.rotation
+  if (e.toward !== undefined) {
+    const d = VECTORS[e.toward]
+    position = { ...position, x: position.x + d.x * e.distance!, y: position.y + d.y * e.distance! }
+  } else if (e.turn !== undefined) {
+    rotation = (rotation + e.turn) % 360
+  } else if (spotModesOf(e) || e.room !== undefined) {
+    const spot = findSpot(editor, context, e, placement.size, id)
+    if (spot.levelId !== placement.levelId) throw new EditProblem('다른 층으로는 옮길 수 없습니다.')
+    position = { ...spot.position, elevation: spot.elevation ?? position.elevation }
+    rotation = spot.rotation
+  }
+  if (e.elevation !== undefined) position = { ...position, elevation: e.elevation }
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  // 위에 얹힌 가구는 scene-core가 계산한 대로 함께 옮긴다(moveWithStacked와 같은 계산).
+  const carried = carryStacked(scene, id, { position, rotation })
+  const patch = given({ position: same(position, placement.position) ? undefined : position, rotation: rotation === placement.rotation ? undefined : rotation })
+  if (Object.keys(patch).length === 0) return
+  editor.update('placements', id, patch)
+  for (const body of carried) {
+    const current = findEntity(editor.scene, 'placements', body.id)!
+    const more = given({ position: same(body.position, current.position) ? undefined : body.position, rotation: body.rotation === current.rotation ? undefined : body.rotation })
+    if (Object.keys(more).length > 0) editor.update('placements', body.id, more)
+  }
+}
+
+const spotModesOf = (e: SpotInput) => e.against !== undefined || e.wall !== undefined || e.beside !== undefined || e.on !== undefined || e.center !== undefined
 
 /** 설비가 놓인 방의 id */
 function roomAround(editor: Editor, fixtureId: string): string {
@@ -949,4 +1097,21 @@ function roomAround(editor: Editor, fixtureId: string): string {
   const room = [...plan.rooms].find(([face]) => faceContains(face, position))?.[1][0]
   if (!room) throw new EditProblem('설비가 방 안에 있지 않습니다. room에 어느 방의 벽인지 적습니다.', roomList(editor.scene))
   return room.id
+}
+
+// ---- 이미지 ----
+
+/** 편집 밖에서 방과 벽을 찾는다(get_image). 하나로 정해지지 않으면 EditProblem을 던진다. */
+export function findForImage(scene: Scene, input: { room?: string | undefined; wall?: WallRef | undefined; level?: string | undefined }) {
+  const editor = { scene } as Editor
+  const context = newContext({ type: 'user' }, {})
+  const room = input.room === undefined ? undefined : findRoom(editor, context, input.room)
+  const levelId = room?.levelId ?? findLevel(editor, input.level)
+  if (input.wall === undefined) return { levelId, room, wall: undefined }
+  const ref = typeof input.wall === 'string' || input.room === undefined || input.wall.room !== undefined || input.wall.between !== undefined
+    ? input.wall : { ...input.wall, room: input.room }
+  const { span } = findSpan(editor, context, ref)
+  const wall = span.parts.find((p) => p.kind === 'walls')
+  if (!wall) throw new EditProblem('여기에는 벽이 없고 경계선만 있습니다. 입면도는 벽을 봅니다.')
+  return { levelId, room, wall: { id: wall.id, at: pointAt(span, span.length / 2) } }
 }

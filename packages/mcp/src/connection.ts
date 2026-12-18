@@ -1,9 +1,18 @@
 import type { Actor, Batch, Scene } from '@home-renderer/scene-core'
+import type { LibraryConnection } from './library.ts'
+
+/** 에이전트에게 보여줄 그림. 내용(base64)은 body와 따로 보내며 처리한 요청의 기록에는 남기지 않는다. */
+export interface ToolImage {
+  data: string
+  mimeType: 'image/png' | 'image/jpeg'
+}
 
 /** 도구의 결과. body는 JSON으로 그대로 보낸다. 안내 문구(message, next)와 집에 적힌 글(name 등)은 서로 다른 필드에 있다. */
 export interface ToolReply {
   isError: boolean
   body: { message: string } & Record<string, unknown>
+  /** 평면도, 입면도, 3D 이미지 */
+  images?: ToolImage[]
 }
 
 /** 집을 바꾸는 요청 하나 */
@@ -58,7 +67,7 @@ export interface EditStep {
  *   또 적용하지 않고 저장이 됐는지 확인한 뒤 답한다. findRequest도 마찬가지다.
  * - 할 수 없으면 ConnectionError를 던진다. 도구가 안내 문구로 바꾼다.
  */
-export interface HomeConnection {
+export interface HomeConnection extends LibraryConnection {
   listHomes(): Promise<HomeInfo[]>
   /** 없는 집이면 null */
   readHome(homeId: string): Promise<HomeState | null>
@@ -92,12 +101,38 @@ export type ConnectionProblem =
   /** 그 묶음이 마지막 변경이 아니라서 되돌릴 수 없다. */
   | 'NOT_LAST_BATCH'
   | 'REQUEST_REUSED'
+  /** 라이브러리에 그런 가구가 없다. */
+  | 'FURNITURE_NOT_FOUND'
+  /** 라이브러리의 가구를 그대로는 쓸 수 없다(고를 수 없는 조합, 빠진 치수, 형식). message에 이유가 있다. */
+  | 'FURNITURE_INVALID'
+  /** 라이브러리의 저장된 가구가 손상되어 읽을 수 없다. */
+  | 'FURNITURE_UNREADABLE'
+  /** 이미지를 만들 수 없다. message에 이유가 있다. */
+  | 'IMAGE_UNAVAILABLE'
+  /** 사진 파일을 쓸 수 없다. message에 이유가 있다. */
+  | 'PHOTO_INVALID'
 
 export class ConnectionError extends Error {
   readonly code: ConnectionProblem
-  constructor(code: ConnectionProblem, message: string = code) {
+  /** 안내 문구 뒤에 붙일 이유. 집이나 라이브러리에 적힌 글(이름, 비고 등)을 넣지 않는다. 에이전트가 보낸 입력의 경로와 값은 넣어도 된다. */
+  readonly reason: string | undefined
+  constructor(code: ConnectionProblem, message: string = code, reason?: string) {
     super(message)
     this.name = 'ConnectionError'
+    this.code = code
+    this.reason = reason
+  }
+}
+
+/**
+ * 구현하는 쪽(앱)이 약속된 코드(ConnectionProblem) 밖의 이유로 하지 않은 것. message는 에이전트에게 그대로 보인다.
+ * 등록하고 바로 놓기처럼 한 도구가 두 일을 할 때, 뒤의 일이 이렇게 거절돼도 앞의 결과를 함께 알리려고 따로 둔다.
+ */
+export class Refused extends Error {
+  readonly code: string
+  constructor(code: string, message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'Refused'
     this.code = code
   }
 }

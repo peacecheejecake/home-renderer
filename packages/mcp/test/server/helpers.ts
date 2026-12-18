@@ -62,14 +62,14 @@ export async function until<T>(get: () => T | undefined | null | false, what = '
 }
 
 /** 앱 대신 붙는 쪽. 집은 메모리에 있다. */
-export function openApp({ credential = null, connection = new MemoryConnection(), handle, url = URL_APP }: {
-  credential?: string | null; connection?: MemoryConnection; handle?: (call: ToolCall) => Promise<ToolReply>; url?: string
+export function openApp({ credential = null, connection = new MemoryConnection(), handle, url = URL_APP, write }: {
+  credential?: string | null; connection?: MemoryConnection; handle?: (call: ToolCall) => Promise<ToolReply>; url?: string; write?: boolean
 } = {}) {
   const states: LinkState[] = []
   const credentials: (string | null)[] = []
   const calls: ToolCall[] = []
   const link = openAgentLink({
-    url, credential,
+    url, credential, ...(write !== undefined && { write }),
     onCredential: (value) => credentials.push(value),
     onState: (state) => states.push(state),
     handle: (call) => {

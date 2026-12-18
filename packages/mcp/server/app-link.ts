@@ -5,6 +5,7 @@ import type { ToolReply } from '../src/connection.ts'
 import { MAX_MESSAGE, REPLACED, type FromApp, type FromProgram, type PairingProblem } from '../src/link/protocol.ts'
 import { connectionTexts } from '../src/text.ts'
 import { tools, type ToolCall } from '../src/tools.ts'
+import { readPhoto } from './files.ts'
 import { Pairing } from './pairing.ts'
 import type { Store } from './store.ts'
 
@@ -62,6 +63,8 @@ export class AppLink {
   readonly #waiting = new Map<WebSocket, Waiting>()
   readonly #streams = new WeakMap<WebSocket, Socket>()
   readonly #alive = new WeakSet<WebSocket>()
+  /** 앱이 알린 쓰기 허용. 알리지 않았으면 허용하지 않은 것으로 본다. */
+  readonly #writable = new WeakMap<WebSocket, boolean>()
   readonly #calls = new Map<number, { socket: WebSocket; finish(reply: ToolReply): void; isReadOnly: boolean }>()
   readonly #heartbeat: NodeJS.Timeout
   #app: App | null = null
@@ -115,7 +118,20 @@ export class AppLink {
     if (this.#app) send(this.#app.socket, { type: 'agents', agents })
   }
 
-  call(call: ToolCall, signal: AbortSignal): Promise<ToolReply> {
+  async call(call: ToolCall, signal: AbortSignal): Promise<ToolReply> {
+    if (call.tool !== 'add_furniture_photo') return this.#send(call, signal)
+    // 파일은 쓰기를 허용한 앱이 붙어 있을 때만 읽는다. 읽은 내용은 앱으로만 간다.
+    this.#checkCredential()
+    const app = this.#app
+    if (app && this.#writable.get(app.socket) !== true) return failure(connectionTexts.READ_ONLY, 'READ_ONLY')
+    if (!app) return this.#send(call, signal)
+    const path = (call.input as { path?: unknown } | null)?.path
+    const read = typeof path === 'string' ? await readPhoto(path) : { ok: false as const, reason: 'path를 적습니다.' }
+    if (!read.ok) return failure(`${connectionTexts.PHOTO_INVALID} 이유: ${read.reason}`, 'PHOTO_INVALID')
+    return this.#send({ ...call, files: [read.file] }, signal)
+  }
+
+  #send(call: ToolCall, signal: AbortSignal): Promise<ToolReply> {
     // 보내기 전에 이미 그만두었다. 이 답은 아무도 받지 않는다.
     if (signal.aborted) return Promise.resolve(failure(texts.lost, 'UNAVAILABLE'))
     this.#checkCredential()
@@ -177,11 +193,14 @@ export class AppLink {
       const waiting = this.#waiting.get(socket)
       if (message?.type === 'hello' && waiting?.saidHello === false) {
         waiting.saidHello = true
+        this.#writable.set(socket, message.write === true)
         if (message.credential !== null && this.#store.isApp(message.credential)) this.#welcome({ socket, credential: message.credential })
         else this.#askCode(socket, message.credential === null ? null : 'revoked')
       } else if (message?.type === 'pair' && waiting?.saidHello !== false) {
         // 짝지은 뒤에 또 온 코드는 두 번 누른 것이므로 넘긴다.
         if (waiting) this.#pair(socket, message.code)
+      } else if (message?.type === 'mode' && waiting?.saidHello !== false) {
+        this.#writable.set(socket, message.write)
       } else if (message?.type === 'reply' && waiting?.saidHello !== false) {
         const call = this.#calls.get(message.id)
         // 이어받은 뒤에 온 앞 앱의 답은 버린다.
@@ -260,11 +279,15 @@ function parse(data: RawData): FromApp | null {
   try { value = JSON.parse(String(data)) } catch { return null }
   if (value === null || typeof value !== 'object') return null
   switch (value.type) {
-    case 'hello': return value.credential === null || typeof value.credential === 'string' ? value as FromApp : null
+    case 'hello': return (value.credential === null || typeof value.credential === 'string') && (value.write === undefined || typeof value.write === 'boolean') ? value as FromApp : null
+    case 'mode': return typeof value.write === 'boolean' ? value as FromApp : null
     case 'pair': return typeof value.code === 'string' ? value as FromApp : null
     case 'reply': {
       const reply = value.reply as ToolReply | null | undefined
-      return typeof value.id === 'number' && typeof reply?.isError === 'boolean' && typeof reply.body?.message === 'string' ? value as FromApp : null
+      const images = reply?.images
+      const isImages = images === undefined || (Array.isArray(images) && images.every((i: { data?: unknown; mimeType?: unknown } | null) =>
+        typeof i?.data === 'string' && (i.mimeType === 'image/png' || i.mimeType === 'image/jpeg')))
+      return typeof value.id === 'number' && typeof reply?.isError === 'boolean' && typeof reply.body?.message === 'string' && isImages ? value as FromApp : null
     }
     default: return null
   }
