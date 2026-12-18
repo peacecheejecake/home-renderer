@@ -1,0 +1,8 @@
+import react from '@vitejs/plugin-react'
+import { defineConfig } from 'vite'
+
+export default defineConfig({
+  plugins: [react()],
+  server: { host: '127.0.0.1', port: Number(process.env.PORT ?? 5307), strictPort: true },
+  cacheDir: `../node_modules/.vite-${process.env.PORT ?? 5307}`,
+})
