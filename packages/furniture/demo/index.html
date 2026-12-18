@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>furniture 데모</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { margin: 0; background: #f3f4f6; }
+      .demo { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 12px; padding: 12px; min-height: 100dvh; box-sizing: border-box; }
+      .demo > * { background: #fff; border-radius: 10px; padding: 12px; min-width: 0; }
+      .demo-bar { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font: 14px system-ui, sans-serif; }
+      .demo-bar button { min-height: 40px; padding: 0 10px; font: inherit; }
+      @media (max-width: 720px) { .demo { grid-template-columns: minmax(0, 1fr); padding: 6px; gap: 6px; } }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./main.tsx"></script>
+  </body>
+</html>
