@@ -1,3 +1,4 @@
+import { LocalHomeSession } from '../state/session.ts'
 import { agentSettings, changeAgentSettings, currentAgentSettings } from '../state/agent-settings.ts'
 import type { AgentStatus, RunningAgent } from '../state/agent.ts'
 import type { Desk } from '../state/desk.ts'
@@ -32,7 +33,11 @@ export function runAgent(desk: Desk, status: Store<AgentStatus>): RunningAgent {
     const connection = new AppConnection({
       documents: desk.workspace.get().platform.documents,
       tab: desk.tab,
-      open: () => desk.get()?.session ?? null,
+      // 이 기기에 둔 집만 이 연결로 고친다. 다른 구현(서버의 집)은 서버의 연결이 맡는다.
+      open: () => {
+        const session = desk.get()?.session
+        return session instanceof LocalHomeSession ? session : null
+      },
       activity,
       canWrite: () => currentAgentSettings().write,
       onDone: (event) => { if (live) announce(desk, event) },

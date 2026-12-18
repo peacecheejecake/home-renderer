@@ -174,6 +174,17 @@ export interface LabelOptions {
   bodies: boolean
 }
 
+const BODY_KINDS = new Set(['fixtures', 'placements', 'furnitureVersions'])
+
+/**
+ * 끄는 동안의 미리보기가 설비·가구만 바꾸는지. 그렇다면 방 이름표 자리는 다시 구하지 않는다.
+ * 방 이름표는 물체를 피해 자리를 찾느라 가장 비싸고(가구 100개에서 한 프레임을 넘는다, M2-7 리뷰 측정),
+ * 끄는 동안 잠깐 겹쳐도 놓은 뒤 다시 구하면 된다.
+ */
+export function onlyBodiesChange(changes: readonly { kind: string }[] | undefined): boolean {
+  return changes !== undefined && changes.length > 0 && changes.every((c) => BODY_KINDS.has(c.kind))
+}
+
 /** 글자마다 놓을 자리를 구한다. 배율이 바뀌어도 다시 계산할 필요가 없다. */
 export function labelSources(plan: Plan, { size, area, bodies }: LabelOptions): LabelSource[] {
   const name = (text: string): LabelLine => ({ text, size, bold: true })
@@ -205,16 +216,21 @@ export function labelSources(plan: Plan, { size, area, bodies }: LabelOptions): 
     const fit = Math.min(...plan.walls.flatMap((w) => w.pieces.map((piece) => clearBox(piece, room.anchor, around))))
     rooms.push({ key: `room:${room.id}`, roomId: room.id, drop, spots: [{ lines, box, point: room.anchor, fit }] })
   }
-  if (!bodies) return rooms
+  return bodies ? [...rooms, ...bodyLabelSources(plan, size)] : rooms
+}
 
-  const objects = plan.stack.toReversed().flatMap((item): LabelSource[] => {
+/**
+ * 설비와 가구의 이름표 자리. 물체 하나의 윤곽만 보므로 물체가 많아도 가볍다.
+ * 방 이름표(labelSources의 bodies: false)는 가구를 피해 자리를 찾느라 무거워, 끄는 동안 다시 구하지 않을 때 이것만 따로 구한다.
+ */
+export function bodyLabelSources(plan: Plan, size: number): LabelSource[] {
+  return plan.stack.toReversed().flatMap((item): LabelSource[] => {
     if (item.kind === 'openings' || !item.entity.name) return []
     const spot = spotIn([{ outline: item.outline, holes: [] }], [], [
       { text: item.entity.name, size: size - 2, bold: false },
     ])
     return spot ? [{ key: `${item.kind}:${item.entity.id}`, roomId: null, spots: [spot] }] : []
   })
-  return [...rooms, ...objects]
 }
 
 const overlaps = (a: PlacedLabel, b: PlacedLabel) =>

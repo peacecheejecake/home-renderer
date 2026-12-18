@@ -6,8 +6,8 @@ import { PlatformError, type DocumentStore } from '@home-renderer/platform'
 import { applyChanges, createId, findEntity, type Scene } from '@home-renderer/scene-core'
 import { parseRecord, type AgentChange, type AgentStep } from '../state/agent-record.ts'
 import { UserError, isUnreadable } from '../state/errors.ts'
-import { cleanTitle, documentName, listHomes, uniqueTitle } from '../state/homes.ts'
-import { HomeSession } from '../state/session.ts'
+import { cleanTitle, documentName, isHomeDocument, listHomes, uniqueTitle } from '../state/homes.ts'
+import { LocalHomeSession } from '../state/session.ts'
 import { inTurn, type Tab } from '../state/tabs.ts'
 import type { Activity } from './activity.ts'
 import { allowedKey, describeItems } from './items.ts'
@@ -50,7 +50,7 @@ export interface AgentEvent {
   homeId: string
   title: string
   /** 이 탭에 열려 있는 집이면 그 세션 */
-  session: HomeSession | null
+  session: LocalHomeSession | null
   undone: boolean
   /** 저장하지 못했으면 열린 집의 화면에만 남아 있다. */
   saved: boolean
@@ -60,7 +60,7 @@ export interface Host {
   documents: DocumentStore
   tab: Tab
   /** 이 탭에 열려 있는 집 */
-  open(): HomeSession | null
+  open(): LocalHomeSession | null
   activity: Activity
   canWrite(): boolean
   /** 바꾸고 저장까지 해 본 뒤에 부른다. */
@@ -74,7 +74,7 @@ const keyOf = ({ agent, id }: Request) => JSON.stringify([agent, id])
 const has = (entries: readonly LedgerEntry[], request: Request) => entries.some((e) => keyOf(e.request) === keyOf(request))
 const lastOf = (step: AgentStep | null): HomeState['lastBatch'] =>
   step && { id: step.id, label: step.label, actor: { type: 'agent', name: step.agent } }
-const stateOf = (session: HomeSession): HomeState => {
+const stateOf = (session: LocalHomeSession): HomeState => {
   const { id, title, scene, agentLast } = session.getSnapshot()
   return { id, name: title, scene, lastBatch: lastOf(agentLast) }
 }
@@ -100,7 +100,7 @@ async function reading<T>(work: () => Promise<T>): Promise<T> {
 export class AppConnection implements HomeConnection {
   private ledger = new RequestLedger()
   /** 적용했지만 저장을 확인하지 못한 요청 */
-  private readonly unsaved = new Map<string, { homeId: string; session: HomeSession; version: number }>()
+  private readonly unsaved = new Map<string, { homeId: string; session: LocalHomeSession; version: number }>()
   private readonly running = new Map<string, Promise<unknown>>()
   /** 요청마다 덮어쓰겠다고 적은 사용자 값 */
   private readonly allowed = new Map<string, ReadonlySet<string>>()
@@ -140,7 +140,7 @@ export class AppConnection implements HomeConnection {
   async readHome(homeId: string): Promise<HomeState | null> {
     const open = this.openSession(homeId)
     if (open) return stateOf(open)
-    const session = await reading(() => HomeSession.open(this.host.documents, homeId))
+    const session = await reading(() => LocalHomeSession.open(this.host.documents, homeId))
     return session && stateOf(session)
   }
 
@@ -155,7 +155,7 @@ export class AppConnection implements HomeConnection {
     const { documents } = this.host
     const titles = (await reading(() => listHomes(documents))).flatMap(({ home }) => home?.title ?? [])
     this.check()
-    const session = new HomeSession(documents, createId(), { title: uniqueTitle(name, titles), scene }, null)
+    const session = new LocalHomeSession(documents, createId(), { title: uniqueTitle(name, titles), scene }, null)
     try {
       return await this.commit(request, session, false, () => {
         const result = reply(stateOf(session))
@@ -203,7 +203,7 @@ export class AppConnection implements HomeConnection {
     return { id: createId(), type, agent: request.agent, label, at: Date.now(), items: [], more: 0 }
   }
 
-  private openSession(homeId: string): HomeSession | null {
+  private openSession(homeId: string): LocalHomeSession | null {
     const session = this.host.open()
     return session && !session.closed && session.getSnapshot().id === homeId ? session : null
   }
@@ -215,7 +215,7 @@ export class AppConnection implements HomeConnection {
   }
 
   /** 사용자가 적거나 고치고 있는 요소를 없애는 변경이면 적용하지 않는다. */
-  private protect(session: HomeSession, before: Scene, after: Scene) {
+  private protect(session: LocalHomeSession, before: Scene, after: Scene) {
     const { selection } = session.getSnapshot()
     if (this.openSession(session.getSnapshot().id) !== session) return
     const used = [...session.using, ...this.host.activity.using(selection)]
@@ -248,7 +248,7 @@ export class AppConnection implements HomeConnection {
   }
 
   private change(
-    request: Request, homeId: string, act: (session: HomeSession) => { reply: ToolReply; change: AgentChange | null | undefined },
+    request: Request, homeId: string, act: (session: LocalHomeSession) => { reply: ToolReply; change: AgentChange | null | undefined },
   ): Promise<Outcome> {
     return this.mutate(request, async () => {
       const { mine, others } = await this.host.tab.holders(homeId)
@@ -257,7 +257,7 @@ export class AppConnection implements HomeConnection {
       if (open) return this.commit(request, open, true, () => act(open))
       // 이 탭이 여는 중이거나, 나온 뒤 마지막 저장이 끝나지 않았다.
       if (mine) return { wait: 'SWITCHING' }
-      const session = await reading(() => HomeSession.open(this.host.documents, homeId))
+      const session = await reading(() => LocalHomeSession.open(this.host.documents, homeId))
       if (!session) throw new ConnectionError('HOME_NOT_FOUND')
       try {
         return await this.commit(request, session, false, () => act(session))
@@ -272,7 +272,7 @@ export class AppConnection implements HomeConnection {
    * act가 change로 undefined를 돌려주면 바꾼 것이 없는 것이다.
    */
   private async commit(
-    request: Request, session: HomeSession, isOpen: boolean, act: () => { reply: ToolReply; change: AgentChange | null | undefined },
+    request: Request, session: LocalHomeSession, isOpen: boolean, act: () => { reply: ToolReply; change: AgentChange | null | undefined },
   ): Promise<Outcome | Waiting> {
     if (isOpen && this.host.activity.busy()) return { wait: 'USER_BUSY' }
     if (session.getSnapshot().save.type === 'conflict') throw new Refusal('SAVE_CONFLICT')
@@ -347,7 +347,8 @@ export class AppConnection implements HomeConnection {
     this.loading ??= inTurn(async () => {
       const { documents } = this.host
       const entries = await reading(async () => {
-        const infos = await documents.list()
+        // 같은 저장소의 라이브러리 문서는 집이 아니다. 읽지 않는다.
+        const infos = (await documents.list()).filter(({ name }) => isHomeDocument(name))
         const found = await Promise.all(infos.map(({ name }) => documents.load(name).then((d) => recordOf(d?.data), (error: unknown) => {
           if (isUnreadable(error)) return []
           throw error

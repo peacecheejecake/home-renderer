@@ -1,6 +1,6 @@
 import { Minimap } from '@home-renderer/editor-2d'
-import { DEFAULT_EYE_HEIGHT, SceneView, type SceneViewHandle, type ViewMode } from '@home-renderer/renderer-3d'
-import type { Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
+import { DEFAULT_EYE_HEIGHT, SceneView, type SceneTool, type SceneViewHandle, type ViewMode } from '@home-renderer/renderer-3d'
+import type { Change, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
 import { useRef, useState } from 'react'
 import { useStore, type Store } from '../state/store.ts'
 
@@ -13,8 +13,15 @@ export interface ThreeState {
  * 3D 화면과 미니맵. 시점은 움직이는 동안 프레임마다 바뀌므로 이 컴포넌트만 다시 그리도록 store로 받는다.
  * 화면을 닫았다 열어도 보던 곳에서 이어진다.
  */
-export default function ThreePane({ scene, levelId, selection, onSelect, view, onMode, onEmpty }: {
+export default function ThreePane({ scene, levelId, selection, onSelect, view, onMode, onEmpty, tool, snap, onChange, onExitTool }: {
   scene: Scene
+  /** 놓기 도구. 평면도와 같은 것을 넘긴다. */
+  tool: SceneTool
+  /** 맞춤을 켰는지. 평면도와 같은 값이라 같은 자리에 맞는다. */
+  snap: boolean
+  /** 끝난 동작 하나(놓기, 옮기기, 돌리기, 복제, 삭제) */
+  onChange(changes: Change[], label: string): void
+  onExitTool(): void
   levelId: string
   selection: Selection
   onSelect(selection: Selection): void
@@ -29,6 +36,7 @@ export default function ThreePane({ scene, levelId, selection, onSelect, view, o
   return (
     <div className="three">
       <SceneView ref={handle} scene={scene} levelId={levelId} mode={mode} viewpoint={viewpoint} selection={selection} onSelect={onSelect}
+        tool={tool} snap={{ enabled: snap }} onChange={(changes, { label }) => onChange(changes, label)} onExitTool={onExitTool}
         // 받은 값을 고치지 않고 돌려준다. 달라지면 새 시점으로 보고 다시 움직인다.
         onViewpointChange={(next) => view.set({ ...view.get(), viewpoint: next })} />
       <div className="three-bar" role="group" aria-label="3D 보기 방법">

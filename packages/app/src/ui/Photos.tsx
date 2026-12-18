@@ -1,6 +1,6 @@
 import type { FilePicker } from '@home-renderer/platform'
 import type { Photo, Scene } from '@home-renderer/scene-core'
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import type { ImageUrls } from '../state/images.ts'
 import { Icon } from './icons.tsx'
 import { Modal } from './Modal.tsx'
@@ -72,7 +72,17 @@ const SAMPLE = 2
 const LOUPE = 96
 const ZOOM = 8
 
-/** 사진의 한 점을 찍어 색을 고른다. 작은 얼룩에 흔들리지 않게 주위 픽셀의 평균을 쓴다. */
+/** 색을 찍을 수 있는 사진 하나 */
+export interface PickablePhoto {
+  key: string
+  imageId: string
+  width: number
+  height: number
+  /** 사진 고르기 버튼의 이름 */
+  label: string
+}
+
+/** 방의 사진에서 바닥·벽·천장 색을 찍는다. 이 방의 사진을 먼저 보여주되 다른 방의 사진에서도 고를 수 있다. */
 export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd, onClose }: {
   scene: Scene
   roomId: string
@@ -82,18 +92,41 @@ export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd
   onAdd(): void
   onClose(): void
 }) {
-  // 이 방의 사진을 먼저 보여주되 다른 방의 사진에서도 고를 수 있다.
   const photos = Object.values(scene.photos).sort((a, b) => Number(b.roomId === roomId) - Number(a.roomId === roomId))
-  const [chosen, setChosen] = useState<string | null>(null)
-  const photo = photos.find((p) => p.id === chosen) ?? photos[0]
+    .map((p, i) => ({ key: p.id, imageId: p.imageId, width: p.width, height: p.height, label: `${scene.rooms[p.roomId]?.name || '방'} 사진 ${i + 1}` }))
   const getUrl = useImages(images)
+  return (
+    <ImageColorPicker title={`사진에서 ${surface} 색 고르기`} action={`이 색을 ${surface}에 쓰기`} photos={photos} url={getUrl} onPick={onPick} onClose={onClose}
+      empty={(
+        <div className="stack">
+          <p>아직 올린 사진이 없습니다. 방 사진을 올리면 사진 속 색을 찍어 쓸 수 있습니다.</p>
+          <button type="button" className="main" onClick={onAdd}>사진 올리기</button>
+        </div>
+      )} />
+  )
+}
+
+/** 사진의 한 점을 찍어 색을 고른다. 작은 얼룩에 흔들리지 않게 주위 픽셀의 평균을 쓴다. */
+export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, onClose, empty }: {
+  title: string
+  /** 고른 색을 쓰는 버튼의 이름 */
+  action: string
+  photos: readonly PickablePhoto[]
+  /** 사진 주소. 불러오는 중이면 undefined, 찾을 수 없으면 null */
+  url(imageId: string): string | null | undefined
+  onPick(color: string): void
+  onClose(): void
+  /** 사진이 없을 때 보여줄 것 */
+  empty: ReactNode
+}) {
+  const [chosen, setChosen] = useState<string | null>(null)
+  const photo = photos.find((p) => p.key === chosen) ?? photos[0]
   const url = photo && getUrl(photo.imageId)
   const [loaded, setLoaded] = useState<{ url: string; canvas: HTMLCanvasElement } | null>(null)
   const [point, setPoint] = useState<{ x: number; y: number } | null>(null)
   const [color, setColor] = useState<string | null>(null)
   const loupe = useRef<HTMLCanvasElement>(null)
   const source = loaded && loaded.url === url ? loaded.canvas : null
-
   useEffect(() => {
     setPoint(null)
     setColor(null)
@@ -151,18 +184,13 @@ export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd
   }
 
   return (
-    <Modal title={`사진에서 ${surface} 색 고르기`} className="wide" onClose={onClose} actions={(
+    <Modal title={title} className="wide" onClose={onClose} actions={(
       <>
         <button type="button" onClick={onClose}>취소</button>
-        {photo && <button type="button" className="main" disabled={!color} onClick={() => color && onPick(color)}>이 색을 {surface}에 쓰기</button>}
+        {photo && <button type="button" className="main" disabled={!color} onClick={() => color && onPick(color)}>{action}</button>}
       </>
     )}>
-      {!photo ? (
-        <div className="stack">
-          <p>아직 올린 사진이 없습니다. 방 사진을 올리면 사진 속 색을 찍어 쓸 수 있습니다.</p>
-          <button type="button" className="main" onClick={onAdd}>사진 올리기</button>
-        </div>
-      ) : (
+      {!photo ? empty : (
         <>
           <div className="pick-head">
             <p>원하는 색이 있는 곳을 누르거나 끌어서 맞추세요.</p>
@@ -183,9 +211,9 @@ export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd
           </div>
           {photos.length > 1 && (
             <div className="photo-strip" role="group" aria-label="사진 고르기">
-              {photos.map((p, i) => (
-                <button key={p.id} type="button" aria-pressed={p.id === photo.id} aria-label={`${scene.rooms[p.roomId]?.name || '방'} 사진 ${i + 1}`} onClick={() => setChosen(p.id)}>
-                  <PhotoImage photo={p} images={images} alt="" />
+              {photos.map((p) => (
+                <button key={p.key} type="button" aria-pressed={p.key === photo.key} aria-label={p.label} onClick={() => setChosen(p.key)}>
+                  <Thumb url={getUrl(p.imageId)} width={p.width} height={p.height} />
                 </button>
               ))}
             </div>
@@ -195,6 +223,9 @@ export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd
     </Modal>
   )
 }
+
+const Thumb = ({ url, width, height }: { url: string | null | undefined; width: number; height: number }) =>
+  url ? <img src={url} width={width} height={height} alt="" /> : <span className="photo-missing">{url === null ? '사진을 찾을 수 없습니다' : '불러오는 중'}</span>
 
 export function PhotoGrid({ photos, room, images, onOpen, onAdd, progress }: {
   photos: readonly Photo[]

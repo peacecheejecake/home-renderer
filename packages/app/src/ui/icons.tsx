@@ -6,6 +6,7 @@ const paths = {
   close: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', warning: 'M12 4L2.500 20h19zM12 10v4M12 17h.01',
   agent: 'M12 4v3M6 7h12a2 2 0 012 2v8a2 2 0 01-2 2H6a2 2 0 01-2-2V9a2 2 0 012-2zM9 12v2M15 12v2',
   check: 'M5 12.500l4.500 4.500L19 7.500', next: 'M9 5l7 7-7 7',
+  furniture: 'M5 11V8a2 2 0 012-2h10a2 2 0 012 2v3M3 13a2 2 0 014 0v2h10v-2a2 2 0 014 0v4H3zM6 17v2M18 17v2',
 } as const
 export type IconName = keyof typeof paths
 

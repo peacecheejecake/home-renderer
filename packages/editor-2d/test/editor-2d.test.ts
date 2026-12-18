@@ -5,7 +5,7 @@ import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { describe, expect, test } from 'vitest'
 import { createViewport, fitCamera, moveAndZoom } from '../src/camera.ts'
 import { hitTest } from '../src/hit.ts'
-import { labelSources, largestBox, placeLabels } from '../src/labels.ts'
+import { bodyLabelSources, onlyBodiesChange, labelSources, largestBox, placeLabels } from '../src/labels.ts'
 import { roomAt, standingPoint } from '../src/navigate.ts'
 import { buildPlan, planBounds } from '../src/plan.ts'
 import { scenes } from '../demo/scenes.ts'
@@ -175,6 +175,22 @@ describe('글자 자리', () => {
       placeLabels(sources, createViewport({ center: { x: 9000, y: 2000 }, scale }, size)).find((l) => l.roomId === 'open')
     expect(labelAt(0.1)).toBeDefined()
     expect(labelAt(0.018)).toBeUndefined()
+  })
+
+  test('물체 이름표만 따로 구해도 함께 구한 것과 같다(끄는 동안 방 이름표를 멈출 때 쓴다)', () => {
+    const plan = buildPlan(scenes.furnished!(), L)
+    const rooms = labelSources(plan, { size: 13, area: true, bodies: false })
+    const bodies = bodyLabelSources(plan, 13)
+    expect(bodies.length).toBeGreaterThan(0)
+    expect([...rooms, ...bodies]).toEqual(labelSources(plan, { size: 13, area: true, bodies: true }))
+  })
+
+  test('설비·가구만 바뀌는 미리보기에서만 방 이름표를 멈춘다', () => {
+    expect(onlyBodiesChange(undefined)).toBe(false)
+    expect(onlyBodiesChange([])).toBe(false)
+    expect(onlyBodiesChange([{ kind: 'placements' }, { kind: 'furnitureVersions' }, { kind: 'fixtures' }])).toBe(true)
+    expect(onlyBodiesChange([{ kind: 'placements' }, { kind: 'walls' }])).toBe(false)
+    expect(onlyBodiesChange([{ kind: 'rooms' }])).toBe(false)
   })
 
   test.each(['home', 'furnished', 'angled'])('%s: 어느 배율에서도 방을 벗어나거나 서로 겹치지 않는다', (name) => {

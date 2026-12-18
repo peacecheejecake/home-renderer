@@ -17,6 +17,7 @@ import {
 import { HANDLE_REACH, handleAt, handlesOf } from './edit/handles.ts'
 import { Overlay } from './edit/Overlay.tsx'
 import { Panel, panelSize, parseLength, type LengthField, type PanelAction, type PanelSize } from './edit/Panel.tsx'
+import { onlyBodiesChange } from './labels.ts'
 import { elementName, planObjects } from './plan.ts'
 import { PlanView, usePlanViewport, type PlanPointerEvent, type PlanTool, type PlanViewProps } from './PlanView.tsx'
 import type { PlanViewport } from './camera.ts'
@@ -69,7 +70,7 @@ export interface PlanEditorHandle extends ViewportHandle {
   removeSelection(): void
 }
 
-export interface PlanEditorProps extends Omit<PlanViewProps, 'tool' | 'hint' | 'insetTop' | 'settle' | 'ref'> {
+export interface PlanEditorProps extends Omit<PlanViewProps, 'tool' | 'hint' | 'insetTop' | 'settle' | 'ref' | 'holdRoomLabels'> {
   tool: EditorTool
   /**
    * 끝난 동작 하나의 변경. 한 번에 적용하고 한 번에 취소한다. 벽은 한 구간이 한 동작이다.
@@ -346,6 +347,8 @@ export function PlanEditor({
   // 결과가 같으면 변경도 같은 객체라, 포인터가 조금 움직일 때마다 평면도를 다시 계산하지 않는다.
   const changes = edit?.changes
   const preview = useMemo(() => (changes && changes.length > 0 ? applyChanges(scene, changes) : scene), [changes, scene])
+  // 물체만 움직이는 미리보기(끌기, 방향키, 놓을 자리)에서는 방 이름표를 다시 구하지 않는다.
+  const bodiesOnly = onlyBodiesChange(changes)
 
   const say = (text: string, error = false) => update({ message: { text, error } })
   const commit = (result: Edit | null): boolean => {
@@ -867,7 +870,7 @@ export function PlanEditor({
   return (
     <div ref={root} style={{ position: 'relative', width: '100%', height: '100%' }}
       onKeyUp={(event) => { if (steps[event.key]) applyNudge() }} onBlur={applyNudge}>
-      <PlanView {...viewProps} ref={view} scene={preview} levelId={levelId} selection={selection} onSelect={onSelect}
+      <PlanView {...viewProps} ref={view} scene={preview} levelId={levelId} selection={selection} onSelect={onSelect} holdRoomLabels={bodiesOnly}
         tool={planTool} hint={hint} insetTop={PANEL_HEIGHT[size]} settle={size === 'wide' ? undefined : settle}
         controls={lockable && (
           // 손가락으로 끌 때는 Shift가 없으므로 버튼으로 고정한다. 누를 때마다 없음, 가로, 세로 차례로 바뀐다.

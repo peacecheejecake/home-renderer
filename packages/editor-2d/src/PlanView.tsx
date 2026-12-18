@@ -1,8 +1,8 @@
 import { findEntity, type ElementRef, type Scene, type Selection } from '@home-renderer/scene-core'
-import { createContext, use, useId, useMemo, type KeyboardEvent, type ReactNode, type Ref } from 'react'
+import { createContext, use, useId, useMemo, useRef, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import type { PlanViewport } from './camera.ts'
 import { hitTest } from './hit.ts'
-import { labelSources, placeLabels } from './labels.ts'
+import { bodyLabelSources, labelSources, placeLabels, type LabelSource } from './labels.ts'
 import { Labels, OpenRooms, PlanDrawing, PlanSpace as Space, SelectionDrawing, UnderlayLayer } from './PlanDrawing.tsx'
 import { elementName, planBounds } from './plan.ts'
 import { usePlan } from './usePlan.ts'
@@ -62,6 +62,11 @@ export interface PlanViewProps {
   settle?: ((view: PlanViewport) => number) | undefined
   /** 확대·축소 버튼 옆에 더할 버튼 */
   controls?: ReactNode
+  /**
+   * 방 이름표의 자리를 다시 구하지 않고 직전 것을 쓴다. 물체를 끄는 동안 켠다. 방 이름표는 가구를 피해 자리를 찾느라
+   * 가구 100개에서 한 프레임을 넘기므로(M2-7 리뷰) 매 프레임 구하지 않는다. 물체의 이름표는 그대로 따라 움직인다.
+   */
+  holdRoomLabels?: boolean | undefined
   ref?: Ref<ViewportHandle> | undefined
 }
 
@@ -81,15 +86,24 @@ export const PlanSpace = ({ children }: { children: ReactNode }) => (
   <Space view={usePlanViewport()}>{children}</Space>
 )
 
+const LABEL_SIZE = 13
+
 /** 커서와 손가락이 닿은 것으로 보는 반지름(px) */
 const REACH = { mouse: 6, pen: 6, touch: 10, keyboard: 6 }
 
 export function PlanView({
-  scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref, insetTop, settle, controls,
+  scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref, insetTop, settle, controls, holdRoomLabels = false,
   hint = '방향키 이동, +/- 확대·축소, 0 전체 보기, Enter 선택, Esc 선택 해제',
 }: PlanViewProps) {
   const plan = usePlan(scene, levelId)
-  const sources = useMemo(() => labelSources(plan, { size: 13, area: true, bodies: true }), [plan])
+  const heldRooms = useRef<{ levelId: string; sources: LabelSource[] } | null>(null)
+  const roomSources = useMemo(() => {
+    const held = heldRooms.current
+    return holdRoomLabels && held && held.levelId === levelId ? held.sources : labelSources(plan, { size: LABEL_SIZE, area: true, bodies: false })
+  }, [plan, holdRoomLabels, levelId])
+  heldRooms.current = { levelId, sources: roomSources }
+  const bodySources = useMemo(() => bodyLabelSources(plan, LABEL_SIZE), [plan])
+  const sources = useMemo(() => [...roomSources, ...bodySources], [roomSources, bodySources])
 
   const underlay = findEntity(scene, 'levels', levelId)?.underlay
   const url = underlay && underlayOpacity > 0 ? underlayUrl?.(underlay.imageId) : null

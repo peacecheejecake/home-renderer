@@ -7,10 +7,10 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { createBackup, restoreBackup } from '../src/state/backup.ts'
 import { Cleanup } from '../src/state/cleanup.ts'
 import { Desk, openHome } from '../src/state/desk.ts'
-import { documentName, toDocument } from '../src/state/homes.ts'
+import { FORMAT, documentName, toDocument } from '../src/state/homes.ts'
 import { ImageUrls } from '../src/state/images.ts'
 import { sceneImages } from '../src/state/scene-images.ts'
-import { HomeSession } from '../src/state/session.ts'
+import { LocalHomeSession } from '../src/state/session.ts'
 
 let number = 0
 let name: string
@@ -42,7 +42,7 @@ const enter = async (id: string, to = desk) => {
   to.show(home)
   return home.session
 }
-const removePhoto = (session: HomeSession) => session.edit([{ type: 'remove', kind: 'photos', id: 'p' }], '사진 지우기')
+const removePhoto = (session: LocalHomeSession) => session.edit([{ type: 'remove', kind: 'photos', id: 'p' }], '사진 지우기')
 
 describe('장면이 쓰는 이미지', () => {
   it('장면의 형식에서 이미지를 가리키는 자리를 모두 센다', () => {
@@ -149,7 +149,7 @@ describe('정리하는 때', () => {
 describe('알 수 없는 문서', () => {
   const bad: [string, string, unknown][] = [
     ['형식이 틀린 집', 'home:bad', { format: 1, title: '깨짐', scene: {} }],
-    ['더 새로운 형식의 집', 'home:new', { ...toDocument({ title: '집', scene: homeScene }), format: 2 }],
+    ['더 새로운 형식의 집', 'home:new', { ...toDocument({ title: '집', scene: homeScene }), format: FORMAT + 1 }],
     ['집이 아닌 문서', 'furniture:1', {}],
   ]
   it.each(bad)('%s이(가) 있으면 지우지 않고, 없어지면 지운다', async (_, document, data) => {

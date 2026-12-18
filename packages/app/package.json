@@ -15,6 +15,7 @@
   "dependencies": {
     "@home-renderer/editor-2d": "workspace:*",
     "@home-renderer/floorplan": "workspace:*",
+    "@home-renderer/furniture": "workspace:*",
     "@home-renderer/mcp": "workspace:*",
     "@home-renderer/platform": "workspace:*",
     "@home-renderer/renderer-3d": "workspace:*",

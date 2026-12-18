@@ -108,6 +108,14 @@ input[role=switch]:checked::after { left: 18px; }
 .menu-row { display: grid; gap: 4px; padding: 8px 12px; }
 .menu-row input { width: 100%; height: 28px; accent-color: var(--accent); }
 .menu-title { padding: 8px 12px 4px; font-weight: 600; }
+.furniture-open { display: inline-flex; align-items: center; gap: 4px; padding: 0 10px; }
+.furniture-dialog .furniture-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 0 16px 8px; display: grid; gap: 12px; align-content: start; }
+.furniture-dialog > .modal-actions { padding: 8px 16px max(12px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.furniture-actions { align-items: center; }
+.furniture-actions button { flex: 0 1 auto; }
+.library-notice { display: grid; gap: 8px; padding: 10px 12px; border-radius: 10px; background: #fff8ea; border: 1px solid #e0b36a; color: #5c3300; }
+.import-choice { display: flex; flex-wrap: wrap; gap: 4px 16px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; }
+.import-choice label { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; }
 .issues .menu-list { width: 320px; }
 .issues .menu-list button { display: grid; }
 .issues .menu-list span { color: var(--soft); font-size: 13.5px; }
@@ -286,15 +294,17 @@ input[role=switch]:checked::after { left: 18px; }
 
   .editor { display: flex; flex-direction: column; }
   .side { display: contents; }
-  .top { order: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 4px 2px; padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: 6px; }
+  .top { order: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto auto; gap: 4px 2px; padding-top: max(4px, env(safe-area-inset-top)); padding-bottom: 6px; }
   .top > * { grid-row: 1; }
   .top > .title { grid-column: 2; width: 100%; padding: 0 6px; }
-  .top > .undo { grid-column: 3; }
+  .top > .furniture-open { grid-column: 3; padding: 0 8px; }
+  .top > .furniture-open span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .top > .undo { grid-column: 4; }
   .top > :is(.views, .save, .issues) { grid-row: 2; }
   .top > .views { grid-column: 1 / 3; margin: 0; }
   .top > .agent { grid-row: 2; grid-column: 3; }
-  .top > .save { grid-column: 3 / 6; justify-self: end; padding-right: 6px; }
-  .top:has(> .agent) > .save { grid-column: 4 / 6; }
+  .top > .save { grid-column: 3 / 7; justify-self: end; padding-right: 6px; }
+  .top:has(> .agent) > .save { grid-column: 4 / 7; }
   .top > .issues { grid-column: 2; justify-self: end; }
   .notice { order: 1; }
   .stage { order: 3; flex: 1 1 0; }

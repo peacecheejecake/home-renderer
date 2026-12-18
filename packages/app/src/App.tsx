@@ -6,7 +6,7 @@ import { errorMessage } from './state/errors.ts'
 import type { Home } from './state/homes.ts'
 import { ImageUrls } from './state/images.ts'
 import { routeId, routeOf } from './state/route.ts'
-import { HomeSession } from './state/session.ts'
+import { LocalHomeSession, type HomeSession } from './state/session.ts'
 import { useStore } from './state/store.ts'
 import { AgentDialog } from './ui/Agent.tsx'
 import { Editor } from './ui/Editor.tsx'
@@ -17,7 +17,8 @@ import { Start } from './ui/Start.tsx'
 import { Notices, notify, notifyError } from './ui/toasts.tsx'
 
 export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platform }) {
-  const { platform, temporary } = useStore(desk.workspace)
+  const workspace = useStore(desk.workspace)
+  const { platform, temporary } = workspace
   const open = useStore(desk)
   const [state, setState] = useState<'ready' | 'loading' | { problem: string }>(routeId() === null ? 'ready' : 'loading')
   const { serial } = desk
@@ -70,7 +71,7 @@ export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platfo
     // 이미 집이 열렸으면 먼저 누른 것만 따른다.
     if (desk.get()) return void images.close().then(desk.clean)
     desk.turn += 1
-    const session = HomeSession.create(platform.documents, home)
+    const session = LocalHomeSession.create(platform.documents, home)
     show({ session, images, tool })
     location.hash = routeOf(session.getSnapshot().id)
     if (!temporary) requestPersistence()
@@ -105,7 +106,7 @@ export function App({ desk, createMemory }: { desk: Desk; createMemory(): Platfo
       <Guard key={serial} what={open ? '편집 화면' : '첫 화면'}
         {...(open && { close: { label: '내 집 목록으로', run: () => { location.hash = routeOf(null) } } })}>
         {open ? (
-          <Editor key={serial} home={open} files={platform.files} temporary={temporary} onExport={exportHome} onReload={reload}
+          <Editor key={serial} home={open} workspace={workspace} files={platform.files} temporary={temporary} onExport={exportHome} onReload={reload}
             onLeave={() => { location.hash = routeOf(null) }}
             onMoved={(id) => { if (desk.get()?.session.getSnapshot().id === id) history.replaceState(null, '', routeOf(id)) }} />
         ) : state === 'loading' ? <p className="part-message" role="status">집을 여는 중입니다…</p>

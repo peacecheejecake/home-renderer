@@ -79,3 +79,56 @@ export function checkSceneSize(scene: Scene) {
   const problem = findSizeProblem(scene)
   if (problem) throw new SceneError('LIMIT', `장면이 너무 큽니다(${problem.limit} 한도 ${problem.max})`)
 }
+
+/**
+ * 파일이나 저장소에서 읽은 장면(백업, 서버에 올린 집)이 화면과 서버를 멈추지 않을 크기인지 보는 한도.
+ * 사용자가 직접 그린 큰 집도 들어가도록 에이전트 한도(SCENE_LIMITS)보다 넉넉하다.
+ * 영역 계산은 선이 서로 가로지르는 곳이 늘수록 급격히 느려지므로(1,200곳에서 30초) 선과 교차의 수를 따로 묶는다.
+ * 실제 집에서 벽이 벽을 뚫고 지나가는 일은 드물다.
+ *
+ * - entities: 층을 뺀 모든 요소의 합
+ * - text: 층, 방, 설비, 배치 이름의 글자 수
+ */
+export const STORED_SCENE_LIMITS = {
+  entities: 2000, lines: 600, crossings: 200, levels: 20, text: 200,
+} as const
+
+export type StoredSceneProblem = keyof typeof STORED_SCENE_LIMITS
+
+type Segment = { start: Point; end: Point }
+
+/** 두 선이 서로를 뚫고 지나가거나 한 줄 위에서 겹친 곳의 수. 끝이 닿기만 한 것은 세지 않는다. 한도를 넘으면 세기를 멈춘다. */
+export function countCrossings(scene: Scene, stopAfter = Infinity): number {
+  const lines: Segment[] = [...Object.values(scene.walls), ...Object.values(scene.dividers)]
+  const sign = (a: Point, b: Point, p: Point) => Math.sign(side(a, b, p))
+  const overlap = (a: Segment, b: Segment) => {
+    const axis = Math.abs(a.end.x - a.start.x) >= Math.abs(a.end.y - a.start.y) ? 'x' : 'y'
+    const low = (l: Segment) => Math.min(l.start[axis], l.end[axis])
+    const high = (l: Segment) => Math.max(l.start[axis], l.end[axis])
+    return Math.min(high(a), high(b)) > Math.max(low(a), low(b))
+  }
+  let count = 0
+  for (const [i, a] of lines.entries()) {
+    for (const b of lines.slice(i + 1)) {
+      const [p, q] = [sign(a.start, a.end, b.start), sign(a.start, a.end, b.end)]
+      if (p === 0 && q === 0 ? overlap(a, b) : p * q < 0 && sign(b.start, b.end, a.start) * sign(b.start, b.end, a.end) < 0) count += 1
+      if (count > stopAfter) return count
+    }
+  }
+  return count
+}
+
+/** 읽은 장면이 STORED_SCENE_LIMITS를 넘는 항목. 한도 안이면 null. 영역을 계산하지 않으므로 금방 끝난다. */
+export function findStoredSceneProblem(scene: Scene): StoredSceneProblem | null {
+  const tables = [
+    scene.walls, scene.openings, scene.dividers, scene.rooms, scene.fixtures, scene.placements, scene.photos, scene.furnitureVersions,
+  ]
+  if (tables.reduce((sum, table) => sum + Object.keys(table).length, 0) > STORED_SCENE_LIMITS.entities) return 'entities'
+  if (Object.keys(scene.walls).length + Object.keys(scene.dividers).length > STORED_SCENE_LIMITS.lines) return 'lines'
+  if (Object.keys(scene.levels).length > STORED_SCENE_LIMITS.levels) return 'levels'
+  for (const table of [scene.levels, scene.rooms, scene.fixtures, scene.placements]) {
+    if (Object.values(table).some(({ name }) => name.length > STORED_SCENE_LIMITS.text)) return 'text'
+  }
+  if (countCrossings(scene, STORED_SCENE_LIMITS.crossings) > STORED_SCENE_LIMITS.crossings) return 'crossings'
+  return null
+}

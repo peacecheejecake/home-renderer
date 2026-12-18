@@ -1,11 +1,11 @@
 import 'fake-indexeddb/auto'
 import { PlatformError, type DocumentStore } from '@home-renderer/platform'
 import { createWebPlatform } from '@home-renderer/platform/web'
-import { addEntity, removeEntity, updateEntity } from '@home-renderer/scene-core'
+import { addEntity, boxVersion, placeFurniture, removeEntity, updateEntity } from '@home-renderer/scene-core'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { blankScene, documentName, listHomes, parseHome, renameHome, toDocument, uniqueTitle } from '../src/state/homes.ts'
-import { HomeSession } from '../src/state/session.ts'
+import { FORMAT, blankScene, documentName, listHomes, parseHome, renameHome, toDocument, uniqueTitle } from '../src/state/homes.ts'
+import { LocalHomeSession } from '../src/state/session.ts'
 
 let number = 0
 /** 같은 이름으로 두 번 만들면 서로 다른 탭처럼 동작한다. */
@@ -19,13 +19,13 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers() })
 
 const start = async () => {
-  const session = HomeSession.create(documents, { title: '우리 집', scene: homeScene })
+  const session = LocalHomeSession.create(documents, { title: '우리 집', scene: homeScene })
   await session.flush()
   return session
 }
-const paint = (session: HomeSession, floorColor: string, room = 'room-living') =>
+const paint = (session: LocalHomeSession, floorColor: string, room = 'room-living') =>
   session.edit(updateEntity(session.getSnapshot().scene, 'rooms', room, { floorColor }), '바닥 색')
-const colorOf = (session: HomeSession) => session.getSnapshot().scene.rooms['room-living']!.floorColor
+const colorOf = (session: LocalHomeSession) => session.getSnapshot().scene.rooms['room-living']!.floorColor
 
 describe('실행 취소', () => {
   it('편집 한 번이 한 단계로 되돌아가고 다시 실행된다', async () => {
@@ -78,7 +78,7 @@ describe('자동 저장', () => {
     paint(session, '#123456')
     expect(session.getSnapshot().save.type).toBe('saving')
     await vi.waitFor(() => expect(session.getSnapshot().save.type).toBe('saved'), 3000)
-    const again = await HomeSession.open(tab(name), session.getSnapshot().id)
+    const again = await LocalHomeSession.open(tab(name), session.getSnapshot().id)
     expect(again!.getSnapshot().scene).toEqual(session.getSnapshot().scene)
   })
 
@@ -126,7 +126,7 @@ describe('다른 탭과의 충돌', () => {
   const conflict = async () => {
     const mine = await start()
     const { id } = mine.getSnapshot()
-    const theirs = (await HomeSession.open(tab(name), id))!
+    const theirs = (await LocalHomeSession.open(tab(name), id))!
     paint(theirs, '#aaaaaa')
     await theirs.flush()
     paint(mine, '#bbbbbb')
@@ -134,7 +134,7 @@ describe('다른 탭과의 충돌', () => {
     expect(mine.getSnapshot().save).toEqual({ type: 'conflict', other: 'changed' })
     return { mine, id }
   }
-  const stored = async (id: string) => (await HomeSession.open(tab(name), id))?.getSnapshot()
+  const stored = async (id: string) => (await LocalHomeSession.open(tab(name), id))?.getSnapshot()
 
   it('고르기 전에는 덮어쓰지 않고, 이어서 편집해도 잃지 않는다', async () => {
     const { mine, id } = await conflict()
@@ -182,15 +182,15 @@ describe('집 목록', () => {
     const homes = await listHomes(documents)
     expect(homes.find((h) => h.id === id)!.home).toEqual({ title: '새 이름', rooms: 9 })
     expect(homes.find((h) => h.id === 'broken')!.home).toBeNull()
-    await expect(HomeSession.open(documents, 'broken')).rejects.toThrow('손상')
-    expect(await HomeSession.open(documents, 'none')).toBeNull()
+    await expect(LocalHomeSession.open(documents, 'broken')).rejects.toThrow('손상')
+    expect(await LocalHomeSession.open(documents, 'none')).toBeNull()
   })
 
   it('층이 없거나 더 새로운 형식이면 열지 않는다', () => {
     const blank = toDocument({ title: '집', scene: blankScene() })
     expect(parseHome(blank).title).toBe('집')
     expect(() => parseHome({ ...blank, scene: { ...blank.scene, levels: {} } })).toThrow('층')
-    expect(() => parseHome({ ...blank, format: 2 })).toThrow('새로운 버전')
+    expect(() => parseHome({ ...blank, format: FORMAT + 1 })).toThrow('새로운 버전')
     expect(() => parseHome({ ...blank, scene: { ...blank.scene, schemaVersion: 3 } })).toThrow('새로운 버전')
     expect(() => parseHome({ ...blank, scene: { ...blank.scene, schemaVersion: 'x' } })).toThrow('손상')
     expect(() => parseHome(null)).toThrow()
@@ -217,7 +217,7 @@ describe('떠난 집과 늦게 끝난 일', () => {
     expect(session.getSnapshot()).toBe(before)
     expect(await documents.load(documentName(before.id))).toEqual(stored)
     // 같은 집을 다시 연 세션은 충돌 없이 저장한다.
-    const again = (await HomeSession.open(documents, before.id))!
+    const again = (await LocalHomeSession.open(documents, before.id))!
     paint(again, '#333333')
     expect(await again.flush()).toBe(true)
   })
@@ -235,7 +235,7 @@ describe('떠난 집과 늦게 끝난 일', () => {
   })
 
   it('이름이 가장 긴 집도 사본과 구분된다', async () => {
-    const session = HomeSession.create(documents, { title: '가'.repeat(60), scene: homeScene })
+    const session = LocalHomeSession.create(documents, { title: '가'.repeat(60), scene: homeScene })
     await session.keepAsCopy()
     expect(session.getSnapshot().title).toBe(`${'가'.repeat(55)} (사본)`)
   })
@@ -259,5 +259,19 @@ describe('집 목록', () => {
 
   it('저장소를 읽지 못한 것이면 손상된 집으로 보이지 않고 실패한다', async () => {
     await expect(listHomes(store(new PlatformError('STORAGE_FAILED', 'x')))).rejects.toThrow()
+  })
+})
+
+describe('가구 사본 정리', () => {
+  it('이 기기의 집을 열 때 어느 배치도 쓰지 않는 사본을 뺀다. 편집 중에는 빼지 않는다', async () => {
+    const version = boxVersion({ width: 500, depth: 500, height: 500 }, '상자')
+    const session = await start()
+    session.edit(placeFurniture(session.getSnapshot().scene, version, { id: 'c', levelId: 'level-1', position: { x: 1500, y: 1500, elevation: 0 }, rotation: 0 }), '놓기')
+    session.edit([{ type: 'remove', kind: 'placements', id: 'c' }], '지우기')
+    // 되돌리면 배치가 사본과 함께 돌아와야 하므로 편집 중에는 남긴다.
+    expect(session.getSnapshot().scene.furnitureVersions[version.id]).toBeDefined()
+    await session.flush()
+    const reopened = (await LocalHomeSession.open(documents, session.getSnapshot().id))!
+    expect(reopened.getSnapshot().scene.furnitureVersions).toEqual({})
   })
 })

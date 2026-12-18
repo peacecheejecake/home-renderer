@@ -1,10 +1,11 @@
 import type { Platform } from '@home-renderer/platform'
 import { downloadBackup } from '../browser.ts'
 import { Cleanup } from './cleanup.ts'
+import { Library } from './library.ts'
 import { homeImages } from './homes.ts'
 import { ImageUrls } from './images.ts'
 import { sceneImages } from './scene-images.ts'
-import { HomeSession } from './session.ts'
+import { LocalHomeSession, type HomeSession } from './session.ts'
 import { Store } from './store.ts'
 import { Tab, leavePage, returnToPage, turnsDone, type HomeHold } from './tabs.ts'
 
@@ -25,11 +26,17 @@ export interface Workspace {
   cleanup: Cleanup
   /** 저장소가 막혀 메모리에만 둔다. 창을 닫으면 모두 사라진다. */
   temporary: boolean
+  /** 가구 라이브러리. 집과 같은 저장소에 둔다. */
+  library: Library
 }
-const workspace = (platform: Platform, temporary: boolean): Workspace => ({ platform, cleanup: new Cleanup(platform), temporary })
+const workspace = (platform: Platform, temporary: boolean): Workspace => ({
+  platform, cleanup: new Cleanup(platform), temporary, library: new Library(platform.documents, !temporary),
+})
 
 /** 저장된 집을 이미지까지 쥐고 연다. 없으면 null, 읽을 수 없는 내용이면 예외를 던진다. */
-export async function openHome({ documents, assets }: Pick<Platform, 'documents' | 'assets'>, id: string, tab = new Tab()): Promise<OpenHome | null> {
+export async function openHome(
+  { documents, assets }: Pick<Platform, 'documents' | 'assets'>, id: string, tab = new Tab(),
+): Promise<(OpenHome & { session: LocalHomeSession }) | null> {
   const images = new ImageUrls(assets)
   const hold = tab.hold(id)
   try {
@@ -37,7 +44,7 @@ export async function openHome({ documents, assets }: Pick<Platform, 'documents'
     await hold.ready
     await turnsDone()
     for (;;) {
-      const session = await HomeSession.open(documents, id)
+      const session = await LocalHomeSession.open(documents, id)
       if (!session) break
       const ids = homeImages(session.toHome())
       if (ids.length === 0) return { session, images, tool: 'select', hold }
@@ -84,6 +91,7 @@ export class Desk extends Store<OpenHome | null> {
 
   /** 집을 저장하지 않고 memory에만 둔다. 이미 저장된 집은 건드리지 않는다. 되돌리려면 앱을 새로 연다. */
   workWithoutSaving(memory: Platform) {
+    this.workspace.get().library.close()
     this.workspace.set(workspace(memory, true))
   }
 

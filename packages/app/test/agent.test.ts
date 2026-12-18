@@ -12,6 +12,7 @@ import { createBackup } from '../src/state/backup.ts'
 import { Cleanup } from '../src/state/cleanup.ts'
 import { Desk, openHome } from '../src/state/desk.ts'
 import { blankScene, documentName, listHomes, parseHome, renameHome, toDocument } from '../src/state/homes.ts'
+import { LocalHomeSession } from '../src/state/session.ts'
 import { inTurn, leavePage, returnToPage } from '../src/state/tabs.ts'
 import { plainText } from '../src/state/names.ts'
 
@@ -32,7 +33,10 @@ function openTab({ patience = 400 } = {}) {
   desks.push(desk)
   const state = { busy: false, using: [] as ElementRef[], write: true, events: [] as AgentEvent[] }
   const connect = () => new AppConnection({
-    documents: platform.documents, tab: desk.tab, open: () => desk.get()?.session ?? null,
+    documents: platform.documents, tab: desk.tab, open: () => {
+      const session = desk.get()?.session
+      return session instanceof LocalHomeSession ? session : null
+    },
     activity: { busy: () => state.busy, using: () => state.using }, canWrite: () => state.write, onDone: (e) => state.events.push(e),
   }, patience)
   let connection = connect()

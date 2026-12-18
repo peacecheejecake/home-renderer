@@ -1,5 +1,7 @@
 import { BACKUP_EXTENSION, createBackup } from './state/backup.ts'
 import type { Home } from './state/homes.ts'
+import { LIBRARY_FILE_EXTENSION, createLibraryFile } from './state/library-file.ts'
+import type { FurnitureItem } from '@home-renderer/furniture'
 
 /** 브라우저가 공간이 부족할 때 저장된 집을 먼저 지우지 않게 요청한다. 거절해도 쓰는 데는 문제가 없다. */
 export function requestPersistence() {
@@ -17,13 +19,23 @@ function download(file: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(url), 60_000)
 }
 
+const today = () => {
+  const now = new Date()
+  return [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
+}
+
 /** 백업 파일을 내려받게 한다. 찾지 못해 뺀 이미지의 수를 돌려준다. */
 export async function downloadBackup(home: Home, getImage: (id: string) => Promise<Blob | undefined>): Promise<number> {
   const { file, missing } = await createBackup(home, getImage)
-  const now = new Date()
-  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-')
   const name = home.title.replaceAll(/[\\/:*?"<>|\p{Cc}]/gu, '_')
-  download(file, `${name}-${date}${BACKUP_EXTENSION}`)
+  download(file, `${name}-${today()}${BACKUP_EXTENSION}`)
+  return missing
+}
+
+/** 라이브러리 파일을 내려받게 한다. 찾지 못해 뺀 사진의 수를 돌려준다. */
+export async function downloadLibrary(items: readonly FurnitureItem[], getImage: (id: string) => Promise<Blob | undefined>): Promise<number> {
+  const { file, missing } = await createLibraryFile(items, getImage)
+  download(file, `가구 라이브러리-${today()}${LIBRARY_FILE_EXTENSION}`)
   return missing
 }
 

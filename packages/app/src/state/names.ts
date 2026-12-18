@@ -43,6 +43,13 @@ const explanations: Record<IssueCode, string> = {
   OPENING_OBSTRUCTED: '문이나 창, 출입구를 가립니다.',
 }
 
+const furnitureCodes: ReadonlySet<IssueCode> = new Set<IssueCode>([
+  'FURNITURE_VERSION_MISSING', 'FURNITURE_SIZE_MISMATCH', 'FURNITURE_COLLISION', 'FURNITURE_IN_WALL', 'VOID_OVERLAP',
+  'DOOR_SWING_BLOCKED', 'OPENING_OBSTRUCTED',
+])
+/** 가구 배치의 경고인지. 공간(벽, 방, 문·창)의 문제와 따로 보인다. */
+export const isFurnitureIssue = (code: IssueCode) => furnitureCodes.has(code)
+
 export interface IssueText {
   title: string
   detail: string

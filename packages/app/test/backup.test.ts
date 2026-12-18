@@ -4,9 +4,9 @@ import { addEntity, applyChanges, furnitureVersionId, placeFurniture, updateEnti
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { BACKUP_LIMITS, crc32, createBackup, readBackup, restoreBackup } from '../src/state/backup.ts'
-import { listHomes, toDocument } from '../src/state/homes.ts'
+import { FORMAT, listHomes, toDocument } from '../src/state/homes.ts'
 import { readImageHeader } from '../src/state/image-header.ts'
-import { HomeSession } from '../src/state/session.ts'
+import { LocalHomeSession } from '../src/state/session.ts'
 
 /** 머리말만 맞는 PNG. 그림을 푸는 일은 decode가 맡으므로 여기서는 필요 없다. */
 function png(width: number, height: number, fill = 0): Blob {
@@ -55,7 +55,7 @@ describe('백업', () => {
     const file = await backup()
     const other = createWebPlatform(`backup-other-${number}`)
     const id = await restoreBackup(other, file, ['우리 집'], decode)
-    const { title, scene: restored } = (await HomeSession.open(other.documents, id))!.getSnapshot()
+    const { title, scene: restored } = (await LocalHomeSession.open(other.documents, id))!.getSnapshot()
     expect(title).toBe('우리 집 2')
     expect(restored).toEqual(scene)
     const image = await other.assets.get(restored.photos.p!.imageId)
@@ -84,7 +84,7 @@ describe('백업', () => {
       return JSON.parse(JSON.stringify(h).replaceAll(old, 'evil:text/html'))
     })
     const id = await restoreBackup(platform, file, [], decode)
-    const restored = (await HomeSession.open(platform.documents, id))!.getSnapshot().scene
+    const restored = (await LocalHomeSession.open(platform.documents, id))!.getSnapshot().scene
     expect(restored.levels['level-1']!.underlay!.imageId).toBe(scene.levels['level-1']!.underlay!.imageId)
   })
 
@@ -106,12 +106,12 @@ describe('백업', () => {
     const withChair = applyChanges(scene, placeFurniture(scene, version, { id: 'c', levelId: 'level-1', position: { x: 1500, y: 1500, elevation: 0 }, rotation: 0 }))
     const other = createWebPlatform(`backup-chair-${number}`)
     const id = await restoreBackup(other, await backup(withChair), [], decode)
-    const restored = (await HomeSession.open(other.documents, id))!.getSnapshot().scene
+    const restored = (await LocalHomeSession.open(other.documents, id))!.getSnapshot().scene
     expect(restored).toEqual(withChair)
     expect(await other.assets.get(restored.furnitureVersions[version.id]!.image!.imageId)).toBeDefined()
 
     const renamed = await tamper(await backup(withChair), (h) => JSON.parse(JSON.stringify(h).replaceAll(photo, 'other-id')))
-    const again = (await HomeSession.open(platform.documents, await restoreBackup(platform, renamed, [], decode)))!.getSnapshot().scene
+    const again = (await LocalHomeSession.open(platform.documents, await restoreBackup(platform, renamed, [], decode)))!.getSnapshot().scene
     expect(again.furnitureVersions[version.id]!.image!.imageId).toBe(photo)
 
     const result = await createBackup({ title: '집', scene: withChair }, async (imageId) => (imageId === photo ? undefined : platform.assets.get(imageId)))
@@ -119,6 +119,52 @@ describe('백업', () => {
     const read = await readBackup(result.file, decode)
     expect(read.scene.furnitureVersions[version.id]!.image).toBeUndefined()
     expect(read.scene.placements.c).toEqual(withChair.placements.c)
+  })
+
+  const chairOf = (imageId: string) => {
+    const content = {
+      furnitureId: 'chair', name: '의자', category: 'chair' as const, options: [], size: { width: 450, depth: 500, height: 800 },
+      estimated: { width: false, depth: false, height: false }, mount: 'floor' as const, rug: false,
+      image: { imageId, width: 64, height: 48 },
+    }
+    return { id: furnitureVersionId(content), ...content }
+  }
+
+  it('어느 배치도 쓰지 않는 사본과 그 사진은 넣지 않는다', async () => {
+    const photo = await platform.assets.put(png(64, 48, 4))
+    const version = chairOf(photo)
+    const placed = applyChanges(scene, placeFurniture(scene, version, { id: 'c', levelId: 'level-1', position: { x: 1500, y: 1500, elevation: 0 }, rotation: 0 }))
+    const removed = applyChanges(placed, [{ type: 'remove', kind: 'placements', id: 'c' }])
+    expect(removed.furnitureVersions[version.id]).toBeDefined()
+    const read = await readBackup(await backup(removed), decode)
+    expect(read.scene.furnitureVersions).toEqual({})
+    expect(read.images.size).toBe(2)
+  })
+
+  it('M1에서 만든 백업(형식 1, 장면 스키마 1)도 연다', async () => {
+    const file = await tamper(await backup(), (h) => {
+      h.format = 1
+      h.scene.schemaVersion = 1
+      delete h.scene.furnitureVersions
+    })
+    const read = await readBackup(file, decode)
+    expect(read.scene).toEqual(scene)
+    expect(read.extensions).toEqual({})
+  })
+
+  it('더 새로운 형식의 백업은 손상이 아니라 새 버전이라고 알린다', async () => {
+    await expect(readBackup(await tamper(await backup(), (h) => { h.format = FORMAT + 1 }), decode)).rejects.toThrow('새로운 버전')
+  })
+
+  it('확장 자리의 내용을 그대로 돌려주고, 되살릴 때 새 집의 id와 함께 넘긴다', async () => {
+    const extensions = { memos: [{ id: 'm1', text: '여기 소파' }], future: { x: 1 } }
+    const { file } = await createBackup({ title: '집', scene }, platform.assets.get, extensions)
+    expect((await readBackup(file, decode)).extensions).toEqual(extensions)
+    const other = createWebPlatform(`backup-ext-${number}`)
+    const got: unknown[] = []
+    const id = await restoreBackup(other, file, [], decode, async (homeId, ext) => { got.push(homeId, ext) })
+    expect(got).toEqual([id, extensions])
+    await expect(readBackup(await tamper(file, (h) => { h.extensions = [1] }), decode)).rejects.toMatchObject({ name: 'UserError' })
   })
 
   const bad: [string, (file: Blob) => Blob | Promise<Blob>][] = [

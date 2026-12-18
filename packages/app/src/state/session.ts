@@ -1,5 +1,5 @@
 import {
-  applyChanges, createId, findEntity, invertChanges, type Change, type ElementRef, type Scene, type Selection,
+  applyChanges, createId, findEntity, invertChanges, pruneFurnitureVersions, type Change, type ElementRef, type Scene, type Selection,
 } from '@home-renderer/scene-core'
 import type { LedgerEntry } from '@home-renderer/mcp'
 import type { DocumentStore } from '@home-renderer/platform'
@@ -44,12 +44,52 @@ const MAX_STEPS = 500
 const SAVE_DELAY = 400
 
 /**
- * 열려 있는 집 하나의 편집 상태: 장면, 선택, 실행 취소, 자동 저장.
+ * 편집 화면이 쓰는 열린 집. 구독, 편집, 실행 취소, 저장 상태만 드러낸다.
+ * 이 기기의 저장소에 두는 구현은 LocalHomeSession이고, M3의 서버 구현은 새 파일에서 같은 인터페이스를 따른다.
+ * 에이전트 연결(agent/)은 이 기기의 집만 다루므로 LocalHomeSession을 직접 쓴다.
+ */
+export interface HomeSession {
+  getSnapshot(): SessionSnapshot
+  subscribe(listener: () => void): () => void
+  select(selection: Selection): void
+  /** 변경 목록 하나가 실행 취소 한 단계다. */
+  edit(changes: readonly Change[], label: string): void
+  undo(): void
+  redo(): void
+  rename(title: string): void
+  /** 저장하지 못한 편집이 있다. */
+  readonly unsaved: boolean
+  /** 끝나면 이 집을 고칠 일(사진 올리기 등)이 남아 있다. */
+  readonly busy: boolean
+  /** 화면을 떠난 뒤다. 더는 바뀌지 않는다. */
+  readonly closed: boolean
+  /** 시간이 걸리는 일을 이 집에 묶는다. 끝날 때까지 busy다. */
+  hold<T>(work: () => Promise<T>): Promise<T>
+  /** 사용자가 이 요소로 무언가 하는 중임을 알린다. 돌려받은 함수로 끝낸다. 그동안 에이전트가 지우지 못한다. */
+  use(ref: ElementRef): () => void
+  /** 에이전트의 변경 가운데 아직 저장되지 않은 것 */
+  readonly unstoredAgentChanges: readonly AgentChange[]
+  /** 남은 내용을 지금 저장한다. 모두 저장했으면 true */
+  flush(): Promise<boolean>
+  /** 다른 곳의 내용 대신 지금 화면의 내용을 남긴다. */
+  overwrite(): Promise<boolean>
+  /** 지금 화면의 내용을 새 집으로 남긴다. */
+  keepAsCopy(): Promise<boolean>
+  /** 저장하지 못한 편집을 버린다. */
+  discard(): void
+  /** 저장할 내용(백업에 쓴다) */
+  toHome(): Home
+  /** 화면을 떠난다. 하던 저장이 끝나면 끝난다. */
+  dispose(): Promise<void>
+}
+
+/**
+ * 이 기기의 저장소에 두는 열린 집 하나의 편집 상태: 장면, 선택, 실행 취소, 자동 저장.
  * 화면을 모르며, 바뀔 때마다 새 snapshot을 만들고 구독자에게 알린다.
  *
  * 저장은 한 번에 하나씩 한다. 저장하는 동안 생긴 편집은 끝난 뒤 새 revision을 바탕으로 저장한다.
  */
-export class HomeSession {
+export class LocalHomeSession implements HomeSession {
   private snapshot: SessionSnapshot
   private done: Step[] = []
   private undone: Step[] = []
@@ -88,16 +128,24 @@ export class HomeSession {
     }
   }
 
-  static create(documents: DocumentStore, home: Home): HomeSession {
-    const session = new HomeSession(documents, createId(), home, null)
+  static create(documents: DocumentStore, home: Home): LocalHomeSession {
+    const session = new LocalHomeSession(documents, createId(), home, null)
     void session.flush()
     return session
   }
 
-  /** 저장된 집을 연다. 없으면 null, 읽을 수 없는 내용이면 예외를 던진다. */
-  static async open(documents: DocumentStore, id: string): Promise<HomeSession | null> {
+  /**
+   * 저장된 집을 연다. 없으면 null, 읽을 수 없는 내용이면 예외를 던진다.
+   * 어느 배치도 쓰지 않는 가구 사본은 여기서 뺀다. 이 기기에만 있는 집이라 열기 전의 실행 취소를 쓸 사람이 없다.
+   * 저장된 에이전트의 묶음을 되돌려도 배치를 되살리는 역변경에 사본의 put이 함께 있어 깨지지 않는다.
+   * 뺀 것은 다음 저장 때 함께 저장된다.
+   */
+  static async open(documents: DocumentStore, id: string): Promise<LocalHomeSession | null> {
     const stored = await documents.load(documentName(id))
-    return stored ? new HomeSession(documents, id, parseHome(stored.data), stored.revision) : null
+    if (!stored) return null
+    const home = parseHome(stored.data)
+    const unused = pruneFurnitureVersions(home.scene)
+    return new LocalHomeSession(documents, id, unused.length > 0 ? { ...home, scene: applyChanges(home.scene, unused) } : home, stored.revision)
   }
 
   /** 저장소의 집이 이 세션이 마지막으로 읽거나 저장한 그대로인지 */
