@@ -1,0 +1,30 @@
+{
+  "name": "@home-renderer/furniture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./testing": "./src/testing/library-store-contract.ts"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@home-renderer/scene-core": "workspace:*",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "vitest": "^5.1.2"
+  },
+  "peerDependenciesMeta": {
+    "vitest": { "optional": true }
+  },
+  "devDependencies": {
+    "@home-renderer/platform": "workspace:*",
+    "fake-indexeddb": "^6.2.9",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
