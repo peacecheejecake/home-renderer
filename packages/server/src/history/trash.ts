@@ -45,7 +45,8 @@ export class SpaceTrash {
       list: db.prepare(`SELECT s.id, s.name, t.deleted_at, t.purge_after FROM space_trash t
         JOIN spaces s ON s.id = t.space_id JOIN members m ON m.space_id = t.space_id
         WHERE m.user_id = ? AND m.role = 'owner' AND t.purge_after > ? ORDER BY t.deleted_at DESC, s.id`),
-      expired: db.prepare('SELECT space_id FROM space_trash WHERE purge_after <= ? ORDER BY purge_after LIMIT ?'),
+      // 탈퇴로 예약한 공간(reason 'withdrawal')은 탈퇴 정리가 지운다(DB 0080).
+      expired: db.prepare(`SELECT space_id FROM space_trash WHERE purge_after <= ? AND reason = 'owner' ORDER BY purge_after LIMIT ?`),
       deleteCommits: db.prepare('DELETE FROM history_commits WHERE space_id = ?'),
       deleteSpace: db.prepare('DELETE FROM spaces WHERE id = ?'),
     }

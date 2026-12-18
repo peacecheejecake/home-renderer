@@ -4,6 +4,8 @@ import { migrate, type MigrateResult } from './db/migrate.ts'
 import { MIGRATIONS } from './db/migrations/index.ts'
 import { openDatabase, transaction } from './db/sqlite.ts'
 import { newId } from './tokens.ts'
+import { createWithdrawals, notWithdrawing } from './accounts/withdrawals.ts'
+import { SPACE_GRACE_MS } from './history/trash.ts'
 import type {
   LoginAttempt, LoginIdentity, Member, MemberChange, NewSession, ServerStore, Session, Space, SpaceWithRole, User,
 } from './store.ts'
@@ -37,7 +39,11 @@ const toRole = (value: unknown): Role => {
 }
 
 /** SQLite 저장소. 열 때 DB 변경을 적용한다. path가 ':memory:'면 시험용 메모리 DB다. */
-export function createSqliteStore(path: string, options: { now?: () => number } = {}): SqliteStore {
+export function createSqliteStore(path: string, options: {
+  now?: () => number
+  /** 탈퇴 유예(ms). 공간 삭제 유예와 같은 값을 넘긴다(HOME_RENDERER_SPACE_GRACE_DAYS). 기본 SPACE_GRACE_MS */
+  withdrawalGraceMs?: number
+} = {}): SqliteStore {
   const db = openDatabase(path)
   let migrations: MigrateResult
   try {
@@ -47,16 +53,12 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
     throw error
   }
 
+  const withdrawals = createWithdrawals(db, { graceMs: options.withdrawalGraceMs ?? SPACE_GRACE_MS })
   const q = {
     userByIdentity: db.prepare('SELECT * FROM users WHERE provider = ? AND subject = ?'),
     userById: db.prepare('SELECT * FROM users WHERE id = ?'),
     insertUser: db.prepare('INSERT INTO users (id, provider, subject, email, name, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
     updateUser: db.prepare('UPDATE users SET email = ?, name = ? WHERE id = ?'),
-    eraseUser: db.prepare('UPDATE users SET provider = NULL, subject = NULL, email = NULL, name = NULL, deleted_at = ? WHERE id = ?'),
-    soleOwnedSpaces: db.prepare(`SELECT m.space_id AS id FROM members m WHERE m.user_id = ? AND m.role = 'owner'
-      AND NOT EXISTS (SELECT 1 FROM members o WHERE o.space_id = m.space_id AND o.role = 'owner' AND o.user_id <> m.user_id)
-      ORDER BY m.space_id`),
-    deleteUserMembers: db.prepare('DELETE FROM members WHERE user_id = ?'),
 
     insertAttempt: db.prepare(`INSERT INTO login_attempts (state_hash, binding_hash, nonce, code_verifier, return_to, expires_at)
       VALUES (?, ?, ?, ?, ?, ?)`),
@@ -66,7 +68,7 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
 
     insertSession: db.prepare('INSERT INTO sessions (id, token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)'),
     session: db.prepare(`SELECT s.id, s.user_id, s.created_at, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ? AND s.expires_at > ? AND u.deleted_at IS NULL`),
+      WHERE s.token_hash = ? AND s.expires_at > ? AND u.deleted_at IS NULL AND ${notWithdrawing('s.user_id')}`),
     deleteSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
     userSessions: db.prepare('SELECT id FROM sessions WHERE user_id = ?'),
     deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
@@ -77,15 +79,21 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
     space: db.prepare('SELECT * FROM spaces WHERE id = ? AND NOT EXISTS (SELECT 1 FROM space_trash t WHERE t.space_id = spaces.id)'),
     spacesOf: db.prepare(`SELECT s.*, m.role FROM spaces s JOIN members m ON m.space_id = s.id
       WHERE m.user_id = ? AND NOT EXISTS (SELECT 1 FROM space_trash t WHERE t.space_id = s.id) ORDER BY s.created_at, s.id`),
+    // 탈퇴 중인 사람(DB 0080)은 구성원 행이 남아 있어도 역할이 없다. 탈퇴를 취소하면 그대로 돌아온다.
     role: db.prepare(`SELECT role FROM members WHERE space_id = ? AND user_id = ?
+      AND NOT EXISTS (SELECT 1 FROM space_trash t WHERE t.space_id = members.space_id) AND ${notWithdrawing('members.user_id')}`),
+    memberRow: db.prepare(`SELECT role FROM members WHERE space_id = ? AND user_id = ?
       AND NOT EXISTS (SELECT 1 FROM space_trash t WHERE t.space_id = members.space_id)`),
-    members: db.prepare(`SELECT m.user_id, m.role, m.joined_at, u.name, u.email FROM members m JOIN users u ON u.id = m.user_id
+    members: db.prepare(`SELECT m.user_id, m.role, m.joined_at, u.name, u.email,
+        NOT ${notWithdrawing('m.user_id')} AS withdrawing FROM members m JOIN users u ON u.id = m.user_id
       WHERE m.space_id = ?
       ORDER BY CASE m.role WHEN 'owner' THEN 0 WHEN 'writer' THEN 1 ELSE 2 END, m.joined_at, m.user_id`),
     insertMember: db.prepare('INSERT INTO members (space_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)'),
     updateRole: db.prepare('UPDATE members SET role = ? WHERE space_id = ? AND user_id = ?'),
     deleteMember: db.prepare('DELETE FROM members WHERE space_id = ? AND user_id = ?'),
-    otherOwners: db.prepare(`SELECT COUNT(*) AS n FROM members WHERE space_id = ? AND role = 'owner' AND user_id <> ?`),
+    // 탈퇴 중인 소유자는 세지 않는다. 유예가 끝나면 빠지므로 공간을 지킬 수 없다.
+    otherOwners: db.prepare(`SELECT COUNT(*) AS n FROM members WHERE space_id = ? AND role = 'owner' AND user_id <> ?
+      AND ${notWithdrawing('members.user_id')}`),
   }
 
   /** userId를 빼고도 소유자가 남는지 */
@@ -94,7 +102,8 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
 
   /** 역할이 바뀌거나 빠질 때 소유자가 남는지 확인하고 바꾼다. */
   const changeMember = (spaceId: string, userId: string, next: Role | null): MemberChange => transaction(db, () => {
-    const row = q.role.get(spaceId, userId) as { role: string } | undefined
+    // 탈퇴 중인 구성원도 소유자가 역할을 바꾸거나 내보낼 수 있다.
+    const row = q.memberRow.get(spaceId, userId) as { role: string } | undefined
     if (!row) return 'NOT_FOUND'
     if (row.role === 'owner' && next !== 'owner' && !ownerRemainsWithout(spaceId, userId)) return 'LAST_OWNER'
     if (next === null) q.deleteMember.run(spaceId, userId)
@@ -108,7 +117,9 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
 
     async upsertUser(identity: LoginIdentity, now: number) {
       return transaction(db, () => {
-        const found = q.userByIdentity.get(identity.provider, identity.subject) as UserRow | undefined
+        let found = q.userByIdentity.get(identity.provider, identity.subject) as UserRow | undefined
+        // 탈퇴 유예 안에 다시 로그인하면 탈퇴와 공간 삭제 예약을 취소한다. 유예가 지났으면 정리를 끝내고 새 사용자로 만든다.
+        if (found && withdrawals.onLoginInTx(found.id, now) === 'finished') found = undefined
         if (found) {
           q.updateUser.run(identity.email, identity.name, found.id)
           return toUser({ ...found, email: identity.email, name: identity.name })
@@ -133,17 +144,30 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
       return names
     },
 
-    async deleteUser(id, now) {
+    async withdrawalPreview(id, now) {
+      const row = q.userById.get(id) as UserRow | undefined
+      if (!row || row.deleted_at !== null || withdrawals.isPending(id)) return null
+      return withdrawals.preview(id, now)
+    },
+
+    async requestWithdrawal(id, now) {
       return transaction(db, () => {
         const row = q.userById.get(id) as UserRow | undefined
         if (!row || row.deleted_at !== null) return { ok: false as const, code: 'NOT_FOUND' as const }
-        const spaceIds = (q.soleOwnedSpaces.all(id) as { id: string }[]).map((r) => r.id)
-        if (spaceIds.length > 0) return { ok: false as const, code: 'LAST_OWNER' as const, spaceIds }
-        q.deleteUserSessions.run(id)
-        q.deleteUserMembers.run(id)
-        q.eraseUser.run(now, id)
-        return { ok: true as const }
+        return { ok: true as const, ...withdrawals.requestInTx(id, now) }
       })
+    },
+
+    async finishWithdrawals(now, limit) {
+      return withdrawals.finishExpired(now, limit)
+    },
+
+    async withdrawalNotice(id) {
+      return withdrawals.notice(id)
+    },
+
+    async dismissWithdrawalNotice(id) {
+      withdrawals.dismiss(id)
     },
 
     async saveLoginAttempt(a: LoginAttempt, now: number) {
@@ -218,9 +242,10 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
     },
 
     async listMembers(spaceId) {
-      type Row = { user_id: string; role: string; joined_at: number; name: string | null; email: string | null }
+      type Row = { user_id: string; role: string; joined_at: number; name: string | null; email: string | null; withdrawing: number }
       return (q.members.all(spaceId) as Row[]).map((row): Member => ({
         userId: row.user_id, role: toRole(row.role), joinedAt: row.joined_at, name: row.name, email: row.email,
+        withdrawing: row.withdrawing === 1,
       }))
     },
 
@@ -228,8 +253,8 @@ export function createSqliteStore(path: string, options: { now?: () => number } 
       return transaction(db, () => {
         if (!q.space.get(spaceId)) return null
         const user = q.userById.get(userId) as UserRow | undefined
-        if (!user || user.deleted_at !== null) return null
-        const row = q.role.get(spaceId, userId) as { role: string } | undefined
+        if (!user || user.deleted_at !== null || withdrawals.isPending(userId)) return null
+        const row = q.memberRow.get(spaceId, userId) as { role: string } | undefined
         if (row) return toRole(row.role)
         q.insertMember.run(spaceId, userId, role, now)
         return role

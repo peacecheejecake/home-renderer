@@ -52,7 +52,9 @@ describe('서버 이력 저장소의 공간 구분과 보존', () => {
     db.prepare("UPDATE users SET name = '새 이름' WHERE id = 'u-1'").run()
     expect((await s.getCommit(c!.id))!.author.name).toBe('새 이름')
     db.prepare("INSERT INTO members (space_id, user_id, role, joined_at) VALUES ('space-1', 'u-2', 'writer', 1)").run()
-    expect((await store.deleteUser('u-2', 5)).ok).toBe(true)
+    // 탈퇴는 유예(A안) 뒤 정리 작업이 끝낸다.
+    expect((await store.requestWithdrawal('u-2', 5)).ok).toBe(true)
+    expect(await store.finishWithdrawals(Number.MAX_SAFE_INTEGER)).toEqual(['u-2'])
     const after = (await s.getCommit(c!.id))!
     expect(after.coAuthors).toEqual([{ userId: 'u-2', name: null, agent: 'Claude Code' }])
     expect((await s.recall('r-1'))!.commits[0]!.coAuthors[0]!.name).toBeNull()

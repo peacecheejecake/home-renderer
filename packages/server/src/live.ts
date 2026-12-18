@@ -61,6 +61,11 @@ export class LiveConnections {
     return this.#close((e) => e.spaceId === spaceId && e.userId === userId)
   }
 
+  /** 공간의 모든 연결을 닫는다(탈퇴로 공간 삭제를 예약할 때). */
+  closeSpace(spaceId: string): number {
+    return this.#close((e) => e.spaceId === spaceId)
+  }
+
   /** 서버를 끌 때. 클라이언트는 RESTART를 보고 다시 연결한다. */
   closeAll(): number {
     return this.#close(() => true, 'RESTART')

@@ -8,6 +8,7 @@ import { sharing } from './0040-sharing.ts'
 import { memos } from './0050-memos.ts'
 import { agents } from './0060-agents.ts'
 import { moves } from './0070-moves.ts'
+import { withdrawals } from './0080-withdrawals.ts'
 
 /** 서버의 모든 DB 변경. 새 변경은 파일을 더하고 여기에 적는다. */
-export const MIGRATIONS: readonly Migration[] = [accounts, images, library, rooms, history, sharing, memos, agents, moves]
+export const MIGRATIONS: readonly Migration[] = [accounts, images, library, rooms, history, sharing, memos, agents, moves, withdrawals]

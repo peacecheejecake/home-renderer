@@ -194,7 +194,9 @@ describe('서버 저장소', () => {
     const nameless = (await store.upsertUser({ provider: 'fake', subject: 'n', email: null, name: null }, 0)).id
     await store.addMember({ spaceId: SPACE, userId: nameless, role: 'writer', now: 0 })
     await as(nameless).create(memo('m2', SPACE))
-    expect((await store.deleteUser(writer, 5)).ok).toBe(true)
+    // 탈퇴는 유예(A안) 뒤 정리 작업이 끝낸다.
+    expect((await store.requestWithdrawal(writer, 5)).ok).toBe(true)
+    expect(await store.finishWithdrawals(Number.MAX_SAFE_INTEGER)).toEqual([writer])
     const memos = await as(owner).list({ homeId: SPACE })
     expect(memos.map((m) => m.author)).toEqual([
       { id: writer, name: DELETED_AUTHOR_NAME }, { id: nameless, name: UNNAMED_AUTHOR_NAME },

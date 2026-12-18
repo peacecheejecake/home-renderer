@@ -34,7 +34,7 @@ try {
 }
 
 const log = (event: string, detail?: Record<string, unknown>) => console.log(JSON.stringify({ at: new Date().toISOString(), event, ...detail }))
-const store = createSqliteStore(config.dbPath)
+const store = createSqliteStore(config.dbPath, { withdrawalGraceMs: historyConfig.spaceGraceMs })
 if (store.migrations.applied.length > 0) log('db.migrated', { applied: store.migrations.applied })
 if (store.migrations.unknown.length > 0) log('db.newer', { unknown: store.migrations.unknown })
 const provider = config.login.provider === 'google'
@@ -79,6 +79,11 @@ const purgeSpaces = () => {
   } catch (error) {
     log('spaces.purge.error', { message: error instanceof Error ? error.message : String(error) })
   }
+  // 유예가 지난 탈퇴를 끝낸다(A안). 혼자 소유한 공간도 함께 지운다. 이미지 파일은 다음 이미지 정리가 지운다.
+  store.finishWithdrawals(Date.now()).then(
+    (ids) => { if (ids.length > 0) log('users.withdrawn', { count: ids.length }) },
+    (error: unknown) => log('users.withdraw.error', { message: error instanceof Error ? error.message : String(error) }),
+  )
 }
 purgeSpaces()
 setInterval(purgeSpaces, 60 * 60 * 1000).unref()

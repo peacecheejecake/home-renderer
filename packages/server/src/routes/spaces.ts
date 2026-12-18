@@ -1,9 +1,9 @@
 import { allows, ROLES, type Role } from '@home-renderer/sharing'
 import { z } from 'zod'
-import { serializeCookie } from '../http/io.ts'
 import { HttpError, type RequestContext, type Route } from '../http/router.ts'
 import type { MemberChange } from '../store.ts'
 import type { AppDeps } from './deps.ts'
+import { withdrawalRoutes } from './withdrawal.ts'
 
 export const SPACE_LIMITS = {
   /** 공간 이름의 최대 글자 수 */
@@ -27,7 +27,7 @@ const memberReply = (result: MemberChange, ok: () => void) => {
 }
 
 export function accountRoutes(deps: AppDeps): Route[] {
-  const { store, connections, now, config, cookies } = deps
+  const { store, connections, now } = deps
   return [
     {
       method: 'GET', path: '/api/health', access: { kind: 'public' },
@@ -40,20 +40,7 @@ export function accountRoutes(deps: AppDeps): Route[] {
         return { status: 200, json: { id: user.id, name: user.name, email: user.email } }
       },
     },
-    {
-      // 탈퇴(M3-5 기준 5). 혼자 소유한 공간이 있으면 먼저 넘기거나 지워야 한다.
-      method: 'DELETE', path: '/api/me', access: { kind: 'signedIn' },
-      async handler(ctx) {
-        const user = ctx.user!
-        const result = await store.deleteUser(user.id, now())
-        if (!result.ok) {
-          if (result.code === 'LAST_OWNER') return { status: 409, json: { error: 'LAST_OWNER', spaceIds: result.spaceIds } }
-          return { status: 404, json: { error: 'NOT_FOUND' } }
-        }
-        connections.closeUser(user.id)
-        return { status: 204, cookies: [serializeCookie(cookies.session, '', { secure: config.secureCookies, maxAge: 0 })] }
-      },
-    },
+    ...withdrawalRoutes(deps),
     {
       method: 'GET', path: '/api/spaces', access: { kind: 'signedIn' },
       async handler(ctx) {
@@ -88,6 +75,8 @@ export function accountRoutes(deps: AppDeps): Route[] {
           json: {
             members: members.map((m) => ({
               userId: m.userId, name: m.name, role: m.role, joinedAt: m.joinedAt, ...(withEmail ? { email: m.email } : {}),
+              // 탈퇴 유예 중인 사람. 역할이 없고 유예가 끝나면 빠진다. 다시 로그인하면 돌아온다.
+              ...(m.withdrawing ? { withdrawing: true } : {}),
             })),
           },
         }

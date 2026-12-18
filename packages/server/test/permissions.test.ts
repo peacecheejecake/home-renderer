@@ -80,6 +80,10 @@ const TABLE: Record<string, Case> = {
   'POST /auth/logout-all': { access: { kind: 'signedIn' }, request: () => ({ path: '/auth/logout-all' }), expect: signedIn },
   'GET /api/me': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/me' }), expect: signedIn },
   'DELETE /api/me': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/me' }), expect: signedIn },
+  'GET /api/me/withdrawal': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/me/withdrawal' }), expect: signedIn },
+  'DELETE /api/me/withdrawal/notice': {
+    access: { kind: 'signedIn' }, request: () => ({ path: '/api/me/withdrawal/notice' }), expect: signedIn,
+  },
   'GET /api/spaces': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/spaces' }), expect: signedIn },
   'POST /api/spaces': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/spaces', json: { name: '새 집' } }), expect: signedIn },
   'GET /api/spaces/:spaceId': {

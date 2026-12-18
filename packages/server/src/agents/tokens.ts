@@ -68,7 +68,7 @@ export interface AgentTokenStore {
   list(userId: string): AgentToken[]
   /** 그 사람의 토큰을 회수한다. 없거나 남의 토큰이면 false */
   revoke(userId: string, tokenId: string, now: number): boolean
-  /** 쓸 수 있는 토큰. 회수·만료됐거나 주인이 탈퇴했으면 null */
+  /** 쓸 수 있는 토큰. 회수·만료됐거나 주인이 탈퇴했거나 탈퇴 유예 중이면 null(취소하면 다시 쓸 수 있다) */
   verify(secret: string, now: number): AgentToken | null
   /** 마지막으로 쓴 시각. 1분에 한 번만 적는다. */
   touch(tokenId: string, now: number): void
@@ -92,7 +92,8 @@ export function createAgentTokenStore(db: DatabaseSync): AgentTokenStore {
     exists: db.prepare('SELECT 1 FROM agent_tokens WHERE id = ? AND user_id = ?'),
     byId: db.prepare('SELECT * FROM agent_tokens WHERE id = ?'),
     byHash: db.prepare(`SELECT t.* FROM agent_tokens t JOIN users u ON u.id = t.user_id
-      WHERE t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > ? AND u.deleted_at IS NULL`),
+      WHERE t.token_hash = ? AND t.revoked_at IS NULL AND t.expires_at > ? AND u.deleted_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM user_withdrawals w WHERE w.user_id = t.user_id AND w.state = 'pending')`),
     touch: db.prepare('UPDATE agent_tokens SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at < ?)'),
   }
   const homesOf = (id: string) => (q.spaces.all(id) as { space_id: string }[]).map((r) => r.space_id)
