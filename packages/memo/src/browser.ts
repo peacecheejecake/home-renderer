@@ -146,6 +146,7 @@ export function createBrowserMemoStore(name = 'home-renderer-memos', options: Me
         return [...seen.keys()]
       })
       if (ids.length) announce(ids)
+      return { skipped: [] }
     },
     subscribe(listener) {
       open()

@@ -29,6 +29,8 @@ export interface ServerOptions {
   provider: LoginProvider
   /** 실시간 방(M3-7). 없으면 권한을 확인한 뒤 503으로 거절한다. */
   live?: LiveHandler
+  /** 뒤 task가 더하는 WebSocket 경로와 처리기(M3-12 메모 알림). 등록할 때 권한 선언을 확인한다. */
+  liveRoutes?: readonly { route: LiveRoute; handler: LiveHandler }[]
   /** 뒤 task가 더하는 경로. 등록할 때 권한 선언을 확인한다. */
   routes?: (deps: AppDeps) => Route[]
   now?: () => number
@@ -82,9 +84,13 @@ export function createServerApp(options: ServerOptions): ServerApp {
     router.add(route)
   }
   const liveRouter = new Router<LiveRoute>((r) => r.path)
-  for (const route of LIVE_ROUTES) {
+  const liveHandlers = new Map<LiveRoute, LiveHandler | undefined>()
+  for (const { route, handler } of [
+    ...LIVE_ROUTES.map((route) => ({ route, handler: options.live })), ...(options.liveRoutes ?? []),
+  ]) {
     checkAccess(route.path, route.access)
     liveRouter.add(route)
+    liveHandlers.set(route, handler)
   }
 
   const originAllowed = (req: IncomingMessage) => {
@@ -195,7 +201,8 @@ export function createServerApp(options: ServerOptions): ServerApp {
         setTimeout(() => ws.terminate(), 1000).unref()
       })
     }
-    if (!options.live || auth.principal.kind !== 'user' || !auth.tokenHash) return refuse(socket, 503)
+    const handler = liveHandlers.get(found.value)
+    if (!handler || auth.principal.kind !== 'user' || !auth.tokenHash) return refuse(socket, 503)
     const principal = auth.principal
     const tokenHash = auth.tokenHash
     const recheck = async () => {
@@ -208,7 +215,6 @@ export function createServerApp(options: ServerOptions): ServerApp {
     const context: LiveContext = {
       spaceId, params, userId: principal.userId, sessionId: principal.sessionId, role: decision.role, recheck,
     }
-    const handler = options.live
     wss.handleUpgrade(req, socket, head, (ws) => {
       connections.add({ socket: ws, spaceId, userId: principal.userId, sessionId: principal.sessionId })
       handler(ws, context)

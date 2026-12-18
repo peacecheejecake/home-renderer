@@ -8,6 +8,7 @@ import type { AppDeps } from '../src/routes/deps.ts'
 import { createMemoryImageFiles } from '../src/images/files.ts'
 import { createSqliteStore, type SqliteStore } from '../src/sqlite-store.ts'
 import { createStorage, type Storage } from '../src/storage.ts'
+import { createMemoService, type MemoService } from '../src/memos/routes.ts'
 
 export const ORIGIN = 'http://localhost:5331'
 export const APP_ORIGIN = 'http://localhost:5304'
@@ -22,6 +23,8 @@ export interface Harness {
   /** 이미지와 라이브러리(M3-6). 파일은 메모리에 둔다. */
   storage: Storage
   files: ReturnType<typeof createMemoryImageFiles>
+  /** 메모(M3-12) */
+  memos: MemoService
   close(): Promise<void>
 }
 
@@ -32,6 +35,8 @@ export async function startServer(options: {
   extra?: Partial<ServerOptions>
   /** 저장소를 만든 뒤 더할 경로(M3-10 이력처럼 같은 DB를 쓰는 것) */
   withRoutes?: (store: SqliteStore, now: () => number) => (deps: AppDeps) => Route[]
+  /** 메모가 쓸 시각. 기본은 시험 시계 */
+  memoNow?: () => number
 } = {}): Promise<Harness> {
   const clock = { now: Date.UTC(2026, 11, 18) }
   const now = () => clock.now
@@ -47,14 +52,17 @@ export async function startServer(options: {
   const files = createMemoryImageFiles(now)
   const storage = createStorage({ db: store.db, files, now })
   const extraRoutes = options.withRoutes?.(store, now)
+  const memos = createMemoService({ db: store.db, accounts: store, now: options.memoNow ?? now })
   // 시험은 같은 주소에서 많이 로그인하므로 제한을 풀어 둔다. 제한 자체는 따로 시험한다.
   const app = createServerApp({
-    config, store, provider: fake, now, loginRatePerMinute: 100_000, routes: (deps) => [...storage.routes(), ...(extraRoutes?.(deps) ?? [])],
+    config, store, provider: fake, now, loginRatePerMinute: 100_000,
+    routes: (deps) => [...storage.routes(), ...(extraRoutes?.(deps) ?? []), ...memos.routes()],
+    liveRoutes: [memos.live],
     ...(options.live ? { live: options.live } : {}), ...options.extra,
   })
   const address = await app.listen(0, '127.0.0.1')
   return {
-    app, store, fake, config, clock, storage, files,
+    app, store, fake, config, clock, storage, files, memos,
     base: `http://127.0.0.1:${address.port}`,
     async close() {
       await app.close()

@@ -489,6 +489,9 @@ importers:
       '@home-renderer/history':
         specifier: workspace:*
         version: link:../history
+      '@home-renderer/memo':
+        specifier: workspace:*
+        version: link:../memo
       '@home-renderer/scene-core':
         specifier: workspace:*
         version: link:../scene-core

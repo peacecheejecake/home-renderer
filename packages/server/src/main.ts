@@ -13,6 +13,8 @@ import { createHistoryStores } from './history/store.ts'
 import { SpaceTrash } from './history/trash.ts'
 import { createSqliteStore } from './sqlite-store.ts'
 import { createStorage } from './storage.ts'
+import { createMemoService } from './memos/routes.ts'
+import { historyBranches } from './memos/branches.ts'
 
 /** 서버 실행: `pnpm --filter @home-renderer/server start`(운영 설정) 또는 `dev`(가짜 로그인). 설정은 환경 변수로만 받는다. */
 let config
@@ -43,7 +45,13 @@ const storage = createStorage({
   db: store.db, files: createDiskImageFiles(imageConfig.dir), signingKey: imageConfig.signingKey,
   onPurged: (spaceId, hash) => rooms.imagePurged(spaceId, hash),
 })
-const app = createServerApp({ config, store, provider, log, routes: (deps) => [...storage.routes(), ...historyRoutes({ history, trash, rooms })(deps)], live: rooms.handler, liveMaxPayload: rooms.limits.maxMessageBytes })
+// 메모 알림은 장면 방과 따로 연결한다(M3-12). 메모는 공간에 속하고 브랜치에 매이지 않기 때문이다.
+const memos = createMemoService({ db: store.db, accounts: store, branches: historyBranches(store.db, historyStores) })
+const app = createServerApp({
+  config, store, provider, log,
+  routes: (deps) => [...storage.routes(), ...historyRoutes({ history, trash, rooms })(deps), ...memos.routes()],
+  live: rooms.handler, liveRoutes: [memos.live], liveMaxPayload: rooms.limits.maxMessageBytes,
+})
 // 공간 참조는 실시간 방의 작업본과 변경 기록, 그리고 모든 커밋의 이미지다.
 const cleanup = () => storage.cleanup(combineReferences(rooms.imageReferences, history.imageReferences)).then(
   (result) => log('images.cleanup', { unlinked: result.unlinked, deleted: result.deleted.length, stray: result.strayFiles.length }),

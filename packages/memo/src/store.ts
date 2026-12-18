@@ -36,12 +36,21 @@ export interface MemoStore {
    * 백업이나 다른 저장소에서 가져온 메모를 시각과 작성자까지 그대로 넣는다. 한꺼번에 넣거나 하나도 넣지 않는다.
    * 같은 id가 같은 내용으로 이미 있으면 건너뛰고, 다른 내용이면 `DUPLICATE`로 실패한다.
    */
-  restore(memos: readonly Memo[]): Promise<void>
+  restore(memos: readonly Memo[]): Promise<MemoRestoreResult>
   /**
    * 이 저장소의 메모가 바뀌면 부른다. 다른 탭이나 사람이 바꾼 것도 포함한다. 바뀐 메모의 id를 준다.
    * 알 수 없으면 ids가 비어 있으며 전부 다시 읽어야 한다. 돌려준 함수로 그만 받는다.
    */
   subscribe(listener: (ids: string[]) => void): () => void
+}
+
+export interface MemoRestoreResult {
+  /**
+   * 넣지 않고 건너뛴 메모 id. 서버 저장소는 가져오는 사람이 아닌 다른 사람이 쓴 메모를 건너뛴다
+   * (남의 이름으로 메모를 넣지 않기 위해서다). 이 기기의 저장소는 늘 비어 있다.
+   * 같은 내용으로 이미 있어 건너뛴 것은 넣지 않는다.
+   */
+  skipped: string[]
 }
 
 export interface MemoPatch {

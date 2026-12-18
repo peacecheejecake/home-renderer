@@ -65,6 +65,7 @@ export function createMemoryMemoStore(options: MemoStoreOptions = {}): MemoStore
       }
       for (const memo of added) memos.set(memo.id, structuredClone(memo))
       if (added.length) notify(added.map((m) => m.id))
+      return { skipped: [] }
     },
     subscribe(listener) {
       listeners.add(listener)

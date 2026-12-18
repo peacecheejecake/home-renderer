@@ -45,6 +45,16 @@ const everyone: Record<Who, Expect> = { anonymous: 'ok', outsider: 'ok', reader:
 const viewers: Record<Who, Expect> = { anonymous: 404, outsider: 404, reader: 'ok', writer: 'ok', owner: 'ok' }
 const writers: Record<Who, Expect> = { anonymous: 404, outsider: 404, reader: 403, writer: 'ok', owner: 'ok' }
 const owners: Record<Who, Expect> = { anonymous: 404, outsider: 404, reader: 403, writer: 403, owner: 'ok' }
+const memoWriters: Record<Who, Expect> = { anonymous: 401, outsider: 404, reader: 404, writer: 'ok', owner: 'ok' }
+
+/** 공간에 메모를 하나 둔다. 쓸 수 있는 사람이면 그 사람이, 아니면 소유자가 쓴다. */
+async function spaceMemo(spaceId: string, ids: Record<string, string>, who: Who): Promise<string> {
+  const id = `memo-${++seed}`
+  const author = who === 'writer' || who === 'owner' ? who : 'owner'
+  await h.memos.storeFor({ kind: 'user', userId: ids[author]!, sessionId: '' })
+    .create({ id, homeId: spaceId, target: { kind: 'home' }, place: null, text: '메모' })
+  return id
+}
 
 /**
  * 모든 HTTP 경로의 권한표. 서버에 있는 경로와 이 표가 정확히 같아야 한다.
@@ -207,7 +217,50 @@ const TABLE: Record<string, Case> = {
     },
     expect: { anonymous: 401, outsider: 404, reader: 404, writer: 404, owner: 'ok' },
   },
+  // 메모(M3-12): 메모 id가 경로 변수보다 넓어 로그인 경로로 두고, 메모가 속한 공간의 권한을 저장소가 판정한다.
+  // 읽기 권한자에게는 메모를 보이지 않으므로(계획 2.5) 볼 수 없는 메모는 없는 메모와 같게 404다.
+  'GET /api/memos': { access: { kind: 'signedIn' }, request: (s) => ({ path: `/api/memos?space=${s}` }), expect: signedIn },
+  'GET /api/memos/spaces': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/memos/spaces' }), expect: signedIn },
+  'GET /api/memos/item': {
+    access: { kind: 'signedIn' }, request: async (s, ids, who) => ({ path: `/api/memos/item?id=${await spaceMemo(s, ids, who)}` }), expect: memoWriters,
+  },
+  'POST /api/memos': {
+    access: { kind: 'signedIn' },
+    request: (s) => ({ path: '/api/memos', json: { memo: { id: `memo-${++seed}`, homeId: s, target: { kind: 'home' }, place: null, text: '메모' } } }),
+    expect: { ...memoWriters, reader: 403 },
+  },
+  'PATCH /api/memos/item': {
+    access: { kind: 'signedIn' },
+    request: async (s, ids, who) => ({ path: `/api/memos/item?id=${await spaceMemo(s, ids, who)}`, json: { patch: { text: '고침' } } }),
+    expect: memoWriters,
+  },
+  'POST /api/memos/item/done': {
+    access: { kind: 'signedIn' },
+    request: async (s, ids, who) => ({ path: `/api/memos/item/done?id=${await spaceMemo(s, ids, who)}`, json: { done: true } }),
+    expect: memoWriters,
+  },
+  'POST /api/memos/item/place': {
+    access: { kind: 'signedIn' },
+    request: async (s, ids, who) => ({ path: `/api/memos/item/place?id=${await spaceMemo(s, ids, who)}`, json: { place: null } }),
+    expect: memoWriters,
+  },
+  // 볼 수 없는 메모 지우기는 없는 메모 지우기처럼 아무것도 하지 않고 성공한다(MemoStore 규약).
+  'DELETE /api/memos/item': {
+    access: { kind: 'signedIn' }, request: async (s, ids, who) => ({ path: `/api/memos/item?id=${await spaceMemo(s, ids, who)}` }), expect: signedIn,
+  },
+  'POST /api/memos/restore': {
+    access: { kind: 'signedIn' },
+    request: (s) => ({
+      path: `/api/memos/restore?space=${s}`,
+      json: { memos: [{
+        id: `memo-${++seed}`, homeId: s, target: { kind: 'home' }, place: null, text: '옛 메모', done: false, author: null, origin: null,
+        createdAt: 1, updatedAt: 1,
+      }] },
+    }),
+    expect: { ...memoWriters, reader: 403 },
+  },
 }
+
 
 /** 공간의 main에 커밋을 하나 만들어 그 id를 돌려준다. 없는 공간이면 아무 id */
 async function headCommit(spaceId: string, ids: Record<string, string>): Promise<string> {
@@ -238,6 +291,9 @@ const LIVE_TABLE: Record<string, { access: Access; path(spaceId: string): string
   '/api/spaces/:spaceId/branches/:branchId/live': {
     access: { kind: 'space', action: 'edit' }, path: (s) => `/api/spaces/${s}/branches/main/live`, expect: liveWriters,
   },
+  '/api/spaces/:spaceId/memos/live': {
+    access: { kind: 'space', action: 'writeMemo' }, path: (s) => `/api/spaces/${s}/memos/live`, expect: liveWriters,
+  },
 }
 
 /**
@@ -252,7 +308,8 @@ function liveOutcome(browser: Browser, path: string): Promise<LiveExpect> {
   return new Promise((resolve, reject) => {
     socket.on('message', (data) => {
       messages.push(String(data))
-      if (messages[0] === 'welcome') { socket.close(); resolve('ok') }
+      // 시험 처리기는 'welcome', 메모 알림(M3-12)은 ready를 먼저 보낸다.
+      if (messages[0] === 'welcome' || messages[0] === JSON.stringify({ type: 'ready' })) { socket.close(); resolve('ok') }
     })
     socket.once('close', (code) => {
       const forbidden = code === 4403 && messages[0] === JSON.stringify({ type: 'closed', reason: 'FORBIDDEN' })
