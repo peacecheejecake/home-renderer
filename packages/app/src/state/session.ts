@@ -6,6 +6,7 @@ import type { DocumentStore } from '@home-renderer/platform'
 import { trimRecord, usableSteps, type AgentChange, type AgentRecord, type AgentStep } from './agent-record.ts'
 import { errorMessage, isConflict } from './errors.ts'
 import { cleanTitle, copyTitle, documentName, parseHome, toDocument, type Home } from './homes.ts'
+import type { LiveControls, LiveSnapshot } from './server/live-session.ts'
 
 export type SaveState =
   | { type: 'saved' }
@@ -28,6 +29,8 @@ export interface SessionSnapshot {
   agentLog: readonly AgentChange[]
   /** 지금 한 번 되돌리면 취소되는 에이전트의 묶음. 그 뒤에 사용자가 고쳤으면 null */
   agentLast: AgentStep | null
+  /** 서버 집의 실시간 상태(M3-14). 이 기기의 집에는 없다. */
+  live?: LiveSnapshot
 }
 
 interface Step {
@@ -81,6 +84,8 @@ export interface HomeSession {
   toHome(): Home
   /** 화면을 떠난다. 하던 저장이 끝나면 끝난다. */
   dispose(): Promise<void>
+  /** 서버 집에만 있는 실시간 편집의 조작(M3-14). 이 기기의 집에는 없다. */
+  readonly live?: LiveControls
 }
 
 /**

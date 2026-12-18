@@ -1,7 +1,7 @@
 import type { FilePicker } from '@home-renderer/platform'
 import type { Photo, Scene } from '@home-renderer/scene-core'
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
-import type { ImageUrls } from '../state/images.ts'
+import type { HomeImages } from '../state/images.ts'
 import { Icon } from './icons.tsx'
 import { Modal } from './Modal.tsx'
 
@@ -12,7 +12,7 @@ export const pickPhotos = (files: FilePicker) => files.pick({ accept: ['image/*'
 
 /** 휴대폰의 메모리를 넘지 않도록 한 장씩 바꿔 저장한다. 위치 등 부가 정보는 남기지 않는다. */
 export async function storePhotos(
-  list: readonly File[], images: ImageUrls, report: { stopped(): boolean; progress(done: number): void; failed(file: File, error: unknown): void },
+  list: readonly File[], images: HomeImages, report: { stopped(): boolean; progress(done: number): void; failed(file: File, error: unknown): void },
 ): Promise<Pick<Photo, 'imageId' | 'width' | 'height'>[]> {
   const stored: Pick<Photo, 'imageId' | 'width' | 'height'>[] = []
   for (const [index, file] of list.entries()) {
@@ -29,14 +29,17 @@ export async function storePhotos(
   return stored
 }
 
-export function useImages(images: ImageUrls) {
+export function useImages(images: HomeImages) {
   useSyncExternalStore(images.subscribe, images.getVersion)
   return images.get
 }
 
-export function PhotoImage({ photo, images, alt }: { photo: Photo; images: ImageUrls; alt: string }) {
+export function PhotoImage({ photo, images, alt }: { photo: Photo; images: HomeImages; alt: string }) {
   const url = useImages(images)(photo.imageId)
-  if (!url) return <span className="photo-missing">{url === null ? '사진을 찾을 수 없습니다' : '불러오는 중'}</span>
+  if (!url) {
+    const text = url === undefined ? '불러오는 중' : images.deleted?.(photo.imageId) ? '삭제된 사진' : '사진을 찾을 수 없습니다'
+    return <span className="photo-missing">{text}</span>
+  }
   return <img src={url} width={photo.width} height={photo.height} alt={alt} />
 }
 
@@ -45,7 +48,7 @@ export function PhotoViewer({ photos, start, room, images, onDelete, onClose }: 
   photos: readonly Photo[]
   start: string
   room: string
-  images: ImageUrls
+  images: HomeImages
   onDelete(id: string): void
   onClose(): void
 }) {
@@ -87,7 +90,7 @@ export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd
   scene: Scene
   roomId: string
   surface: string
-  images: ImageUrls
+  images: HomeImages
   onPick(color: string): void
   onAdd(): void
   onClose(): void
@@ -230,7 +233,7 @@ const Thumb = ({ url, width, height }: { url: string | null | undefined; width: 
 export function PhotoGrid({ photos, room, images, onOpen, onAdd, progress }: {
   photos: readonly Photo[]
   room: string
-  images: ImageUrls
+  images: HomeImages
   onOpen(id: string): void
   onAdd(): void
   progress: string | null

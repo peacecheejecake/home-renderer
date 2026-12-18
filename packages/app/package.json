@@ -13,6 +13,7 @@
     "typecheck": "tsc -p . && tsc -p tsconfig.node.json"
   },
   "dependencies": {
+    "@home-renderer/collab": "workspace:*",
     "@home-renderer/drawing": "workspace:*",
     "@home-renderer/editor-2d": "workspace:*",
     "@home-renderer/floorplan": "workspace:*",

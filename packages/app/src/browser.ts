@@ -39,6 +39,12 @@ export async function downloadLibrary(items: readonly FurnitureItem[], getImage:
   return missing
 }
 
+/** 보내지 못한 변경(collab의 `home-renderer-unsent` v1)을 JSON 파일로 내려받게 한다(M3-8 기준 6). */
+export function downloadUnsent(data: unknown, title: string) {
+  const name = title.replaceAll(/[\\/:*?"<>|\p{Cc}]/gu, '_')
+  download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `${name}-보내지 못한 변경-${today()}.json`)
+}
+
 export async function decodeImage(image: Blob): Promise<{ width: number; height: number }> {
   const bitmap = await createImageBitmap(image)
   const { width, height } = bitmap

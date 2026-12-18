@@ -51,7 +51,7 @@ test('로그인해 집을 서버로 옮기면 서버 목록에 나오고, 이 �
   const servers = page.getByRole('list', { name: '서버의 집 목록' })
   await expect(servers.getByRole('listitem')).toHaveCount(1)
   await expect(servers).toContainText('우리 집')
-  await expect(servers).toContainText('편집 화면은 곧 열 수 있습니다')
+  await expect(servers.getByRole('button', { name: '우리 집 열기' })).toContainText('눌러서 함께 편집')
   await expect(page.locator('.homes li', { hasText: '서버로 옮김' })).toHaveCount(1)
   await shot(page, 'server-moved')
   // 이미 옮긴 집은 옮겼다고 알리지 않고, 다시 옮기면 서버에 집을 하나 더 만든다고 먼저 묻는다.

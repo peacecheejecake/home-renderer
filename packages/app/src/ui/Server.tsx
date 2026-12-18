@@ -1,3 +1,4 @@
+import type { PendingStore, TabCoordinator } from '@home-renderer/collab'
 import type { LibraryStore } from '@home-renderer/furniture'
 import type { AssetStore, DocumentStore, FilePicker } from '@home-renderer/platform'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
@@ -5,6 +6,7 @@ import { documentName, parseHome } from '../state/homes.ts'
 import type { Account } from '../state/server/account.ts'
 import type { ServerApi, ServerSpace } from '../state/server/api.ts'
 import { moveLibrary } from '../state/server/library-move.ts'
+import { READER_TEXT } from '../state/server/live-text.ts'
 import { MoveMismatchError, listMoveRecords, moveHome, type ImageProblem, type ImageUse, type MemoMove, type MoveProgress, type MoveRecord } from '../state/server/move.ts'
 import { ServerLibrary, serverMessage } from '../state/server/server-library.ts'
 import { useStore } from '../state/store.ts'
@@ -19,6 +21,8 @@ export interface ServerSide {
   region: string
   /** 메모 옮기기. 없으면 메모를 옮기지 않는다. */
   memos?: MemoMove | undefined
+  /** 서버 집의 실시간 편집(M3-14): 보내지 못한 변경의 저장소와 탭 조율. 탭마다 하나를 모든 집이 나눠 쓴다. 없으면 서버 집을 열지 않는다. */
+  live?: { store: PendingStore; tabs: TabCoordinator } | undefined
 }
 
 /** 서버에 있는 내 집. 옮기는 중인 공간은 moving이다. */
@@ -57,10 +61,12 @@ export function useServerHomes(server: ServerSide, documents: DocumentStore) {
 const ROLE: Record<ServerSpace['role'], string> = { owner: '소유자', writer: '쓰기', reader: '읽기' }
 
 /** 첫 화면의 서버 부분: 로그인 상태와 서버의 집 목록 */
-export function ServerSection({ server, state, onMoveLibrary }: {
+export function ServerSection({ server, state, onMoveLibrary, onOpen }: {
   server: ServerSide
   state: ReturnType<typeof useServerHomes>
   onMoveLibrary(): void
+  /** 서버 집의 편집 화면을 연다(M3-14). */
+  onOpen(spaceId: string): void
 }) {
   const { account, homes, problem } = state
   if (account.status === 'checking') return null
@@ -96,14 +102,19 @@ export function ServerSection({ server, state, onMoveLibrary }: {
       {homes && homes.length === 0 && <p>아직 서버에 집이 없습니다. 위의 집 목록에서 ‘서버로’를 누르면 옮길 수 있습니다.</p>}
       {homes && homes.length > 0 && (
         <ul className="homes server-homes" aria-label="서버의 집 목록">
-          {homes.map((home) => (
-            <li key={home.id}>
-              <div className="home-open">
-                <b>{home.name}</b>
-                <span>{ROLE[home.role]} · {home.moving ? '옮기는 중입니다. 옮기던 기기에서 이어서 옮길 수 있습니다' : '편집 화면은 곧 열 수 있습니다'}</span>
-              </div>
-            </li>
-          ))}
+          {homes.map((home) => {
+            const openable = !home.moving && home.role !== 'reader' && server.live !== undefined
+            const detail = home.moving ? '옮기는 중입니다. 옮기던 기기에서 이어서 옮길 수 있습니다'
+              : home.role === 'reader' ? READER_TEXT : '눌러서 함께 편집'
+            const body = <><b>{home.name}</b><span>{ROLE[home.role]} · {detail}</span></>
+            return (
+              <li key={home.id}>
+                {openable
+                  ? <button type="button" className="home-open" aria-label={`${home.name} 열기`} onClick={() => onOpen(home.id)}>{body}</button>
+                  : <div className="home-open">{body}</div>}
+              </li>
+            )
+          })}
         </ul>
       )}
       <div><button type="button" onClick={onMoveLibrary}>이 기기의 가구 라이브러리를 서버로 옮기기</button></div>

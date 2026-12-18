@@ -5,7 +5,9 @@ import { commitInput, discardHome, openHome, type Desk, type OpenHome } from './
 import { errorMessage } from './state/errors.ts'
 import type { Home } from './state/homes.ts'
 import { ImageUrls } from './state/images.ts'
-import { routeId, routeOf } from './state/route.ts'
+import { routeId, routeKey, routeOf, serverRoute, serverRouteOf } from './state/route.ts'
+import { openServerHome } from './state/server/open-server.ts'
+import { ServerLibrary } from './state/server/server-library.ts'
 import { LocalHomeSession, type HomeSession } from './state/session.ts'
 import { useStore } from './state/store.ts'
 import { AgentDialog } from './ui/Agent.tsx'
@@ -17,11 +19,18 @@ import { Start } from './ui/Start.tsx'
 import { Notices, notify, notifyError } from './ui/toasts.tsx'
 import type { ServerSide } from './ui/Server.tsx'
 
+/** 열린 집의 열쇠. 주소의 열쇠(routeKey)와 같으면 그 집이 열려 있다. */
+const homeKey = (session: HomeSession) =>
+  session.live ? `server:${session.live.spaceId}/${session.live.branchId}` : `home:${session.getSnapshot().id}`
+/** 열린 집의 주소 */
+const routeOfSession = (session: HomeSession) =>
+  session.live ? serverRouteOf(session.live.spaceId, session.live.branchId) : routeOf(session.getSnapshot().id)
+
 export function App({ desk, server, createMemory }: { desk: Desk; server: ServerSide; createMemory(): Platform }) {
   const workspace = useStore(desk.workspace)
   const { platform, temporary } = workspace
   const open = useStore(desk)
-  const [state, setState] = useState<'ready' | 'loading' | { problem: string }>(routeId() === null ? 'ready' : 'loading')
+  const [state, setState] = useState<'ready' | 'loading' | { problem: string }>(routeKey() === null ? 'ready' : 'loading')
   const { serial } = desk
   const [leaving, setLeaving] = useState<'unsaved' | 'busy' | null>(null)
 
@@ -32,9 +41,9 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
 
   const follow = useEffectEvent(async () => {
     const mine = ++desk.turn
-    const id = routeId()
+    const key = routeKey()
     const now = desk.get()
-    if (now?.session.getSnapshot().id === id || (!now && id === null)) {
+    if ((now && homeKey(now.session) === key) || (!now && key === null)) {
       if (!now) setState('ready')
       return
     }
@@ -43,13 +52,16 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
       const saved = await now.session.flush()
       if (mine !== desk.turn) return
       if (!saved || now.session.busy) {
-        history.pushState(null, '', routeOf(now.session.getSnapshot().id))
+        history.pushState(null, '', routeOfSession(now.session))
         setLeaving(saved ? 'busy' : 'unsaved')
         return
       }
     }
-    if (id === null) return show(null)
+    if (key === null) return show(null)
     setState('loading')
+    const remote = serverRoute()
+    if (remote) return void openRemote(remote.spaceId, remote.branchId, mine)
+    const id = routeId()!
     try {
       const next = await openHome(platform, id, desk.tab)
       if (mine !== desk.turn) return void (next && discardHome(next))
@@ -59,6 +71,18 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
       if (mine === desk.turn) setState({ problem: errorMessage(error) })
     }
   })
+  /** 서버 집을 연다(M3-14). 이 기기의 집과 같은 편집 화면이며, 가구는 서버 라이브러리를 쓴다. */
+  const openRemote = async (spaceId: string, branchId: string, mine: number) => {
+    if (!server.live) return setState({ problem: '이 브라우저에서는 서버의 집을 열 수 없습니다.' })
+    try {
+      const session = await openServerHome({ api: server.api, ...server.live, cancelled: () => mine !== desk.turn }, spaceId, branchId)
+      if (mine !== desk.turn) return void session.dispose()
+      const library = new ServerLibrary(server.api, platform.files, (name, message) => notify(`${name}: ${message}`, { error: true }))
+      show({ session, images: session.live.images, tool: 'select', library: library.forHome() })
+    } catch (error) {
+      if (mine === desk.turn) setState({ problem: errorMessage(error) })
+    }
+  }
   useEffect(() => {
     const onHash = () => void follow()
     onHash()
@@ -109,8 +133,10 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
         {open ? (
           <Editor key={serial} home={open} workspace={workspace} files={platform.files} temporary={temporary} onExport={exportHome} onReload={reload}
             onLeave={() => { location.hash = routeOf(null) }}
-            onMoved={(id) => { if (desk.get()?.session.getSnapshot().id === id) history.replaceState(null, '', routeOf(id)) }} />
-        ) : state === 'loading' ? <p className="part-message" role="status">집을 여는 중입니다…</p>
+            onMoved={(id) => { if (desk.get()?.session.getSnapshot().id === id) history.replaceState(null, '', routeOf(id)) }}
+            onSignIn={() => server.account.signIn(location)}
+            onOpenBranch={(spaceId, branchId) => { location.hash = serverRouteOf(spaceId, branchId) }} />
+        ) : state === 'loading' ? <p className="part-message" role="status">{serverRoute() ? '서버의 집을 여는 중입니다. 연결되면 바로 보입니다…' : '집을 여는 중입니다…'}</p>
           : state !== 'ready' ? (
             <div className="part-message" role="alert">
               <p>{state.problem}</p>
@@ -137,7 +163,7 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
           <Modal title="아직 저장하지 못한 내용이 있습니다" onClose={() => setLeaving(null)} actions={(
             <>
               <button type="button" className="danger" onClick={leave}>저장하지 않고 나가기</button>
-              <button type="button" onClick={() => void exportHome()}>백업 파일로 내보내기</button>
+              {!open.session.live && <button type="button" onClick={() => void exportHome()}>백업 파일로 내보내기</button>}
               <button type="button" onClick={async () => { if (await open.session.flush()) leave() }}>다시 저장하고 나가기</button>
               <button type="button" className="main" autoFocus onClick={() => setLeaving(null)}>계속 편집</button>
             </>
@@ -153,7 +179,8 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
 }
 
 function LeaveReason({ session }: { session: HomeSession }) {
-  const { save } = session.getSnapshot()
+  const { save, live } = session.getSnapshot()
+  if (live) return <p>보내지 못한 변경을 이 브라우저에 저장하지 못했습니다. 지금 나가면 그 변경이 사라질 수 있습니다.</p>
   return (
     <p>
       {save.type === 'failed' ? `${save.message} ` : save.type === 'conflict' ? '다른 탭에서 이 집이 바뀌어 저장을 멈췄습니다. ' : ''}

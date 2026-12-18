@@ -62,6 +62,8 @@ export class FakeRoom {
   #scene: Scene
   #seq: number
   #epoch: number
+  /** 마지막 되돌리기의 자동 커밋 브랜치 */
+  #autoCommitBranch: string | null = null
   #log: Confirm[] = []
   readonly #clients = new Map<string, ClientRecord>()
   readonly #held = new Map<string, Map<number, Submit>>()
@@ -191,6 +193,8 @@ export class FakeRoom {
       confirms: canReplay ? this.#log.filter((c) => c.seq > hello.lastSeq) : [],
       ...(!canReplay && { snapshot: { seq: this.#seq, scene: this.#scene } }),
       rejects: record.rejects,
+      // 실제 방(server/src/rooms/room.ts)처럼 이전 세대에서 온 클라이언트에게만 마지막 자동 커밋 브랜치를 알린다.
+      ...(hello.epoch > 0 && hello.epoch < this.#epoch && this.#autoCommitBranch !== null && { autoCommitBranch: this.#autoCommitBranch }),
     }
     this.#send(conn, welcome)
     conn.passive = hello.passive === true
@@ -280,6 +284,7 @@ export class FakeRoom {
   /** 접속 중 되돌리기: 작업본을 바꾸고 세대를 올린다. 기록과 최근 거절을 비우고 lastOpNo는 남긴다. */
   reset(scene: Scene, autoCommitBranch?: string) {
     this.#epoch += 1
+    this.#autoCommitBranch = autoCommitBranch ?? null
     this.#scene = scene
     this.#log = []
     for (const record of this.#clients.values()) record.rejects = []
@@ -293,6 +298,16 @@ export class FakeRoom {
       }
     }
     this.#armTick()
+  }
+
+  /** 되돌리기나 브랜치 삭제를 예고한다(M3-10의 Upcoming). 처리는 reset이나 removeBranch로 따로 한다. */
+  upcoming(action: 'reset' | 'branchGone', inMs: number) {
+    for (const conn of this.#conns) if (conn.clientId) this.#send(conn, { type: 'upcoming', action, inMs })
+  }
+
+  /** 소유자가 사진을 완전히 지웠다고 알린다(protocol의 ImagePurged). */
+  purgeImage(hash: string) {
+    for (const conn of this.#conns) if (conn.clientId) this.#send(conn, { type: 'imagePurged', hash })
   }
 
   /** 권한을 회수한다. 모든 연결을 닫고 앞으로의 연결도 거절한다. */

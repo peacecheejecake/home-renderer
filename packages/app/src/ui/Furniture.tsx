@@ -12,7 +12,8 @@ import { applyImport, prepareImport, readLibraryFile, type ImportChoice, type Im
 import { LibraryPhotos } from '../state/library-photos.ts'
 import { mountElevation } from '../state/library-sync.ts'
 import { useStore } from '../state/store.ts'
-import type { Workspace } from '../state/desk.ts'
+import type { HomeLibrary, Workspace } from '../state/desk.ts'
+import type { PhotoInput } from '@home-renderer/furniture/ui'
 import { NumberField } from './fields.tsx'
 import { LibraryChanges } from './LibraryChanges.tsx'
 import { ImageColorPicker } from './Photos.tsx'
@@ -47,8 +48,10 @@ export type PlaceRequest =
  * 가구 라이브러리 창. 목록·검색, 등록·수정, 변형 고르기, 빈 공간 만들기, 내보내기·불러오기를 한곳에서 한다.
  * 고르면 onPlace로 놓을 것을, 바꾸기면 onReplace로 새 사본을 알린다. 장면은 편집 화면이 바꾼다.
  */
-export function FurnitureDialog({ workspace, files, task, ceiling, onPlace, onReplace, onClose }: {
+export function FurnitureDialog({ workspace, library: given, files, task, ceiling, onPlace, onReplace, onClose }: {
   workspace: Workspace
+  /** 이 집의 라이브러리. 없으면 이 기기의 라이브러리다. 서버 집은 서버 라이브러리를 넘긴다. */
+  library?: HomeLibrary | undefined
   files: FilePicker
   task: FurnitureTask
   /** 벽걸이 가구의 높이를 정할 때 쓰는 지금 층의 천장 높이 */
@@ -58,12 +61,15 @@ export function FurnitureDialog({ workspace, files, task, ceiling, onPlace, onRe
   onReplace(version: FurnitureVersion, rotate: number): void
   onClose(): void
 }) {
-  const { library, platform, cleanup } = workspace
+  const { platform, cleanup } = workspace
+  const library: HomeLibrary = given ?? workspace.library
+  /** 서버 라이브러리면 사진도 서버에 두고, 이 기기에만 있는 일(파일 내보내기·불러오기, 에이전트 기록)은 감춘다. */
+  const remote = library.photos
   const reloadKey = useStore(library.changes)
   const state = useLibrary(library.store, reloadKey)
   const items = useMemo(() => state.items.map((s) => s.item), [state.items])
   const [page, setPage] = useState<Page>(task.type === 'variant' ? { type: 'pick', itemId: task.itemId } : { type: 'list' })
-  const [photos, setPhotos] = useState<LibraryPhotos | null>(null)
+  const [photos, setPhotos] = useState<PhotoInput | null>(remote ?? null)
   const [colorAsk, setColorAsk] = useState<{ photo: LibraryPhoto | undefined; resolve(color: string | null): void } | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -73,13 +79,14 @@ export function FurnitureDialog({ workspace, files, task, ceiling, onPlace, onRe
 
   // 고른 사진은 이 창이 닫힐 때까지 쥔다. 저장하지 않은 가구의 사진은 닫은 뒤 정리된다.
   useEffect(() => {
+    if (remote) return
     const urls = new ImageUrls(platform.assets)
     setPhotos(new LibraryPhotos(files, platform.assets, urls, (name, message) => notify(`${name}: ${message}`, { error: true })))
     return () => {
       const plan = importing.current
       void Promise.all([urls.close(), plan?.release()]).then(() => cleanup.run())
     }
-  }, [platform, files, cleanup])
+  }, [platform, files, cleanup, remote])
 
   const colors: ColorInput = useMemo(() => ({
     pick: (photo) => new Promise<string | null>((resolve) => setColorAsk({ photo, resolve })),
@@ -177,9 +184,13 @@ export function FurnitureDialog({ workspace, files, task, ceiling, onPlace, onRe
           <>
             <div className="row furniture-actions">
               {task.type === 'place' && <button type="button" onClick={() => setPage({ type: 'space' })}>빈 공간 놓기</button>}
-              <button type="button" disabled={busy || items.length === 0} onClick={() => void exportAll()}>라이브러리 내보내기</button>
-              <button type="button" disabled={busy} onClick={() => void importFile()}>파일에서 불러오기</button>
-              <button type="button" onClick={() => setPage({ type: 'agent' })}>에이전트가 바꾼 가구</button>
+              {!remote && (
+                <>
+                  <button type="button" disabled={busy || items.length === 0} onClick={() => void exportAll()}>라이브러리 내보내기</button>
+                  <button type="button" disabled={busy} onClick={() => void importFile()}>파일에서 불러오기</button>
+                  <button type="button" onClick={() => setPage({ type: 'agent' })}>에이전트가 바꾼 가구</button>
+                </>
+              )}
             </div>
             <FurnitureList items={items} broken={state.broken} photos={photos ?? undefined}
               onOpen={(item) => setPage({ type: 'pick', itemId: item.id })} onNew={() => setPage({ type: 'form', itemId: undefined })} />
@@ -213,7 +224,7 @@ export function FurnitureDialog({ workspace, files, task, ceiling, onPlace, onRe
               else onReplace(picked.version, 0)
             }} />
         )}
-        {page.type === 'agent' && <LibraryChanges library={library} assets={platform.assets} />}
+        {page.type === 'agent' && !remote && <LibraryChanges library={workspace.library} assets={platform.assets} />}
         {page.type === 'space' && (
           <SpaceForm submitLabel="놓을 자리 고르기" onCancel={() => setPage({ type: 'list' })}
             onCreate={(space) => onPlace({ type: 'void', size: space.size, name: space.name })} />

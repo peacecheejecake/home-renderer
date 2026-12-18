@@ -1,9 +1,11 @@
+import type { LibraryStore } from '@home-renderer/furniture'
+import type { PhotoInput } from '@home-renderer/furniture/ui'
 import type { Platform } from '@home-renderer/platform'
 import { downloadBackup } from '../browser.ts'
 import { Cleanup } from './cleanup.ts'
 import { Library } from './library.ts'
 import { homeImages } from './homes.ts'
-import { ImageUrls } from './images.ts'
+import { ImageUrls, type HomeImages } from './images.ts'
 import { sceneImages } from './scene-images.ts'
 import { LocalHomeSession, type HomeSession } from './session.ts'
 import { Store } from './store.ts'
@@ -11,11 +13,23 @@ import { Tab, leavePage, returnToPage, turnsDone, type HomeHold } from './tabs.t
 
 export interface OpenHome {
   session: HomeSession
-  images: ImageUrls
+  images: HomeImages
   /** 처음에 쥐고 있을 도구. 평면도로 시작하면 바로 축척부터 맞춘다. */
   tool: 'select' | 'scale'
   /** 이 탭이 열어 두었다는 표시. 새로 만든 집이면 Desk가 표시한다. */
   hold?: HomeHold
+  /** 이 집에서 쓰는 가구 라이브러리. 없으면 이 기기의 라이브러리(Workspace.library)다. 서버 집은 서버 라이브러리를 쓴다. */
+  library?: HomeLibrary
+}
+
+/** 편집 화면과 가구 창이 쓰는 라이브러리. 이 기기의 Library와 서버 라이브러리(server/server-library.ts)가 따른다. */
+export interface HomeLibrary {
+  store: LibraryStore
+  /** 바뀔 때마다 커진다. */
+  changes: Store<number>
+  changed(): void
+  /** 서버 라이브러리의 사진 입력. 있으면 가구 창이 이 기기의 사진 저장소 대신 이것을 쓰고, 이 기기에만 있는 일(파일, 에이전트 기록)은 감춘다. */
+  photos?: PhotoInput
 }
 
 type Held = Pick<HomeHold, 'release'>
@@ -106,6 +120,8 @@ export class Desk extends Store<OpenHome | null> {
 
   /** 사본으로 남기면 id가 바뀐다. 표시도 저장하기 전에 새 id로 옮긴다. */
   private keepHeld({ session, hold }: OpenHome): Held {
+    // 서버 집은 이 기기의 저장소에 없으므로 에이전트 연결과 정리에 알릴 것이 없다.
+    if (session.live) return { release() {} }
     let { id } = session.getSnapshot()
     let current = hold ?? this.tab.hold(id)
     const unsubscribe = session.subscribe(() => {

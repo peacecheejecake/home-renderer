@@ -154,6 +154,11 @@ export type CollabEvent =
   | { type: 'conflict'; seq: number; by: string; conflicts: Conflict[] }
   /** 소유자가 공간의 사진을 완전히 지웠다(protocol의 ImagePurged). */
   | { type: 'imagePurged'; hash: string }
+  /**
+   * 곧 작업본을 바꾸거나(reset) 브랜치를 지운다(branchGone)는 예고(protocol의 Upcoming). at은 처리 예정 시각(clock.now 기준)이다.
+   * 대기 묶음은 연결되어 있으면 이미 보냈다. 앱은 사용자에게 알린다. 결과는 reset 사건이나 status 'branch-gone'으로 온다.
+   */
+  | { type: 'upcoming'; action: 'reset' | 'branchGone'; at: number }
   /** 장면 전체를 받았다(오래 끊겨 기록이 지워졌거나 세대가 바뀌었다). */
   | { type: 'snapshot'; seq: number }
   /** 세대가 바뀌었다. 실행 취소 기록을 비웠다. */
@@ -382,6 +387,15 @@ export class CollabClient {
     }
   }
 
+  /** 실행 취소·다시 실행하면 되돌릴 묶음의 이름. 없으면 null. 확정을 기다리거나 되돌릴 것이 없어 건너뛸 묶음일 수도 있다. */
+  undoLabel(): string | null {
+    return this.#undo.at(-1)?.label ?? null
+  }
+
+  redoLabel(): string | null {
+    return this.#redo.at(-1)?.label ?? null
+  }
+
   /** 확정이나 거절을 기다리는 묶음(이어받은 것 먼저, 만든 순서) */
   pendingBatches(): BatchInfo[] {
     return this.#overlay().map(info)
@@ -471,8 +485,16 @@ export class CollabClient {
 
   // ---------- 연결 ----------
 
-  /** 끊겨 있으면 기다리지 않고 바로 다시 연결한다(앱이 온라인 전환이나 화면 켜짐을 알 때). */
-  reconnectNow() {
+  /**
+   * 끊겨 있으면 기다리지 않고 바로 다시 연결한다(앱이 온라인 전환이나 화면 켜짐을 알 때).
+   * force면 연결된 것으로 보여도 다시 연결한다. 휴대폰 화면이 꺼진 동안 소켓이 알림 없이 죽어 있을 수 있어서다.
+   */
+  reconnectNow(options: { force?: boolean } = {}) {
+    if (options.force && (this.#status === 'online' || this.#status === 'connecting')) {
+      this.#retryDelay = this.#t.retryMinMs
+      this.#reconnect()
+      return
+    }
     if (this.#status !== 'offline') return
     this.#retryDelay = this.#t.retryMinMs
     this.#connect()
@@ -763,6 +785,12 @@ export class CollabClient {
     this.#dropConnection()
     if (this.#retryTimer !== null) this.#clock.clearTimeout(this.#retryTimer)
     this.#retryTimer = null
+    if (status === 'forbidden') {
+      // 볼 권한이 없어졌으니 이 기기에 둔 장면 사본도 지운다. 앞서 걸어 둔 저장이 끝난 뒤에 지워야 다시 살아나지 않는다.
+      if (this.#sceneTimer !== null) this.#clock.clearTimeout(this.#sceneTimer)
+      this.#sceneTimer = null
+      this.#writes = this.#writes.then(() => this.#store.removeScenes((room) => room === this.room).catch(() => {}))
+    }
     this.#setStatus(status)
     this.#changed()
   }
@@ -781,6 +809,11 @@ export class CollabClient {
       case 'reset': return this.#reset(message)
       case 'closed': return this.#closedBy(message)
       case 'imagePurged': this.#emit({ type: 'imagePurged', hash: message.hash }); return
+      case 'upcoming':
+        // 예고 뒤 확정된 편집은 되돌리기 전 자동 커밋에 들어가므로, 보내지 못한 것이 있으면 지금 보낸다.
+        this.#trySubmit()
+        this.#emit({ type: 'upcoming', action: message.action, at: this.#clock.now() + message.inMs })
+        return
       case 'tick': return this.#tick(message)
       case 'presence': this.presence.receive(message); return
     }
@@ -852,18 +885,20 @@ export class CollabClient {
       return
     }
     this.#epoch = welcome.epoch
+    // 끊긴 사이 되돌리기가 있었으면 서버가 그 자동 커밋 브랜치를 알려 준다. 보낼 수 없게 된 묶음을 거기로 옮기게 한다.
+    const autoCommitBranch = welcome.autoCommitBranch
     if (epochChanged) {
       this.#undo = []
       this.#redo = []
       for (const lane of this.#lanes.values()) this.#dropSettled(lane, Infinity)
-      this.#emit({ type: 'reset', epoch: welcome.epoch })
+      this.#emit({ type: 'reset', epoch: welcome.epoch, ...(autoCommitBranch !== undefined && { autoCommitBranch }) })
     }
     for (const confirm of welcome.confirms) this.#confirmArrived(confirm)
     this.#drain()
     for (const reject of welcome.rejects) if (reject.clientId === this.clientId) this.#rejectedOwn(reject)
-    this.#settle(this.#own, welcome.lastOpNo, welcome.seq, welcome.epoch)
+    this.#settle(this.#own, welcome.lastOpNo, welcome.seq, welcome.epoch, autoCommitBranch)
     this.#burnUpTo(this.#own, welcome.lastOpNo)
-    this.#strand(this.#own, (e) => e.epoch !== welcome.epoch, { reason: 'epoch' })
+    this.#strand(this.#own, (e) => e.epoch !== welcome.epoch, epochWhy(autoCommitBranch))
     this.#ready = true
     this.#retryDelay = this.#t.retryMinMs
     this.#setStatus('online')
@@ -876,7 +911,7 @@ export class CollabClient {
   }
 
   /** lastOpNo 이하인데 확정도 거절도 받지 못한 묶음은 서버가 처리한 것이다. 장면에 결과가 들어 있다. */
-  #settle(lane: Lane, lastOpNo: number, seq: number, epoch: number) {
+  #settle(lane: Lane, lastOpNo: number, seq: number, epoch: number, autoCommitBranch?: string) {
     const unknown = lane.entries.filter((e) => e.state === 'pending' && e.opNo <= lastOpNo)
     // 이전 세대에 보낸 묶음은 그 세대에 적용됐는지, 세대가 바뀐 뒤 EPOCH로 거절됐는지 알 수 없다
     // (되돌리기가 최근 거절을 비우거나 거절이 recentRejects를 넘었을 수 있다). 처리됨으로 두면 조용히 사라질 수 있으므로
@@ -884,7 +919,7 @@ export class CollabClient {
     const older = unknown.filter((e) => e.epoch !== epoch)
     if (older.length > 0) {
       for (const entry of older) entry.burned = true
-      this.#strand(lane, (e) => older.includes(e), { reason: 'epoch' })
+      this.#strand(lane, (e) => older.includes(e), epochWhy(autoCommitBranch))
     }
     const processed = unknown.filter((e) => e.epoch === epoch)
     if (processed.length === 0) return
@@ -943,15 +978,16 @@ export class CollabClient {
     this.#view = null
     this.presence.confirmed(confirm, before, this.#scene)
     if (confirm.clientId === this.clientId) {
+      // 되돌릴 내용을 먼저 적는다. 'confirmed'를 받은 쪽이 곧바로 undo()를 부르면 이 묶음을 되돌려야 한다.
+      if (confirm.actor.type === 'user') {
+        const stack = this.#findStack(confirm.batchId)
+        if (stack && !stack.cancelled) stack.step = undoStep(before, this.#scene, touchedKeys(confirm.changes))
+      }
       const entry = this.#own.entries.find((e) => e.opNo === confirm.opNo)
       if (entry) {
         this.#own.entries = this.#own.entries.filter((e) => e !== entry)
         this.#save({ remove: [entry.opNo] })
         this.#emit({ type: 'confirmed', batch: info(entry), seq: confirm.seq, notes: confirm.notes, conflicts: confirm.conflicts })
-      }
-      if (confirm.actor.type === 'user') {
-        const stack = this.#findStack(confirm.batchId)
-        if (stack && !stack.cancelled) stack.step = undoStep(before, this.#scene, touchedKeys(confirm.changes))
       }
       this.#armAck()
     } else {
@@ -1120,8 +1156,8 @@ export class CollabClient {
         for (const reject of message.rejects) {
           if (reject.clientId === lane.clientId && !this.#burnRejected(lane, reject)) this.#laneRejected(lane, reject)
         }
-        this.#settle(lane, message.lastOpNo, message.epoch === this.#epoch ? message.seq : Infinity, message.epoch)
-        this.#strand(lane, (e) => e.epoch !== message.epoch, { reason: 'epoch' })
+        this.#settle(lane, message.lastOpNo, message.epoch === this.#epoch ? message.seq : Infinity, message.epoch, message.autoCommitBranch)
+        this.#strand(lane, (e) => e.epoch !== message.epoch, epochWhy(message.autoCommitBranch))
         this.#burnUpTo(lane, message.lastOpNo)
         lane.ready = true
         if (lane.conn) this.#sendEntries(lane, lane.conn, lane.connNo)
@@ -1240,7 +1276,7 @@ export class CollabClient {
   }
 
   #scheduleSceneSave() {
-    if (this.#sceneTimer !== null || this.#status === 'closed') return
+    if (this.#sceneTimer !== null || this.#status === 'closed' || this.#status === 'forbidden') return
     this.#sceneTimer = this.#clock.setTimeout(() => {
       this.#sceneTimer = null
       const scene = this.#scene
@@ -1279,6 +1315,11 @@ export class CollabClient {
       }
     }
   }
+}
+
+/** 세대가 달라 보낼 수 없게 된 이유. 서버가 되돌리기 전 자동 커밋 브랜치를 알려 주었으면 함께 둔다. */
+function epochWhy(autoCommitBranch: string | undefined): NonNullable<StoredBatch['stranded']> {
+  return { reason: 'epoch', ...(autoCommitBranch !== undefined && { autoCommitBranch }) }
 }
 
 function info(entry: Entry): BatchInfo {

@@ -119,6 +119,11 @@ export class ServerApi {
     return (await this.call('GET', '/api/spaces')).spaces as ServerSpace[]
   }
 
+  /** 공간 하나. 없거나 볼 수 없으면 ServerError(404·403) */
+  async space(spaceId: string): Promise<ServerSpace> {
+    return await this.call('GET', `/api/spaces/${encodeURIComponent(spaceId)}`) as unknown as ServerSpace
+  }
+
   async moves(): Promise<ServerMove[]> {
     return (await this.call('GET', '/api/moves')).moves as ServerMove[]
   }

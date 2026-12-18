@@ -17,6 +17,7 @@ import { LicensesDialog } from './Licenses.tsx'
 import { Modal } from './Modal.tsx'
 import { formatTime } from './time.ts'
 import { UploadDialog, pickPlan } from './UploadDialog.tsx'
+import { serverRouteOf } from '../state/route.ts'
 import { LibraryMoveDialog, MoveDialog, ServerSection, useServerHomes, type ServerSide } from './Server.tsx'
 import { notify, notifyError } from './toasts.tsx'
 
@@ -220,7 +221,8 @@ export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
         </section>
       )}
 
-      {!temporary && <ServerSection server={server} state={remote} onMoveLibrary={() => setDialog({ type: 'library' })} />}
+      {!temporary && <ServerSection server={server} state={remote} onMoveLibrary={() => setDialog({ type: 'library' })}
+        onOpen={(spaceId) => { location.hash = serverRouteOf(spaceId) }} />}
 
       <footer>
         <p>만든 집과 사진은 {temporary ? '이 창의 메모리에만 있고' : '이 기기의 브라우저에만 저장되고'} {agentOn ? '앱이 따로 보내지 않습니다. 에이전트 연결을 켜 두었으므로 사진을 뺀 집 정보는 에이전트의 AI 서비스로 전송될 수 있습니다.' : '밖으로 보내지 않습니다.'}{!temporary && ' 로그인한 뒤 ‘서버로 옮기기’를 고른 집만 서버로 보냅니다.'} 다른 기기로 옮기거나 보관하려면 편집 화면의 메뉴에서 백업 파일로 내보내세요.</p>

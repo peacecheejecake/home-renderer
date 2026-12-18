@@ -41,6 +41,17 @@ describe.each(stores)('대기 변경 저장소: %s', (_, make) => {
     expect(await store.readScene('r')).toMatchObject({ seq: 0, epoch: 2 })
     expect(await store.readScene('none')).toBeNull()
   })
+
+  it('고른 방들의 장면만 지우고 묶음은 남긴다', async () => {
+    const store = make()
+    for (const room of ['s1/main', 's1/b', 's2/main']) await store.writeScene(room, { scene: homeScene, seq: 1, epoch: 1 })
+    await store.write('s1/main', 'a', { put: [batch(1)] })
+    await store.removeScenes((room) => room.startsWith('s1/'))
+    expect(await store.readScene('s1/main')).toBeNull()
+    expect(await store.readScene('s1/b')).toBeNull()
+    expect(await store.readScene('s2/main')).not.toBeNull()
+    expect((await store.read('s1/main', 'a')).batches).toHaveLength(1)
+  })
 })
 
 describe('읽을 수 없는 줄', () => {

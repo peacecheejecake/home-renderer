@@ -1,4 +1,4 @@
-import { PlanEditor, type EditorTool, type PlanEditorHandle } from '@home-renderer/editor-2d'
+import { PlanEditor, PresenceLayer, type EditorTool, type PlanEditorHandle } from '@home-renderer/editor-2d'
 import type { FilePicker } from '@home-renderer/platform'
 import { itemFromVersion, LibraryError } from '@home-renderer/furniture'
 import { useLibrary } from '@home-renderer/furniture/ui'
@@ -7,11 +7,11 @@ import {
 } from '@home-renderer/scene-core'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { threeViewSize } from '../state/capture.ts'
-import type { OpenHome, Workspace } from '../state/desk.ts'
+import type { HomeLibrary, OpenHome, Workspace } from '../state/desk.ts'
 import { errorMessage } from '../state/errors.ts'
 import { guideSteps, placeUnderlay, type GuideStep } from '../state/guide.ts'
 import { MAX_TITLE } from '../state/homes.ts'
-import type { ImageUrls } from '../state/images.ts'
+import type { HomeImages } from '../state/images.ts'
 import { newConflicts, placementsUsing, replaceAll } from '../state/library-sync.ts'
 import { elementName, isFurnitureIssue, issueText, type IssueText } from '../state/names.ts'
 import { addPhotos, photosOf, removeElement } from '../state/properties.ts'
@@ -29,6 +29,7 @@ import { Guide, type GuideActions } from './Guide.tsx'
 import { Icon } from './icons.tsx'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { LicensesDialog } from './Licenses.tsx'
+import { ForbiddenScreen, LiveNotices, LiveStatus, PeopleMenu, useLive, usePresence } from './Live.tsx'
 import { Menu } from './Menu.tsx'
 import { PhotoColorPicker, PhotoViewer, pickPhotos, storePhotos, useImages } from './Photos.tsx'
 import { LevelFields, Properties, type Apply, type FurnitureActions } from './Properties.tsx'
@@ -77,7 +78,9 @@ const isTextInput = (target: EventTarget | null) =>
 
 const saveText: Record<SaveState['type'], string> = { saved: '저장됨', saving: '저장 중', failed: '저장 안 됨', conflict: '저장 멈춤' }
 
-export function Editor({ home: { session, images, tool: firstTool }, workspace, files, temporary, onExport, onReload, onLeave, onMoved }: {
+export function Editor({
+  home: { session, images, tool: firstTool, library: homeLibrary }, workspace, files, temporary, onExport, onReload, onLeave, onMoved, onSignIn, onOpenBranch,
+}: {
   home: OpenHome
   /** 집을 두는 곳. 가구 라이브러리도 여기에 있다. */
   workspace: Workspace
@@ -88,9 +91,18 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
   onReload(): Promise<void>
   onLeave(): void
   onMoved(id: string): void
+  /** 서버 집에서 로그인이 풀렸을 때 다시 로그인한다. */
+  onSignIn?: (() => void) | undefined
+  /** 서버 집의 다른 브랜치(되돌리기 전 자동 커밋 등)를 연다. */
+  onOpenBranch?: ((spaceId: string, branchId: string) => void) | undefined
 }) {
   const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot)
-  const { title, scene, selection, undo, redo, save, agentLast } = snapshot
+  const { title, scene, selection, undo, redo, save, agentLast, live: liveState } = snapshot
+  /** 서버 집이면 실시간 편집(M3-14). 이 기기의 집이면 없다. */
+  const { live } = session
+  const readOnly = liveState !== undefined && !liveState.canEdit
+  /** 볼 권한이 없어진 서버 집. 장면을 보여 주거나 꺼낼 수 있는 것은 모두 감춘다(기준 4). */
+  const sealed = liveState?.status === 'forbidden'
   const agent = useAgentLink()
   const { snap, underlayOpacity, guide, walked } = useStore(settings)
   const getImage = useImages(images)
@@ -109,10 +121,12 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
   const [sheet, setSheet] = useState(false)
   const sheetLayout = useMatch(SHEET)
   const [dialog, setDialog] = useState<Dialog>(null)
+  // 권한이 회수되면 열려 있던 창(이미지·PDF 저장, 가구, 사진 등)도 닫는다. 라이선스 창만 장면과 무관하다.
+  if (sealed && dialog && dialog.type !== 'licenses') setDialog(null)
   const [skipped, setSkipped] = useState<readonly GuideStep[]>([])
   const [photoProgress, setPhotoProgress] = useState<string | null>(null)
   const plan = useRef<PlanEditorHandle>(null)
-  const { library } = workspace
+  const library: HomeLibrary = homeLibrary ?? workspace.library
   const libraryKey = useStore(library.changes)
   const libraryState = useLibrary(library.store, libraryKey)
   const libraryItems = useMemo(() => new Map(libraryState.items.map((s) => [s.id, s.item])), [libraryState.items])
@@ -140,6 +154,20 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
     // 확대해 둔 화면 밖에 있으면 선택해도 보이지 않는다.
     plan.current?.fitAll()
   }
+  useLive(live, { levelId, selection, show })
+  const presence = usePresence(live, levelId)
+  const sendMoving = live ? (bodies: readonly { kind: 'fixtures' | 'placements'; id: string; position: { x: number; y: number; elevation: number }; rotation: number; size: { width: number; depth: number; height: number } }[]) => live.client.presence.setLocal({ moving: [...bodies] }) : undefined
+  /** 서버 집에 가구를 놓거나 바꾸기 전에 그 대표 사진을 공간에 잇는다(M3-6). 이 기기의 집은 그대로다. */
+  const withImage = async (version: FurnitureVersion): Promise<FurnitureVersion | null> => {
+    if (!live) return version
+    try {
+      return await session.hold(() => live.prepareVersion(version))
+    } catch (error) {
+      notifyError(error)
+      return null
+    }
+  }
+
   const chooseTool = (next: EditorTool) => {
     setTool(next)
     setSheet(false)
@@ -204,19 +232,21 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
     setDialog({ type: 'furniture', task })
   }
   /** 고른 가구나 빈 공간을 놓을 자리를 고르게 한다. 3D를 보고 있으면 3D에서, 아니면 평면도에서 놓는다. */
-  const startPlacing = (request: PlaceRequest) => {
+  const startPlacing = async (request: PlaceRequest) => {
     setDialog(null)
     select(null)
-    setTool(request.type === 'furniture'
-      ? { type: 'place', item: { type: 'furniture', version: request.version }, elevation: request.elevation }
-      : { type: 'place', item: { type: 'void', size: request.size, name: request.name } })
+    if (request.type === 'void') return setTool({ type: 'place', item: { type: 'void', size: request.size, name: request.name } })
+    const version = await withImage(request.version)
+    if (version) setTool({ type: 'place', item: { type: 'furniture', version }, elevation: request.elevation })
   }
   /** 2D나 3D에서 끝난 동작. 놓기가 끝나면 놓은 것을 고른 채로 선택 도구로 돌아간다. */
   const onArrange = (changes: Change[], label: string) => {
     session.edit(changes, label)
     if (tool.type === 'place' && changes.some((c) => c.type === 'put' && c.kind === 'placements')) setTool({ type: 'select' })
   }
-  const replacePlacements = (ids: readonly string[], version: FurnitureVersion, rotate: number, label: string) => {
+  const replacePlacements = async (ids: readonly string[], chosen: FurnitureVersion, rotate: number, label: string) => {
+    const version = await withImage(chosen)
+    if (!version) return
     const before = session.getSnapshot().scene
     const live = ids.filter((id) => findEntity(before, 'placements', id))
     if (live.length === 0) return notify('이미 지워진 가구입니다.', { error: true })
@@ -231,7 +261,7 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
   const onReplaceChosen = (version: FurnitureVersion, rotate: number) => {
     if (!furnitureTask || furnitureTask.type === 'place') return
     setDialog(null)
-    replacePlacements([furnitureTask.placementId], version, rotate,
+    void replacePlacements([furnitureTask.placementId], version, rotate,
       furnitureTask.type === 'variant' ? '변형 바꾸기' : furnitureTask.type === 'fit' ? '빈 공간에 가구 넣기' : '가구 바꾸기')
   }
   const furniture: FurnitureActions = {
@@ -246,7 +276,7 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
       const placement = findEntity(scene, 'placements', id)
       if (placement?.item.type !== 'furniture') return
       const ids = all ? placementsUsing(scene, placement.item.variantVersionId).map((p) => p.id) : [id]
-      replacePlacements(ids, next, 0, all ? `같은 가구 ${ids.length}개 갱신` : '라이브러리 내용으로 갱신')
+      void replacePlacements(ids, next, 0, all ? `같은 가구 ${ids.length}개 갱신` : '라이브러리 내용으로 갱신')
     },
     onAddToLibrary: async (version) => {
       try {
@@ -399,14 +429,17 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
       }}>
       <header className="top">
         <button type="button" className="icon" aria-label="내 집 목록으로" title="내 집 목록으로" onClick={onLeave}><Icon name="back" /></button>
-        <TitleInput title={title} onRename={session.rename} />
-        <div className="segments views" role="group" aria-label="보기">
+        <TitleInput title={title} onRename={session.rename} readOnly={live !== undefined} />
+        {!sealed && <div className="segments views" role="group" aria-label="보기">
           <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>평면도</button>
           {wide && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
           <button type="button" aria-pressed={view === '3d'} onClick={() => { setSheet(false); setView('3d') }}>3D</button>
-        </div>
-        <p className="save" role="status" data-state={temporary ? 'temporary' : save.type}>{temporary ? '저장 안 함' : saveText[save.type]}</p>
-        {issueCount > 0 && (
+        </div>}
+        {liveState ? <LiveStatus live={liveState} /> : (
+          <p className="save" role="status" data-state={temporary ? 'temporary' : save.type}>{temporary ? '저장 안 함' : saveText[save.type]}</p>
+        )}
+        {live && <PeopleMenu users={presence.users} />}
+        {issueCount > 0 && !sealed && (
           <Menu label={`확인할 곳 ${issueCount}개`} className="issues" button={<><Icon name="warning" size={18} />{issueCount}</>}>
             {(close) => {
               const list = (items: readonly IssueText[]) => (
@@ -431,19 +464,21 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
             }}
           </Menu>
         )}
-        <button type="button" className="furniture-open" aria-label="가구" title="가구를 등록하고 골라 놓습니다" onClick={() => openFurniture({ type: 'place' })}>
+        {!sealed && <button type="button" className="furniture-open" aria-label="가구" title="가구를 등록하고 골라 놓습니다" disabled={readOnly} onClick={() => openFurniture({ type: 'place' })}>
           <Icon name="furniture" /><span>가구</span>
-        </button>
-        <AgentMenu session={session} snapshot={snapshot} onShow={show} />
+        </button>}
+        {!live && <AgentMenu session={session} snapshot={snapshot} onShow={show} />}
+        {!sealed && <>
         <button type="button" className="icon undo" aria-label="실행 취소" title={undo ? `실행 취소: ${undo}` : '실행 취소'} disabled={!undo} onClick={session.undo}><Icon name="undo" /></button>
         <button type="button" className="icon" aria-label="다시 실행" title={redo ? `다시 실행: ${redo}` : '다시 실행'} disabled={!redo} onClick={session.redo}><Icon name="redo" /></button>
+        </>}
         <Menu label="메뉴" className="end" button={<Icon name="menu" />}>
           {(close) => (
             <>
-              <button type="button" onClick={() => { close(); setSheet(false); setDialog({ type: 'capture', screen: threeViewSize() }) }}>이미지·PDF로 저장</button>
-              <button type="button" onClick={() => { close(); void onExport() }}>백업 파일로 내보내기</button>
-              <button type="button" onClick={() => { close(); changeSettings({ guide: !guide }); setSkipped([]) }}>{guide ? '다음 할 일 안내 끄기' : '다음 할 일 안내 켜기'}</button>
-              <button type="button" onClick={() => { close(); agent.dialog.set(true) }}>에이전트 연결</button>
+              {!sealed && <button type="button" onClick={() => { close(); setSheet(false); setDialog({ type: 'capture', screen: threeViewSize() }) }}>이미지·PDF로 저장</button>}
+              {!live && <button type="button" onClick={() => { close(); void onExport() }}>백업 파일로 내보내기</button>}
+              {!sealed && <button type="button" onClick={() => { close(); changeSettings({ guide: !guide }); setSkipped([]) }}>{guide ? '다음 할 일 안내 끄기' : '다음 할 일 안내 켜기'}</button>}
+              {!live && <button type="button" onClick={() => { close(); agent.dialog.set(true) }}>에이전트 연결</button>}
               <button type="button" onClick={() => { close(); setDialog({ type: 'licenses' }) }}>오픈소스 라이선스</button>
             </>
           )}
@@ -457,17 +492,28 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
         </div>
       )}
       <SaveNotice session={session} save={save} onExport={onExport} onReload={onReload} onMoved={onMoved} onLeave={onLeave} />
+      {live && liveState && (
+        <LiveNotices live={liveState} controls={live} title={title} onLeave={onLeave} onSignIn={onSignIn}
+          onOpenBranch={onOpenBranch && ((branchId) => onOpenBranch(live.spaceId, branchId))} />
+      )}
 
+      {live && liveState?.status === 'forbidden' ? <ForbiddenScreen live={liveState} controls={live} title={title} onLeave={onLeave} /> : (<>
       <div className="stage">
         <div className="pane plan" hidden={view === '3d'}>
           <Guard what="평면도">
           {underlay && underlayUrl === undefined ? <p className="part-message" role="status">평면도를 불러오는 중입니다…</p> : (
             <PlanEditor ref={plan} scene={scene} levelId={levelId} selection={selection} onSelect={select}
               tool={tool.type === 'wall' ? { type: 'wall', thickness } : tool} onExitTool={() => setTool({ type: 'select' })} detailsShown={sheet && sheetLayout}
-              onChange={(changes, { label }) => onArrange(changes, label)}
-              snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity} />
+              onChange={(changes, { label }) => onArrange(changes, label)} readOnly={readOnly} onMoving={sendMoving} ghosts={live ? presence.ghosts : undefined}
+              snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity}>
+              {live && <PresenceLayer marks={presence.plan} onCursor={(point) => live.client.presence.setLocal({ cursor: point })} />}
+            </PlanEditor>
           )}
-          {underlay && underlayUrl === null && <p className="missing" role="alert">평면도 그림을 찾을 수 없습니다. ‘평면도’ 메뉴에서 다시 올려 주세요.</p>}
+          {underlay && underlayUrl === null && (
+            <p className="missing" role="alert">
+              {images.deleted?.(underlay.imageId) ? '평면도 그림은 소유자가 완전히 지운 사진입니다(삭제된 사진).' : '평면도 그림을 찾을 수 없습니다.'} ‘평면도’ 메뉴에서 다시 올려 주세요.
+            </p>
+          )}
           </Guard>
         </div>
         {view !== 'plan' && (
@@ -475,13 +521,14 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
             <LazyPart what="3D 화면" waiting="3D 화면을 준비하는 중입니다…">
               <ThreePane scene={scene} levelId={levelId} selection={selection} onSelect={select} view={three} onMode={setMode}
                 onEmpty={() => chooseTool({ type: 'wall' })} tool={tool.type === 'place' ? tool : { type: 'select' }} snap={snap}
-                onChange={onArrange} onExitTool={() => setTool({ type: 'select' })} />
+                onChange={onArrange} onExitTool={() => setTool({ type: 'select' })}
+                readOnly={readOnly} onMoving={sendMoving} ghosts={live ? presence.ghosts : undefined} marks={live ? presence.three : undefined} />
             </LazyPart>
           </div>
         )}
       </div>
 
-      {view !== '3d' && (
+      {view !== '3d' && !readOnly && (
         <Toolbar tool={tool} onTool={chooseTool} hasUnderlay={underlay !== undefined} onUpload={() => void choosePlan()}
           onRemoveUnderlay={() => {
             apply((s) => ({ changes: updateEntity(s, 'levels', levelId, { underlay: undefined }) }), '평면도 그림 빼기')
@@ -525,6 +572,7 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
           </Guard>
         </div>
       </aside>
+      </>)}
 
       <DialogGuard current={dialog} onClose={() => setDialog(null)}>
         {dialog?.type === 'upload' && <UploadDialog file={dialog.file} onDone={placePlan} onCancel={() => setDialog(null)} />}
@@ -539,8 +587,8 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
           </div>
         )}
         {dialog?.type === 'furniture' && (
-          <FurnitureDialog workspace={workspace} files={files} task={dialog.task} ceiling={ceiling}
-            onPlace={startPlacing} onReplace={onReplaceChosen} onClose={() => setDialog(null)} />
+          <FurnitureDialog workspace={workspace} library={homeLibrary} files={files} task={dialog.task} ceiling={ceiling}
+            onPlace={(request) => void startPlacing(request)} onReplace={onReplaceChosen} onClose={() => setDialog(null)} />
         )}
         {dialog?.type === 'photo' && findEntity(scene, 'rooms', dialog.roomId) && (
           <PhotoViewer photos={photosOf(scene, dialog.roomId)} start={dialog.photoId} room={scene.rooms[dialog.roomId]!.name || '방'} images={images}
@@ -562,7 +610,7 @@ export function Editor({ home: { session, images, tool: firstTool }, workspace, 
   )
 }
 
-function TitleInput({ title, onRename }: { title: string; onRename(title: string): void }) {
+function TitleInput({ title, onRename, readOnly = false }: { title: string; onRename(title: string): void; readOnly?: boolean }) {
   // 적는 동안 에이전트가 이름을 바꿔도 적던 글을 지킨다. 적지 않는 동안에는 언제나 지금 이름을 보여준다.
   const [draft, setDraft] = useState<string | null>(null)
   const commit = () => {
@@ -570,7 +618,8 @@ function TitleInput({ title, onRename }: { title: string; onRename(title: string
     setDraft(null)
   }
   return (
-    <input className="title" aria-label="집 이름" value={draft ?? title} maxLength={MAX_TITLE} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+    <input className="title" aria-label="집 이름" value={draft ?? title} maxLength={MAX_TITLE} readOnly={readOnly}
+      title={readOnly ? '서버 집의 이름은 아직 여기서 바꿀 수 없습니다' : undefined} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
       onKeyDown={(e) => {
         if (e.nativeEvent.isComposing) return
         if (e.key === 'Enter') e.currentTarget.blur()

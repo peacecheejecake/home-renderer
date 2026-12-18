@@ -6,7 +6,7 @@ import {
 } from '@home-renderer/scene-core'
 import { libraryStatus, placementsUsing, selectionOf } from '../state/library-sync.ts'
 import { useMemo, type ReactNode } from 'react'
-import type { ImageUrls } from '../state/images.ts'
+import type { HomeImages } from '../state/images.ts'
 import { roomTypeNames } from '../state/names.ts'
 import { editEntity, editOpening, photosOf, type OpeningShape, type Result } from '../state/properties.ts'
 import { ColorSection, surfaceName, type Surface } from './ColorSection.tsx'
@@ -42,7 +42,7 @@ interface Props {
   levelId: string
   selection: NonNullable<Selection>
   apply: Apply
-  images: ImageUrls
+  images: HomeImages
   photoProgress: string | null
   onAddPhotos(roomId: string): void
   onOpenPhoto(roomId: string, photoId: string): void

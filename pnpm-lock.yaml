@@ -10,6 +10,9 @@ importers:
 
   packages/app:
     dependencies:
+      '@home-renderer/collab':
+        specifier: workspace:*
+        version: link:../collab
       '@home-renderer/drawing':
         specifier: workspace:*
         version: link:../drawing

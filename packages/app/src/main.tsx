@@ -1,3 +1,4 @@
+import { createBrowserTabCoordinator, createIndexedDbPendingStore } from '@home-renderer/collab/browser'
 import { createMemoryPlatform, createWebPlatform } from '@home-renderer/platform/web'
 import { createHttpMemoStore } from '@home-renderer/server/memo-client'
 import { StrictMode } from 'react'
@@ -23,6 +24,8 @@ const server = {
   api, account: new Account(api), region: serverRegion(),
   // 이 기기의 메모(집 id로 묶임)를 서버 집의 메모로 옮긴다. 서버 메모 저장소는 집마다 하나다(M3-12).
   memos: { local: localMemoStore(), server: (spaceId: string) => createHttpMemoStore({ spaceId, retryFor: 5_000 }) },
+  // 서버 집의 보내지 못한 변경(IndexedDB)과 탭 사이 조율(M3-14). 탭마다 하나를 모든 서버 집이 나눠 쓴다.
+  live: { store: createIndexedDbPendingStore(), tabs: createBrowserTabCoordinator() },
 }
 void server.account.refresh()
 

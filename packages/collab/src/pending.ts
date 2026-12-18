@@ -22,6 +22,8 @@ export interface PendingStore {
   readScene(room: string): Promise<StoredScene | null>
   /** 저장된 것보다 새로울 때만 쓴다(세대가 크거나, 같은 세대에서 seq가 크다). 여러 탭이 쓰기 때문이다. */
   writeScene(room: string, scene: StoredScene): Promise<void>
+  /** 고른 방들의 장면 사본을 지운다. 볼 권한이 없어진 공간의 장면을 이 기기에 남기지 않으려고 쓴다(M3-14). 보내지 못한 묶음은 그대로 둔다. */
+  removeScenes(match: (room: string) => boolean): Promise<void>
 }
 
 export interface StoredClient {
@@ -187,6 +189,10 @@ export class MemoryPendingStore implements PendingStore {
     const old = this.#scenes.get(room)
     if (old && !isNewer(scene, old)) return
     this.#scenes.set(room, structuredClone(scene))
+  }
+
+  async removeScenes(match: (room: string) => boolean) {
+    for (const room of [...this.#scenes.keys()]) if (match(room)) this.#scenes.delete(room)
   }
 
   /** 시험용: 저장된 줄을 그대로 넣는다(다른 버전의 앱이 쓴 줄 흉내). */

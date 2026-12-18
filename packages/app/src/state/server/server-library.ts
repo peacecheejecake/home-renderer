@@ -2,7 +2,9 @@ import type { LibraryPhoto, LibraryStore } from '@home-renderer/furniture'
 import type { CropRect, PhotoInput } from '@home-renderer/furniture/ui'
 import type { FilePicker } from '@home-renderer/platform'
 import { createHttpLibraryStore } from '@home-renderer/server/library-client'
+import type { HomeLibrary } from '../desk.ts'
 import { UserError, errorMessage } from '../errors.ts'
+import { Store } from '../store.ts'
 import { cropImage } from '../library-photos.ts'
 import { OfflineError, ServerError, type ServerApi } from './api.ts'
 
@@ -25,6 +27,12 @@ export class ServerLibrary {
     this.api = api
     this.store = createHttpLibraryStore({ baseUrl: api.baseUrl, fetch: api.fetch })
     this.photos = new ServerLibraryPhotos(api, files, onFailed)
+  }
+
+  /** 서버 집의 편집 화면에 넣는 라이브러리(M3-14). 바뀜 알림은 이 탭 안에서만 한다. */
+  forHome(): HomeLibrary {
+    const changes = new Store(0)
+    return { store: this.store, changes, changed: () => changes.set(changes.get() + 1), photos: this.photos }
   }
 
   /** 내 라이브러리의 사진을 서버 공간에 잇는다. 이어진 id를 돌려준다. 내 라이브러리에 없는 사진은 빠진다. */

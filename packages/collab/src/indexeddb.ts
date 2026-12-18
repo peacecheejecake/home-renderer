@@ -105,6 +105,10 @@ export function createIndexedDbPendingStore(name = 'home-renderer-collab'): Pend
       if (old && !isNewer(scene, old)) return
       store.put({ room, ...scene })
     }),
+    removeScenes: (match) => run([SCENES], 'readwrite', async (tx) => {
+      const store = tx.objectStore(SCENES)
+      for (const key of await result(store.getAllKeys())) if (typeof key === 'string' && match(key)) store.delete(key)
+    }),
   }
 }
 
