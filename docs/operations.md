@@ -217,6 +217,7 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 | `HOME_RENDERER_TRUST_PROXY` | | `0` | 앞단 머리글을 믿을지. 요청 제한이 볼 사용자 주소와 HTTPS 판단(1장)에 쓴다. `0`(없음): 믿지 않음(앞단 뒤에서는 모든 사람이 제한 하나를 함께 쓰고, HTTPS 판단은 앞단에 맡긴다). `1`~`10`: `X-Forwarded-For` 오른쪽에서 그 단수째 값과 `X-Forwarded-Proto`(Caddy 하나면 `1`). `cloudflare`: `CF-Connecting-IP`와 `CF-Visitor`만(이때 서버는 루프백에 묶고 cloudflared만 닿게 한다) |
 | `HOME_RENDERER_LOGIN` | | `google` | `google` 또는 `fake`(시험용). 운영에서는 `fake`를 켤 수 없다 |
 | `HOME_RENDERER_FAKE_LOGIN_REMOTE` | | 없음 | `1`이면 가짜 로그인을 루프백이 아닌 주소에 묶어도 켠다(휴대폰 시험). 운영에서는 무시되고 거절된다 |
+| `HOME_RENDERER_FAKE_LOGIN_RATE` | | `30` | 가짜 로그인일 때만 분당 로그인 요청 한도를 바꾼다(앱 브라우저 시험이 크게 올린다). 그 밖에는 무시하고 늘 30이다 |
 | `GOOGLE_CLIENT_ID` | google | | Google OAuth 클라이언트 id |
 | `GOOGLE_CLIENT_SECRET` ★ | google | | Google OAuth 클라이언트 비밀 |
 | `HOME_RENDERER_DB` | 운영 | 개발 `~/.home-renderer/server-dev.sqlite` | DB 파일 |
@@ -252,6 +253,7 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 | `HOME_RENDERER_AI_MODEL_<기능>` | | `claude-sonnet-5-5` | 기능별 모델. 기능은 `FLOORPLAN`, `PHOTO`, `SCREENSHOT`, `PARTS`, `PAGE`. 가격표에 있는 모델만 받는다 |
 | `HOME_RENDERER_AI_PRICE_FILE` | | ai 패키지의 가격표 | 가격표 JSON 파일(`version`, `source`, `models`). 공식 가격이 바뀌면 이 파일로 바꾼다 |
 | `HOME_RENDERER_AI_KRW_PER_USD` | | 없음 | 원화 참고 표시의 환율. 없으면 원화를 보이지 않는다 |
+| `HOME_RENDERER_AI_FAKE` | | 없음 | 개발 설정(`HOME_RENDERER_ENV=development`)에서 `1`이면 키 대신 바깥으로 요청하지 않는 가짜 전송과 시험 기능(`TEST_POINTS`, `TEST_SUGGEST`)을 쓴다. 앱 브라우저 시험용이며 운영 설정에서는 무시한다 |
 
 - 작업을 시작할 때 그 작업의 최대 비용(최대 출력 기준, 형식 재요청 포함)을 예약하고, 끝나면 실제 비용으로 장부(`ai_ledger`)에 넣는다. 상한 확인과 예약이 한 트랜잭션이라 동시에 눌러도 넘지 않는다. 넘으면 `AI_BUDGET`(402)과 남은 금액, 다시 차는 시각을 돌려준다.
 - 호출 중에 끊겨(취소, 시간 초과, 서버 재시작) 실제 비용을 모르면 예약한 최대 비용을 장부에 넣고 '비용 불확실'로 표시한다. 정확한 금액은 Anthropic 콘솔에서 확인한다.

@@ -91,17 +91,27 @@ const sharing = new SharingService({ db: store.db })
 const agents = createAgentService({ db: store.db, accounts: store, rooms, memos, publicOrigin: config.publicOrigin, trustProxy: config.trustProxy, log })
 // 서버 AI 작업(M4-3). 키가 없으면 AI 경로만 AI_DISABLED이고 나머지는 그대로다. 키는 전송 안에만 두고 기록하지 않는다.
 // 이 기기의 집에서 올린 분석 입력은 이미지 폴더 아래 ai-inputs에 잠시 두며 백업하지 않는다.
+// 개발 설정에서 HOME_RENDERER_AI_FAKE=1이면 바깥으로 요청하지 않는 가짜 전송과 시험 기능을 쓴다(앱 브라우저 시험, M4-5). 키는 보지 않는다.
+const fakeAi = config.env === 'development' && process.env.HOME_RENDERER_AI_FAKE === '1' ? await import('./ai/testing.ts') : null
 const ai = new AiService({
   db: store.db, accounts: store, images: storage.images, inputs: createDiskAiInputFiles(join(imageConfig.dir, 'ai-inputs')),
-  config: aiConfig, loginProvider: config.login.provider, features: new AiFeatureRegistry(SERVER_AI_FEATURES),
-  transport: createAnthropicTransport({ apiKey: aiConfig.apiKey }), log,
+  config: aiConfig, loginProvider: config.login.provider,
+  features: new AiFeatureRegistry(fakeAi ? [...SERVER_AI_FEATURES, ...fakeAi.TEST_AI_FEATURES] : SERVER_AI_FEATURES),
+  transport: fakeAi ? fakeAi.echoTransport() : createAnthropicTransport({ apiKey: aiConfig.apiKey }), log,
 })
 // 상품 주소 가져오기(M4-12). 기본은 꺼짐이다. 켜면 서버가 사용자가 준 바깥 주소에 직접 연결한다(SSRF 방어는 fetch/).
 const imports = new ProductImportService({
   db: store.db, images: storage.images, fetcher: createSafeFetcher(), enabled: importConfig.enabled, disk, log,
 })
+// 가짜 로그인에서만 로그인 요청 한도(기본 분당 30)를 바꾼다. 브라우저 시험은 서버 하나에 짧은 사이 여러 번 로그인한다.
+// 가짜 로그인은 운영에서 켤 수 없으므로 운영의 한도는 늘 기본값이다.
+const fakeLoginRate = config.login.provider === 'fake' ? process.env.HOME_RENDERER_FAKE_LOGIN_RATE : undefined
+const loginRatePerMinute = fakeLoginRate === undefined ? undefined : Number(fakeLoginRate)
+if (loginRatePerMinute !== undefined && !(Number.isInteger(loginRatePerMinute) && loginRatePerMinute > 0)) {
+  throw new Error('HOME_RENDERER_FAKE_LOGIN_RATE는 1 이상의 정수다')
+}
 const app = createServerApp({
-  config, store, provider, log, sharing, raw: [agents.endpoint],
+  config, store, provider, log, sharing, raw: [agents.endpoint], ...(loginRatePerMinute && { loginRatePerMinute }),
   routes: (deps) => [
     ...storage.routes(),
     ...historyRoutes({ history, trash, rooms, linkView: linkCommitView(storage.images) })(deps),
@@ -153,7 +163,7 @@ setInterval(checkOps, 10 * 60 * 1000).unref()
 const address = await app.listen()
 const warning = proxyWarning(config)
 if (warning) log('config.warning', { message: warning })
-log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release, ai: aiConfig.apiKey ? 'on' : 'off', productImport: importConfig.enabled ? 'on' : 'off' })
+log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release, ai: fakeAi ? 'fake' : aiConfig.apiKey ? 'on' : 'off', productImport: importConfig.enabled ? 'on' : 'off' })
 
 let stopping = false
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

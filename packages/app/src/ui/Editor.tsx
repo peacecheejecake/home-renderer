@@ -27,6 +27,8 @@ import { hasLevel, MEMO_JUMP_MS, memoJump, memoPermissions, selectionOfTarget, v
 import { routeOf, viewRouteOf } from '../state/route.ts'
 import { serverMessage } from '../state/server/server-library.ts'
 import { AgentMenu, useAgentLink } from './Agent.tsx'
+import { AiDialogs, AiFinishedNotices, isAiDialog, type AiDialog } from './Ai.tsx'
+import { undoAction as undoNotice } from './undo-action.ts'
 import { surfaceName, type Surface } from './ColorSection.tsx'
 import { NumberField } from './fields.tsx'
 import { DialogGuard } from './DialogGuard.tsx'
@@ -66,6 +68,7 @@ type Dialog =
   | { type: 'furniture'; task: FurnitureTask }
   | { type: 'capture'; screen: { width: number; height: number } }
   | { type: 'history' | 'share' | 'memos' | 'tokens' | 'batches' | 'trash' }
+  | AiDialog
   | null
 
 /** 나란히 보려면 두 화면이 모두 쓸 만한 폭이어야 한다. CSS의 경계와 같다. */
@@ -200,6 +203,8 @@ export function Editor({
     plan.current?.fitAll()
   }
   useLive(live, { levelId, selection, show })
+  // AI 작업(M4-5). 서버 집은 공간, 이 기기의 집은 집 id로 작업을 나눈다.
+  const aiHome = useMemo(() => (live ? { kind: 'server' as const, spaceId: live.spaceId } : { kind: 'local' as const, homeId: snapshot.id }), [live, snapshot.id])
   const presence = usePresence(live, levelId)
   const sendMoving = live ? (bodies: readonly { kind: 'fixtures' | 'placements'; id: string; position: { x: number; y: number; elevation: number }; rotation: number; size: { width: number; depth: number; height: number } }[]) => live.client.presence.setLocal({ moving: [...bodies] }) : undefined
   /** 서버 집에 가구를 놓거나 바꾸기 전에 그 대표 사진을 공간에 잇는다(M3-6). 이 기기의 집은 그대로다. */
@@ -218,18 +223,7 @@ export function Editor({
     setSheet(false)
     if (view === '3d' && next.type !== 'select') setView('plan')
   }
-  /** 알림의 실행 취소. 알림이 떠 있는 동안 다른 편집을 했으면 엉뚱한 것을 되돌리지 않는다. */
-  const undoAction = () => {
-    const after = session.getSnapshot().scene
-    return {
-      label: '실행 취소',
-      run: () => {
-        if (session.closed) notify('이미 나온 집이라 되돌리지 못했습니다.', { error: true })
-        else if (session.getSnapshot().scene === after) session.undo()
-        else notify('그 뒤에 다른 편집을 했습니다. 위쪽의 실행 취소 버튼으로 차례로 되돌려 주세요.')
-      },
-    }
-  }
+  const undoAction = () => undoNotice(session)
   const deleteSelection = () => {
     if (!selection || readOnly) return
     const name = elementName(scene, selection)
@@ -559,6 +553,7 @@ export function Editor({
               {!sealed && (!live || role !== 'reader') && <button type="button" onClick={() => { close(); setDialog({ type: 'memos' }) }}>메모</button>}
               {live && server && !sealed && role !== 'reader' && <button type="button" onClick={() => { close(); setDialog({ type: 'batches' }) }}>에이전트가 바꾼 것</button>}
               {live && server && !sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'tokens' }) }}>에이전트 토큰</button>}
+              {!sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'ai' }) }}>AI 작업과 사용량</button>}
               {!sealed && <button type="button" onClick={() => { close(); setSheet(false); setDialog({ type: 'capture', screen: threeViewSize() }) }}>이미지·PDF로 저장</button>}
               {!live && <button type="button" onClick={() => { close(); void onExport() }}>백업 파일로 내보내기</button>}
               {!sealed && <button type="button" onClick={() => { close(); changeSettings({ guide: !guide }); setSkipped([]) }}>{guide ? '다음 할 일 안내 끄기' : '다음 할 일 안내 켜기'}</button>}
@@ -668,6 +663,7 @@ export function Editor({
       </aside>
       </>)}
 
+      {!sealed && <AiFinishedNotices server={server} home={aiHome} onResult={(jobId) => setDialog({ type: 'ai-result', jobId })} />}
       <DialogGuard current={dialog} onClose={() => setDialog(null)}>
         {dialog?.type === 'upload' && <UploadDialog file={dialog.file} onDone={placePlan} onCancel={() => setDialog(null)} />}
         {dialog?.type === 'licenses' && <LicensesDialog onClose={() => setDialog(null)} />}
@@ -726,6 +722,10 @@ export function Editor({
         )}
         {dialog?.type === 'tokens' && live && server && (
           <AgentTokensDialog api={server.api} homes={{ [live.spaceId]: title }} currentSpaceId={live.spaceId} onClose={() => setDialog(null)} />
+        )}
+        {isAiDialog(dialog) && !sealed && (
+          <AiDialogs dialog={dialog} server={server} home={aiHome} session={session} scene={scene} levelId={levelId} images={images}
+            readOnly={readOnly} onDialog={setDialog} onSignIn={onSignIn ?? (server && (() => server.account.signIn(location)))} />
         )}
         {dialog?.type === 'trash' && live && server && (
           <TrashSpaceDialog title={title} onClose={() => setDialog(null)} onDelete={async () => {

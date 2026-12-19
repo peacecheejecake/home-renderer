@@ -1,0 +1,66 @@
+import { createSceneSuggestions, type Scene, type SceneSuggestions, type SuggestionDraft } from '@home-renderer/scene-core'
+import type { AiRequest } from './jobs.ts'
+
+/**
+ * 앱 쪽의 AI 기능 하나. 서버 기능 이름(FLOORPLAN 등)과 같은 이름으로 찾는다.
+ * 기능 화면(평면도·색·스크린샷, M4-7·M4-9~12)이 여기에 더한다. 공통 화면은 이 표만 본다.
+ */
+export interface AiFeatureView {
+  name: string
+  /** 화면에 보일 이름 */
+  title: string
+  /** 전송 안내에 쓰는 '무엇이' 보내지는지. 예: '평면도 그림', '방 사진' */
+  sends: string
+  /** 끝난 작업의 결과를 지금 장면의 제안 묶음으로. 묶음 id는 작업 id로 한다(새 요소의 id가 정해진다). */
+  toSuggestions(result: unknown, context: { scene: Scene; jobId: string; request: AiRequest | null }): SceneSuggestions
+  /** 시험 기능. 서버가 처리한다고 알릴 때만 보인다(개발 설정의 가짜 AI) */
+  test?: boolean
+}
+
+/**
+ * 시험 기능 TEST_SUGGEST(서버 src/ai/testing.ts). 서버의 가짜 전송이 보낸 옵션의 items를 그대로 돌려주므로,
+ * 공통 흐름(비용, 동의, 진행, 제안 목록)을 실제 Claude 없이 시험한다. 운영 서버는 이 기능을 등록하지 않는다.
+ */
+export const testSuggestFeature: AiFeatureView = {
+  name: 'TEST_SUGGEST',
+  title: 'AI 시험 분석',
+  sends: '고른 그림',
+  test: true,
+  toSuggestions(result, { scene, jobId }) {
+    const items = (result as { items?: unknown }).items
+    const drafts = Array.isArray(items) ? items.map((text) => JSON.parse(String(text)) as SuggestionDraft) : []
+    return createSceneSuggestions(scene, { id: jobId, items: drafts })
+  },
+}
+
+export const AI_FEATURE_VIEWS: Readonly<Record<string, AiFeatureView>> = {
+  [testSuggestFeature.name]: testSuggestFeature,
+}
+
+/**
+ * 시험 분석이 돌려받을 제안 초안. 지금 층의 방 두 개(id 순)로 만든다.
+ * - 첫 방의 바닥 색(비어 있으면 기본으로 고른 상태), 첫 방의 이름(사용자가 정한 값이면 '직접 정한 값')
+ * - 둘째 방의 바닥 색, 둘째 방 가운데에 새 설비 하나
+ */
+export function testSuggestDrafts(scene: Scene, levelId: string, imageId: string): SuggestionDraft[] {
+  const rooms = Object.values(scene.rooms).filter((r) => r.levelId === levelId).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, 2)
+  const region = [{ x: 10, y: 10 }, { x: 120, y: 10 }, { x: 120, y: 90 }, { x: 10, y: 90 }]
+  const drafts: SuggestionDraft[] = []
+  const [first, second] = rooms
+  if (first) {
+    drafts.push(
+      { type: 'update', id: 'floor-1', kind: 'rooms', target: first.id, field: 'floorColor', value: '#c8a27a', source: 'ai', confidence: 0.8, evidence: { imageId, region, text: '밝은 나무 바닥' } },
+      { type: 'update', id: 'name-1', kind: 'rooms', target: first.id, field: 'name', value: `${first.name || '방'} (AI)`, source: 'ai', confidence: 0.6, evidence: { imageId, text: `${first.name} (AI)` } },
+    )
+  }
+  if (second) {
+    drafts.push(
+      { type: 'update', id: 'floor-2', kind: 'rooms', target: second.id, field: 'floorColor', value: '#e8e4dc', source: 'ai', confidence: 0.4, evidence: { imageId } },
+      {
+        type: 'add', id: 'fixture', kind: 'fixtures', key: 'fixture', source: 'ai', confidence: 0.7, evidence: { imageId, region },
+        entity: { levelId, name: 'AI 시험 설비', kind: 'other', position: { x: second.anchor.x, y: second.anchor.y, elevation: 0 }, rotation: 0, size: { width: 600, depth: 600, height: 900 } },
+      },
+    )
+  }
+  return drafts
+}

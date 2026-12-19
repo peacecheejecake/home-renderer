@@ -323,3 +323,25 @@ test('되돌리기를 예고하고, 되돌린 뒤 보내지 못한 변경을 되
   await expect(roomLabel(guest, '안방')).toBeVisible()
   await context.close()
 })
+
+test('서버 집에서도 지운 뒤 알림의 실행 취소로 되살린다. 그 뒤 내가 다른 편집을 했으면 되돌리지 않는다', async ({ page }) => {
+  const problems = watch(page)
+  await ownerOpens(page)
+  await selectRoom(page, '침실')
+  await side(page).getByRole('button', { name: '방 지우기' }).click()
+  await expect(roomLabel(page, '침실')).toHaveCount(0)
+  // 확정이 와서 장면이 바뀐 뒤에 누른다.
+  await page.waitForTimeout(1000)
+  await page.locator('.toast').getByRole('button', { name: '실행 취소' }).click()
+  await expect(roomLabel(page, '침실')).toBeVisible()
+
+  await selectRoom(page, '욕실')
+  await side(page).getByRole('button', { name: '방 지우기' }).click()
+  await page.waitForTimeout(500)
+  await renameRoom(page, '거실', '큰 거실')
+  await page.locator('.toast').filter({ hasText: '욕실' }).getByRole('button', { name: '실행 취소' }).click()
+  await expect(page.getByText('그 뒤에 다른 편집을 했습니다.', { exact: false })).toBeVisible()
+  await expect(roomLabel(page, '욕실')).toHaveCount(0)
+  await expect(roomLabel(page, '큰 거실')).toBeVisible()
+  expect(problems).toEqual([])
+})

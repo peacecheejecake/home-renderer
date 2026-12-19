@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { collectLicenses } from '../build/licenses.ts'
@@ -50,5 +50,11 @@ describe('라이선스 고지', () => {
     const files = find('pdfjs-dist')!.texts.map((t) => t.file)
     expect(files).toContain('standard_fonts/LICENSE_LIBERATION')
     expect(files).toContain('wasm/LICENSE_OPENJPEG')
+  })
+
+  it('번들에 든 패키지 폴더를 주면 그 패키지만 싣고, 싣지 않는 패키지 아래의 의존성은 계속 찾는다', () => {
+    const folder = (name: string) => realpathSync(resolve(app, 'node_modules', name))
+    const only = new Set([folder('react'), realpathSync(resolve(folder('react-dom'), '..', 'scheduler'))])
+    expect(collectLicenses(app, only).map((e) => e.name)).toEqual(['react', 'scheduler'])
   })
 })
