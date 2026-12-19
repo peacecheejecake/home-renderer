@@ -56,7 +56,8 @@ export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
   const { documents, assets, files } = platform
   const stored = useStore(cleanup)
   const agent = useAgentLink()
-  const { enabled: agentOn } = useStore(agentSettings)
+  // 연결이 없는 빌드(웹뷰 앱)에서는 켜 둔 설정이 남아 있어도 보내지 않는다.
+  const agentOn = useStore(agentSettings).enabled && agent !== null
   const remote = useServerHomes(server, documents)
   // 저장하지 않는 창의 집은 옮기기 기록을 남길 수 없어 옮기지 않는다.
   const canMove = remote.account.status === 'signedIn' && !temporary
@@ -249,7 +250,7 @@ export function Start({ desk, server, onWorkWithoutSaving, onCreate, onOpen }: {
         <div>
           <button type="button" disabled={restoring || !homes} onClick={once(() => void restore())}>{restoring ? '불러오는 중…' : '백업 파일 불러오기'}</button>
           <button type="button" onClick={() => { location.hash = MEMOS_ROUTE }}>모든 메모</button>
-          <button type="button" onClick={() => agent.dialog.set(true)}>에이전트 연결</button>
+          {agent && <button type="button" onClick={() => agent.dialog.set(true)}>에이전트 연결</button>}
           <button type="button" className="quiet" onClick={() => setDialog({ type: 'licenses' })}>오픈소스 라이선스</button>
         </div>
       </footer>

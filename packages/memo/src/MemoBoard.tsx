@@ -28,6 +28,8 @@ export interface MemoBoardProps {
    * 완료는 쓰기 권한자 모두다(M3-12). 읽기 링크는 모두 false로 주어 읽기만 한다. 서버가 다시 판정하므로 화면에서 감추는 것이다.
    */
   permissions?: (memo: Memo) => MemoPermissions
+  /** 메모 속 링크를 누를 때 연다(웹뷰 앱은 시스템 브라우저로). 없으면 브라우저가 새 창으로 연다. */
+  onOpenLink?: ((url: string) => void) | undefined
 }
 
 export interface MemoPermissions {
@@ -39,7 +41,7 @@ export interface MemoPermissions {
 const ALL_PERMISSIONS: MemoPermissions = { edit: true, remove: true, done: true }
 
 /** 메모 목록과 거르기. 완료 처리, 고치기, 지우기를 여기서 한다. */
-export function MemoBoard({ store, homes, homeId, resolve, onNavigate, filter: controlled, onFilterChange, permissions }: MemoBoardProps) {
+export function MemoBoard({ store, homes, homeId, resolve, onNavigate, filter: controlled, onFilterChange, permissions, onOpenLink }: MemoBoardProps) {
   const { memos, loading, error } = useMemos(store, homeId)
   const [own, setOwn] = useState<MemoFilter>({})
   const filter = controlled ?? own
@@ -95,7 +97,7 @@ export function MemoBoard({ store, homes, homeId, resolve, onNavigate, filter: c
   const list = (items: Row[]) => (
     <ul style={{ listStyle: 'none', margin: 0, padding: 0, display: 'grid', gap: 8 }}>
       {items.map(({ view, deleted }) => (
-        <MemoItem key={view.memo.id} view={view} deleted={deleted} store={store} onNavigate={onNavigate}
+        <MemoItem key={view.memo.id} view={view} deleted={deleted} store={store} onNavigate={onNavigate} onOpenLink={onOpenLink}
           can={permissions?.(view.memo) ?? ALL_PERMISSIONS}
           draft={drafts[view.memo.id] ?? null} onDraftChange={(draft) => setDraft(view.memo.id, draft)} />
       ))}
@@ -208,6 +210,7 @@ interface MemoItemProps {
   deleted: boolean
   store: MemoStore
   onNavigate: ((navigation: MemoNavigation) => void) | undefined
+  onOpenLink: ((url: string) => void) | undefined
   can: MemoPermissions
   draft: Draft | null
   onDraftChange: (draft: Draft | null) => void
@@ -225,7 +228,7 @@ interface Draft {
   newId: string
 }
 
-function MemoItem({ view, deleted, store, onNavigate, can, draft: editing, onDraftChange }: MemoItemProps) {
+function MemoItem({ view, deleted, store, onNavigate, onOpenLink, can, draft: editing, onDraftChange }: MemoItemProps) {
   const { memo, place, missing } = view
   const setEditing = (next: Draft | null | ((old: Draft | null) => Draft | null)) =>
     onDraftChange(typeof next === 'function' ? next(editing) : next)
@@ -290,11 +293,11 @@ function MemoItem({ view, deleted, store, onNavigate, can, draft: editing, onDra
           {editing.theirs !== undefined && (
             <div data-part="memo-theirs" style={{ borderLeft: '3px solid #b45309', paddingLeft: 8 }}>
               <p style={{ margin: 0 }}>다른 곳에서 고친 내용:</p>
-              <MemoText text={editing.theirs} />
+              <MemoText text={editing.theirs} onOpenLink={onOpenLink} />
             </div>
           )}
         </div>
-      ) : <MemoText text={memo.text} />}
+      ) : <MemoText text={memo.text} onOpenLink={onOpenLink} />}
       {deleted && <p role="alert" data-part="memo-deleted" style={{ margin: 0, color: '#b45309' }}>
         고치는 사이 다른 곳에서 이 메모를 지웠습니다. 쓰던 글을 새 메모로 저장하거나 버리세요.</p>}
       {error && <p role="alert" data-part="memo-error" style={{ margin: 0, color: '#b91c1c' }}>{error}</p>}

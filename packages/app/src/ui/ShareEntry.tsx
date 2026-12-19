@@ -28,7 +28,7 @@ export function shareProblem(error: unknown): string {
 
 /** 로그인한 뒤 돌아올 곳(#/join)으로 로그인 화면을 연다. 토큰은 돌아올 주소에 넣지 않는다(서버의 공유 쿠키에 있다). */
 export function signInToJoin(server: ServerSide) {
-  location.assign(server.api.loginUrl(`${location.pathname}${location.search}${JOIN_ROUTE}`))
+  void server.account.signIn(`${location.pathname}${location.search}${JOIN_ROUTE}`)
 }
 
 /**

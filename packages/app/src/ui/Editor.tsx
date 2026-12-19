@@ -207,7 +207,7 @@ export function Editor({
     // 확대해 둔 화면 밖에 있으면 선택해도 보이지 않는다.
     plan.current?.fitAll()
   }
-  useLive(live, { levelId, selection, show })
+  useLive(live, { levelId, selection, show, lifecycle: workspace.platform.lifecycle })
   // AI 작업(M4-5). 서버 집은 공간, 이 기기의 집은 집 id로 작업을 나눈다.
   // 신뢰도 낮음 표시(FP-6). 장면의 출처 기록에서 구하므로 따로 저장하지 않는다(state/ai/uncertain.ts).
   const uncertain = useMemo(() => uncertainEmphasis(scene, levelId), [scene, levelId])
@@ -564,7 +564,7 @@ export function Editor({
               {!sealed && <button type="button" onClick={() => { close(); setSheet(false); setDialog({ type: 'capture', screen: threeViewSize() }) }}>이미지·PDF로 저장</button>}
               {!live && <button type="button" onClick={() => { close(); void onExport() }}>백업 파일로 내보내기</button>}
               {!sealed && <button type="button" onClick={() => { close(); changeSettings({ guide: !guide }); setSkipped([]) }}>{guide ? '다음 할 일 안내 끄기' : '다음 할 일 안내 켜기'}</button>}
-              {!live && <button type="button" onClick={() => { close(); agent.dialog.set(true) }}>에이전트 연결</button>}
+              {!live && agent && <button type="button" onClick={() => { close(); agent.dialog.set(true) }}>에이전트 연결</button>}
               <button type="button" onClick={() => { close(); setDialog({ type: 'licenses' }) }}>오픈소스 라이선스</button>
               {live && server && role === 'owner' && !sealed && <button type="button" className="danger" onClick={() => { close(); setDialog({ type: 'trash' }) }}>이 집 지우기</button>}
             </>
@@ -581,14 +581,14 @@ export function Editor({
       <SaveNotice session={session} save={save} onExport={onExport} onReload={onReload} onMoved={onMoved} onLeave={onLeave} />
       <div className="editor-notices">
       {live && liveState && (
-        <LiveNotices live={liveState} controls={live} title={title} onLeave={onLeave} onSignIn={onSignIn}
+        <LiveNotices live={liveState} controls={live} title={title} saver={workspace.platform.saver} onLeave={onLeave} onSignIn={onSignIn}
           onOpenBranch={onOpenBranch && ((branchId) => onOpenBranch(live.spaceId, branchId))} />
       )}
       {past && <PastBanner past={past} onClose={() => { setPast(null); setPastSelection(null) }} onHistory={() => setDialog({ type: 'history' })} />}
       </div>
 
       {live && liveState?.status === 'forbidden' ? (
-        <ForbiddenScreen live={liveState} controls={live} title={title} onLeave={onLeave}
+        <ForbiddenScreen live={liveState} controls={live} title={title} saver={workspace.platform.saver} onLeave={onLeave}
           onView={readerNow ? () => { location.hash = viewRouteOf(live.spaceId) } : undefined} />
       ) : (<>
       <div className="stage">
@@ -650,7 +650,7 @@ export function Editor({
                 roomColorAi={readOnly || sealed ? undefined : (roomId, surface) => (
                   <PhotoColorAiAction server={server} home={aiHome} roomId={roomId} images={photosToSend(scene, roomId)} readOnly={readOnly}
                     onStart={(request) => setDialog({ type: 'ai-start', request })} onPickFromPhoto={() => setDialog({ type: 'color', roomId, surface })}
-                    onSignIn={onSignIn ?? (server && (() => server.account.signIn(location)))} />
+                    onSignIn={onSignIn ?? (server && (() => void server.account.signIn()))} />
                 )} />
             </>
           ) : (
@@ -674,7 +674,7 @@ export function Editor({
               {underlay && !readOnly && !sealed && (
                 <FloorplanAiAction server={server} home={aiHome} underlay={underlay} readOnly={readOnly}
                   onStart={(request) => setDialog({ type: 'ai-start', request })} onDrawWalls={() => chooseTool({ type: 'wall' })}
-                  onSignIn={onSignIn ?? (server && (() => server.account.signIn(location)))} />
+                  onSignIn={onSignIn ?? (server && (() => void server.account.signIn()))} />
               )}
             </>
           )}
@@ -698,7 +698,7 @@ export function Editor({
         )}
         {dialog?.type === 'furniture' && (
           <FurnitureDialog workspace={workspace} library={homeLibrary} files={files} task={dialog.task} ceiling={ceiling}
-            ai={{ server, home: aiHome, onSignIn: onSignIn ?? (server && (() => server.account.signIn(location))) }}
+            ai={{ server, home: aiHome, onSignIn: onSignIn ?? (server && (() => void server.account.signIn())) }}
             onPlace={(request) => void startPlacing(request)} onReplace={onReplaceChosen} onClose={() => setDialog(null)} />
         )}
         {dialog?.type === 'photo' && findEntity(scene, 'rooms', dialog.roomId) && (
@@ -747,7 +747,7 @@ export function Editor({
         )}
         {isAiDialog(dialog) && !sealed && (
           <AiDialogs dialog={dialog} server={server} home={aiHome} session={session} scene={scene} levelId={levelId} images={images}
-            readOnly={readOnly} onDialog={setDialog} onSignIn={onSignIn ?? (server && (() => server.account.signIn(location)))} />
+            readOnly={readOnly} onDialog={setDialog} onSignIn={onSignIn ?? (server && (() => void server.account.signIn()))} />
         )}
         {dialog?.type === 'trash' && live && server && (
           <TrashSpaceDialog title={title} onClose={() => setDialog(null)} onDelete={async () => {

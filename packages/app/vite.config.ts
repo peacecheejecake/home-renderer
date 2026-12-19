@@ -2,6 +2,7 @@ import react from '@vitejs/plugin-react'
 import { resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import { licenses } from './build/licenses.ts'
+import { contentPolicy, serverOriginOf, type BuildTarget } from './build/policy.ts'
 
 const root = import.meta.dirname
 const packages = resolve(root, '..')
@@ -18,44 +19,49 @@ const proxy = {
   '/auth': { target: serverTarget },
 }
 
-/** 이 컴퓨터의 에이전트 연결 프로그램(pnpm mcp). 주소까지 같은 이 연결 하나만 허용한다. 사용자가 켜야 연결한다. */
-const agentLink = 'ws://127.0.0.1:5310/app'
-
 /**
- * 외부 주소로 요청하지 않는다는 약속을 브라우저가 지키게 한다.
+ * 외부 주소로 요청하지 않는다는 약속(build/policy.ts)을 HTML에 넣는다.
  * 개발 서버는 HTML 안에 스크립트를 넣으므로 빌드 결과에만 적용한다.
  */
-const policy = [
-  "default-src 'self'", "img-src 'self' blob: data:", "style-src 'self' 'unsafe-inline'", "font-src 'self' data:",
-  "script-src 'self' 'wasm-unsafe-eval'", `connect-src 'self' blob: data: ${agentLink}`, "worker-src 'self' blob:", "object-src 'none'",
-  "base-uri 'none'", "form-action 'none'",
-].join('; ')
-const contentPolicy: Plugin = {
+const contentPolicyPlugin = (policy: () => string): Plugin => ({
   name: 'home-renderer-content-policy',
   apply: 'build',
   transformIndexHtml: () => [
-    { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: policy }, injectTo: 'head-prepend' },
+    { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: policy() }, injectTo: 'head-prepend' },
   ],
-}
+})
 
-export default defineConfig({
-  root,
-  plugins: [react(), licenses(root), contentPolicy],
-  build: {
-    rolldownOptions: {
-      treeshake: {
-        // 불러오는 것만으로 하는 일이 없는 파일들이다. 알려 주지 않으면 에이전트 연결만 쓰는 코드까지 첫 화면에 실린다.
-        moduleSideEffects: [{ test: /\/(scene-core|mcp)\/src\//, sideEffects: false }],
+/**
+ * 빌드는 둘이다.
+ * - 웹(기본, `vite build`): dist/. 서버와 같은 출처에서 연다.
+ * - 웹뷰 앱(`vite build --mode app`): dist-app/. 앱 껍데기(M5-14)가 싣는다. HOME_RENDERER_SERVER_ORIGIN에 서버의 https 주소를 준다.
+ */
+export default defineConfig(({ mode, command }) => {
+  const target: BuildTarget = mode === 'app' ? 'app' : 'web'
+  // 앱 빌드에서만 서버 주소를 확인한다. 빌드를 시작하기 전에 잘못 적은 주소를 알린다.
+  const server = target === 'app' && command === 'build' ? serverOriginOf(process.env.HOME_RENDERER_SERVER_ORIGIN) : undefined
+  return {
+    root,
+    plugins: [react(), licenses(root), contentPolicyPlugin(() => contentPolicy(target, server))],
+    // 앱 코드가 서버 주소를 읽는 곳(src/target.ts). CSP와 같은 값을 쓰도록 여기 한 곳에서 넣는다. 웹은 같은 출처라 비운다.
+    define: { 'import.meta.env.VITE_HOME_RENDERER_SERVER_ORIGIN': JSON.stringify(server?.origin ?? '') },
+    build: {
+      outDir: target === 'app' ? 'dist-app' : 'dist',
+      rolldownOptions: {
+        treeshake: {
+          // 불러오는 것만으로 하는 일이 없는 파일들이다. 알려 주지 않으면 에이전트 연결만 쓰는 코드까지 첫 화면에 실린다.
+          moduleSideEffects: [{ test: /\/(scene-core|mcp)\/src\//, sideEffects: false }],
+        },
       },
     },
-  },
-  cacheDir: `node_modules/.vite-${port}`,
-  server: {
-    // 기본값인 localhost로만 연다. 다른 기기에는 빌드 결과만 보여준다(dev:lan).
-    port, strictPort: true,
-    // 기본값은 저장소 전체라서 samples/의 개인 사진까지 주소로 열린다.
-    fs: { allow: [packages, resolve(packages, '../node_modules')] },
-    proxy,
-  },
-  preview: { port, strictPort: true, proxy },
+    cacheDir: `node_modules/.vite-${port}`,
+    server: {
+      // 기본값인 localhost로만 연다. 다른 기기에는 빌드 결과만 보여준다(dev:lan).
+      port, strictPort: true,
+      // 기본값은 저장소 전체라서 samples/의 개인 사진까지 주소로 열린다.
+      fs: { allow: [packages, resolve(packages, '../node_modules')] },
+      proxy,
+    },
+    preview: { port, strictPort: true, proxy },
+  }
 })

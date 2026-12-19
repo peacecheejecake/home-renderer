@@ -187,7 +187,7 @@ export function App({ desk, server, createMemory }: { desk: Desk; server: Server
             server={server} memos={memoStore}
             onLeave={() => { location.hash = routeOf(null) }}
             onMoved={(id) => { if (desk.get()?.session.getSnapshot().id === id) history.replaceState(null, '', routeOf(id)) }}
-            onSignIn={() => server.account.signIn(location)}
+            onSignIn={() => void server.account.signIn()}
             onOpenBranch={(spaceId, branchId) => { location.hash = serverRouteOf(spaceId, branchId) }} />
         ) : share ? <ShareEntryScreen entry={share} server={server} onLeave={() => { setShare(null); location.hash = routeOf(null) }} />
           : page && state === 'ready' ? (

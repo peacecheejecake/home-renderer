@@ -287,6 +287,8 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 
 `HOME_RENDERER_SERVER`(앱 개발 서버의 프록시 대상), `HOME_RENDERER_MCP_PORT`, `HOME_RENDERER_APP_ORIGINS`, `HOME_RENDERER_CONFIG_DIR`(이 컴퓨터의 에이전트 연결 프로그램, [에이전트 연결 안내](agent-setup.md))는 운영 서버 설정이 아니다. 세션 수명(30일)과 로그인 시도 수명(10분)은 코드에 정해져 있다.
 
+앱(웹뷰) 빌드는 `HOME_RENDERER_SERVER_ORIGIN=https://<서버 주소> pnpm --filter @home-renderer/app build:app`으로 `packages/app/dist-app/`에 만든다(M5-12). 이 값은 빌드할 때만 읽는 출처(https, 개발용으로 localhost http만 허용, 경로 없음)이고, 앱의 CSP `connect-src`와 앱 코드의 서버 주소에 들어간다. 앱 빌드에는 에이전트 연결이 없다. 서버 설정이 아니다.
+
 ## 4. 배포와 되돌리기
 
 ### 배포

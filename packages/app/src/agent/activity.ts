@@ -1,3 +1,4 @@
+import type { Lifecycle } from '@home-renderer/platform'
 import type { ElementRef, Selection } from '@home-renderer/scene-core'
 
 /**
@@ -25,7 +26,7 @@ const KEY_LAPSE = 2000
 const isArrow = (key: string) => key.startsWith('Arrow')
 const inPlan = (target: EventTarget | null) => target instanceof Element && target.closest('.pane.plan') !== null
 
-export function watchActivity(): Activity & { stop(): void } {
+export function watchActivity(lifecycle: Lifecycle): Activity & { stop(): void } {
   const pointers = new Set<number>()
   /** 누르고 있는 방향키와 마지막으로 눌린 때 */
   const keys = new Map<string, number>()
@@ -45,11 +46,11 @@ export function watchActivity(): Activity & { stop(): void } {
   on('keyup', (event) => { keys.delete(event.key) })
   // 포커스가 옮겨지면 키를 떼는 것을 알 수 없다. 평면도도 이때 옮기던 것을 확정한다.
   on('blur', () => { keys.clear() })
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState !== 'hidden') return
+  const stopPause = lifecycle.onPause(() => {
     pointers.clear()
     keys.clear()
-  }, { signal: listening.signal })
+  })
+  listening.signal.addEventListener('abort', stopPause, { once: true })
   return {
     // 손을 떼는 이벤트에서 바로 지우지만, 묻는 쪽은 나중의 작업에서 묻는다. 그때는 평면도가 놓은 결과를 이미 알렸다.
     busy: () => pointers.size > 0 || [...keys.values()].some((at) => performance.now() - at < KEY_LAPSE),

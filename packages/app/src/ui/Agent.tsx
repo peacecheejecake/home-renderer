@@ -9,8 +9,9 @@ import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { Menu } from './Menu.tsx'
 import { Modal } from './Modal.tsx'
 
+/** 이 컴퓨터의 에이전트 연결. 웹뷰 앱 빌드에는 없다(null). */
 export const AgentLink = createContext<AgentLinkSwitch | null>(null)
-export const useAgentLink = () => useContext(AgentLink)!
+export const useAgentLink = () => useContext(AgentLink)
 
 const Settings = lazyPart(() => import('./AgentSettings.tsx'))
 const Changes = lazyPart(() => import('./AgentChanges.tsx'))
@@ -32,6 +33,10 @@ export function statusText(status: AgentStatus): { text: string; needs: boolean 
 /** 설정 창. 첫 화면과 편집 화면 어디서나 같은 것을 띄운다. */
 export function AgentDialog() {
   const link = useAgentLink()
+  return link && <LinkDialog link={link} />
+}
+
+function LinkDialog({ link }: { link: AgentLinkSwitch }) {
   const open = useStore(link.dialog)
   const close = () => link.dialog.set(false)
   return (
@@ -53,6 +58,15 @@ export function AgentMenu({ session, snapshot, onShow }: {
   onShow(target: ElementRef): void
 }) {
   const link = useAgentLink()
+  return link && <LinkMenu link={link} session={session} snapshot={snapshot} onShow={onShow} />
+}
+
+function LinkMenu({ link, session, snapshot, onShow }: {
+  link: AgentLinkSwitch
+  session: HomeSession
+  snapshot: SessionSnapshot
+  onShow(target: ElementRef): void
+}) {
   const status = useStore(link.status)
   if (status.type === 'off' && snapshot.agentLog.length === 0) return null
   const { text, needs } = statusText(status)
@@ -71,6 +85,10 @@ export function AgentMenu({ session, snapshot, onShow }: {
 /** 첫 화면의 한 줄 안내. 켜져 있을 때만 보인다. */
 export function AgentLine() {
   const link = useAgentLink()
+  return link && <LinkLine link={link} />
+}
+
+function LinkLine({ link }: { link: AgentLinkSwitch }) {
   const status = useStore(link.status)
   if (status.type === 'off') return null
   const { text, needs } = statusText(status)

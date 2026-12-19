@@ -15,6 +15,7 @@ import { useStore } from '../state/store.ts'
 import type { HomeLibrary, Workspace } from '../state/desk.ts'
 import type { PhotoInput } from '@home-renderer/furniture/ui'
 import { NumberField } from './fields.tsx'
+import { useOpenLink } from './links.ts'
 import { LibraryChanges } from './LibraryChanges.tsx'
 import { ImageColorPicker, type SuggestedColor } from './Photos.tsx'
 import { Modal } from './Modal.tsx'
@@ -71,6 +72,7 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
   onClose(): void
 }) {
   const { platform, cleanup } = workspace
+  const openLink = useOpenLink()
   const library: HomeLibrary = given ?? workspace.library
   /** 서버 라이브러리면 사진도 서버에 두고, 이 기기에만 있는 일(파일 내보내기·불러오기, 에이전트 기록)은 감춘다. */
   const remote = library.photos
@@ -117,7 +119,7 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
   const exportAll = async () => {
     setBusy(true)
     try {
-      const missing = await downloadLibrary(items, platform.assets.get)
+      const missing = await downloadLibrary(platform.saver, items, platform.assets.get)
       notify(missing > 0 ? `라이브러리 파일을 만들었습니다. 찾지 못한 사진 ${missing}장은 빠졌습니다.` : '라이브러리 파일을 만들었습니다.', { error: missing > 0 })
     } catch (error) {
       notifyError(error)
@@ -210,7 +212,7 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
         )}
         {page.type === 'form' && photos && (
           <FurnitureForm key={page.itemId ?? 'new'} store={library.store} itemId={page.itemId} newId={createId} photos={photos} colors={colors}
-            reloadKey={reloadKey}
+            reloadKey={reloadKey} onOpenLink={openLink}
             assist={ai && ((form) => (
               <>
                 <ProductLinkAssist form={form} server={ai.server} home={ai.home} photos={photos} photosOnServer={remote !== undefined}

@@ -1,3 +1,4 @@
+import type { LoginCallback, LoginOpener } from '@home-renderer/platform'
 import { Store } from '../store.ts'
 import type { ServerApi, ServerUser } from './api.ts'
 
@@ -20,11 +21,13 @@ export const serverRegion = (): string => (import.meta.env?.VITE_SERVER_REGION a
 
 export class Account extends Store<AccountState> {
   readonly api: ServerApi
+  private readonly auth: LoginOpener
   private turn = 0
 
-  constructor(api: ServerApi) {
+  constructor(api: ServerApi, auth: LoginOpener) {
     super({ status: 'checking' })
     this.api = api
+    this.auth = auth
   }
 
   /** 서버에 다시 묻는다. 실패하지 않는다. 늦게 온 답이 나중 답을 덮지 않는다. */
@@ -41,9 +44,12 @@ export class Account extends Store<AccountState> {
     if (mine === this.turn) this.set(next)
   }
 
-  /** 로그인 화면으로 간다. 로그인 뒤 지금 화면(주소의 경로와 #)으로 돌아온다. */
-  signIn(location: Pick<Location, 'pathname' | 'search' | 'hash' | 'assign'>) {
-    location.assign(this.api.loginUrl(location.pathname + location.search + location.hash))
+  /**
+   * 로그인 화면을 연다. 로그인 뒤 returnTo(기본은 지금 화면의 경로와 #)로 돌아온다.
+   * 웹은 페이지를 떠나므로 끝나지 않는다. 앱에서 돌아온 주소로 로그인을 끝내는 일은 M5-13이 맡는다.
+   */
+  signIn(returnTo = location.pathname + location.search + location.hash): Promise<LoginCallback | null> {
+    return this.auth.openLogin(this.api.loginUrl(returnTo))
   }
 
   /** 이 브라우저에서만 로그아웃한다. 이 기기의 집은 그대로다. */

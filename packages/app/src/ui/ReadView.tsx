@@ -16,6 +16,7 @@ import { Store } from '../state/store.ts'
 import { BranchSelect, loadCommitScene } from './History.tsx'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { Modal } from './Modal.tsx'
+import { useOpenLink } from './links.ts'
 import { useImages } from './Photos.tsx'
 import type { ThreeState } from './ThreePane.tsx'
 import { notify } from './toasts.tsx'
@@ -182,7 +183,8 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
 function SharedMemos({ api, spaceId, name, scene }: { api: ServerApi; spaceId: string; name: string; scene: Scene }) {
   const store = useMemo(() => sharedMemoStore(() => api.spaceMemos(spaceId)), [api, spaceId])
   const resolve = useMemo(() => sceneResolver(spaceId, scene), [spaceId, scene])
-  return <MemoBoard store={store} homes={{ [spaceId]: name }} homeId={spaceId} resolve={resolve} permissions={READ_ONLY_MEMOS} />
+  const openLink = useOpenLink()
+  return <MemoBoard store={store} homes={{ [spaceId]: name }} homeId={spaceId} resolve={resolve} permissions={READ_ONLY_MEMOS} onOpenLink={openLink} />
 }
 
 /** 보기 화면의 이력: 브랜치를 골라 커밋 목록을 보고, 누른 커밋을 연다. */

@@ -151,7 +151,7 @@ export class Desk extends Store<OpenHome | null> {
    * 이미지를 한 장씩 읽는 동안 집에서 나가면 집이 쥔 것이 풀리므로 따로 쥔다. 그 집의 마지막 사본일 수 있다.
    */
   backup = async (): Promise<number> => {
-    const { platform: { assets }, temporary } = this.workspace.get()
+    const { platform: { assets, saver }, temporary } = this.workspace.get()
     const home = this.get()!.session.getSnapshot()
     // 메모도 함께 넣는다(M3-3 기준 7). 메모를 읽지 못하면 집만이라도 백업하지 않고 멈춘다. 메모를 잃은 백업을 믿게 하지 않으려는 것이다.
     const extensions = await memoExtensions(temporary ? memoryMemoStore() : localMemoStore(), home.id)
@@ -159,7 +159,7 @@ export class Desk extends Store<OpenHome | null> {
     try {
       // 쥐지 못해도 열려 있는 동안에는 집이 쥐고 있다. 백업을 포기할 까닭은 아니다.
       await hold.add(sceneImages(home.scene).map(({ imageId }) => imageId)).catch(() => {})
-      return await downloadBackup(home, assets.get, extensions)
+      return await downloadBackup(saver, home, assets.get, extensions)
     } finally {
       void hold.release().then(this.clean)
     }
@@ -167,11 +167,13 @@ export class Desk extends Store<OpenHome | null> {
 
   /** 창을 가리거나 닫을 때 남은 편집을 저장하고, 저장하지 못했거나 메모리에만 있으면 떠날지 묻는다. */
   watchLeaving() {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState !== 'hidden') return
+    // 생명주기는 저장소와 상관없으므로 처음 플랫폼의 것을 쓴다. 저장소가 막혀 메모리로 바꿔도 같다.
+    const { lifecycle } = this.workspace.get().platform
+    lifecycle.onPause(() => {
       commitInput()
       void this.get()?.session.flush()
     })
+    // 페이지를 내릴 때(pagehide, beforeunload)는 웹뷰도 같은 웹 이벤트라 platform을 거치지 않는다.
     // 남은 편집의 저장을 먼저 시작하고 놓는다. 이 화면의 코드는 새 화면이 뜬 뒤에도 잠깐 남아 실행될 수 있다(tabs.ts).
     window.addEventListener('pagehide', () => {
       commitInput()
@@ -180,8 +182,8 @@ export class Desk extends Store<OpenHome | null> {
     })
     // 다른 사이트에 다녀오면 브라우저가 멈춰 둔 화면을 되살리기도 하는데, 이 화면이 쥐던 집과 이미지의 잠금은 이미 풀렸다.
     // 저장된 것부터 다시 시작해, 그동안 바뀐 집에 덮어쓰거나 이미 지워진 이미지를 실행 취소로 되살리지 않게 한다.
-    window.addEventListener('pageshow', (event) => {
-      if (!event.persisted) return
+    lifecycle.onResume(({ restored }) => {
+      if (!restored) return
       if (this.workspace.get().temporary) returnToPage()
       else location.reload()
     })

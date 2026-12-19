@@ -24,7 +24,7 @@ const silence = () => new Promise<never>(() => {})
  * 연결은 브라우저 전체에서 하나다. LINK_LOCK을 쥔 탭이 맡고, 나머지는 줄을 서서 그 탭이 닫히면 이어받는다.
  */
 export function runAgent(desk: Desk, status: Store<AgentStatus>): RunningAgent {
-  const activity = watchActivity()
+  const activity = watchActivity(desk.workspace.get().platform.lifecycle)
   let stopped = false
   let link: { link: AgentLink; close(): void } | null = null
   let queue = new AbortController()

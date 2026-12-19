@@ -1,6 +1,7 @@
 import type { PresenceUser } from '@home-renderer/collab'
 import type { PresenceMark as PlanMark } from '@home-renderer/editor-2d'
 import type { BodyGhost, PresenceMark as SceneMark } from '@home-renderer/renderer-3d'
+import type { FileSaver, Lifecycle } from '@home-renderer/platform'
 import type { ElementRef, Selection } from '@home-renderer/scene-core'
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { downloadUnsent } from '../browser.ts'
@@ -64,10 +65,12 @@ export function usePresence(live: LiveControls | undefined, levelId: string): Pr
  * 서버 집에서만 하는 일: 사건 알림, 내 접속 상태 보내기, 화면이 다시 보이거나 온라인이 되면 다시 연결하기.
  * 이 기기의 집(live 없음)에서는 아무것도 하지 않는다.
  */
-export function useLive(live: LiveControls | undefined, { levelId, selection, show }: {
+export function useLive(live: LiveControls | undefined, { levelId, selection, show, lifecycle }: {
   levelId: string
   selection: Selection
   show(target: ElementRef): void
+  /** 화면이 가려지거나 다시 보일 때(platform). */
+  lifecycle: Lifecycle
 }) {
   const onNotice = useEffectEvent((text: string, error: boolean, target: ElementRef | undefined) => {
     notify(text, { error, ...(target && { action: { label: '이동', run: () => show(target) } }) })
@@ -82,28 +85,25 @@ export function useLive(live: LiveControls | undefined, { levelId, selection, sh
   useEffect(() => {
     if (!live) return
     let hiddenAt: number | null = null
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') {
-        hiddenAt = Date.now()
-        // 내 커서와 끄던 것은 화면을 가린 동안 다른 사람에게 남지 않게 지운다.
-        live.client.presence.setLocal({ cursor: null, moving: [] })
-        return
-      }
+    const stopPause = lifecycle.onPause(() => {
+      hiddenAt = Date.now()
+      // 내 커서와 끄던 것은 화면을 가린 동안 다른 사람에게 남지 않게 지운다.
+      live.client.presence.setLocal({ cursor: null, moving: [] })
+    })
+    const stopResume = lifecycle.onResume(({ restored }) => {
+      if (restored) return live.reconnect(true)
       const stale = hiddenAt !== null && Date.now() - hiddenAt > STALE_AFTER_HIDDEN_MS
       hiddenAt = null
       live.reconnect(stale)
-    }
+    })
     const onOnline = () => live.reconnect(false)
-    const onPageShow = (event: PageTransitionEvent) => live.reconnect(event.persisted)
-    document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('online', onOnline)
-    window.addEventListener('pageshow', onPageShow)
     return () => {
-      document.removeEventListener('visibilitychange', onVisibility)
+      stopPause()
+      stopResume()
       window.removeEventListener('online', onOnline)
-      window.removeEventListener('pageshow', onPageShow)
     }
-  }, [live])
+  }, [live, lifecycle])
 }
 
 const PRESENCE_KINDS = new Set(['levels', 'walls', 'openings', 'dividers', 'rooms', 'fixtures', 'placements'])
@@ -143,10 +143,11 @@ export function PeopleMenu({ users }: { users: readonly PresenceUser[] }) {
 }
 
 /** 보낼 수 없게 된 변경의 처리(파일로 저장, 되돌리기 전 브랜치로 옮기기, 버리기). 조용히 버리지 않는다(M3-8 기준 6). */
-function StrandedActions({ live, controls, title, onOpenBranch }: {
+function StrandedActions({ live, controls, title, saver, onOpenBranch }: {
   live: LiveSnapshot
   controls: LiveControls
   title: string
+  saver: FileSaver
   onOpenBranch?: ((branchId: string) => void) | undefined
 }) {
   const [busy, setBusy] = useState(false)
@@ -175,7 +176,7 @@ function StrandedActions({ live, controls, title, onOpenBranch }: {
       <p><b>보내지 못한 변경</b> {strandedText(live.stranded, live.strandedReason, live.canMove)}</p>
       <div>
         <button type="button" disabled={busy} onClick={() => {
-          downloadUnsent(controls.exportStranded(), title)
+          downloadUnsent(saver, controls.exportStranded(), title)
           setSaved(true)
         }}>파일로 저장</button>
         {live.canMove && <button type="button" disabled={busy} onClick={() => void move()}>되돌리기 전 브랜치로 옮기기</button>}
@@ -192,10 +193,11 @@ function StrandedActions({ live, controls, title, onOpenBranch }: {
 }
 
 /** 편집 화면 위쪽에 계속 보이는 실시간 편집 안내: 예고, 새 버전, 로그인 풀림, 브랜치 없음, 보내지 못한 변경 */
-export function LiveNotices({ live, controls, title, onLeave, onSignIn, onOpenBranch }: {
+export function LiveNotices({ live, controls, title, saver, onLeave, onSignIn, onOpenBranch }: {
   live: LiveSnapshot
   controls: LiveControls
   title: string
+  saver: FileSaver
   onLeave(): void
   onSignIn?: (() => void) | undefined
   onOpenBranch?: ((branchId: string) => void) | undefined
@@ -230,7 +232,7 @@ export function LiveNotices({ live, controls, title, onLeave, onSignIn, onOpenBr
           </div>
         </div>
       )}
-      {live.status !== 'forbidden' && <StrandedActions live={live} controls={controls} title={title} onOpenBranch={onOpenBranch} />}
+      {live.status !== 'forbidden' && <StrandedActions live={live} controls={controls} title={title} saver={saver} onOpenBranch={onOpenBranch} />}
     </div>
   )
 }
@@ -239,10 +241,11 @@ export function LiveNotices({ live, controls, title, onLeave, onSignIn, onOpenBr
  * 편집하던 중 권한이 회수되면 집을 더 보여주지 않고(기준 4), 보내지 못한 변경을 어떻게 할지 묻는다.
  * 권한이 없으면 다른 브랜치로 옮길 수 없으므로 파일로 저장하거나 버린다.
  */
-export function ForbiddenScreen({ live, controls, title, onLeave, onView }: {
+export function ForbiddenScreen({ live, controls, title, saver, onLeave, onView }: {
   live: LiveSnapshot
   controls: LiveControls
   title: string
+  saver: FileSaver
   onLeave(): void
   /** 읽기 권한으로 바뀌었으면 마지막 커밋 보기 화면으로 간다(M3-15). 볼 수 없으면 없다. */
   onView?: (() => void) | undefined
@@ -251,7 +254,7 @@ export function ForbiddenScreen({ live, controls, title, onLeave, onView }: {
     <div className="part-message forbidden" role="alert">
       <h2>이 집을 더 볼 수 없습니다</h2>
       <p>소유자가 권한을 회수했거나, 읽기 권한으로 바뀌었거나, 집이 지워졌습니다.</p>
-      <StrandedActions live={live} controls={controls} title={title} />
+      <StrandedActions live={live} controls={controls} title={title} saver={saver} />
       {onView && <p>읽기 권한으로 바뀌어 마지막 커밋은 볼 수 있습니다.</p>}
       {onView && <button type="button" className="main" onClick={onView}>마지막 커밋 보기</button>}
       <button type="button" className={onView ? '' : 'main'} onClick={onLeave}>내 집 목록으로</button>

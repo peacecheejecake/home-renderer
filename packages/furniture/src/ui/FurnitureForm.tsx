@@ -70,7 +70,7 @@ const newBase = (id: string, draft: Draft) =>
  * - 사용자가 손대지 않은 필드는 저장해도 출처가 그대로다. 에이전트가 정한 값은 '확인 필요'로 보이고 확인하면 사용자 값이 된다.
  * - 치수는 적는 단위(mm, cm)를 고르고, 종류에 비해 이상한 값은 되묻는다. 답하기 전에는 저장하지 않는다.
  */
-export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey, assist, onSaved, onCancel }: {
+export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey, assist, onOpenLink, onSaved, onCancel }: {
   store: LibraryStore
   /** 고칠 가구. 없으면 새로 등록한다. */
   itemId?: string | undefined
@@ -81,6 +81,8 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
   reloadKey?: unknown
   /** 양식 위쪽에 넣을 제안 단추(스크린샷으로 채우기 등). 창은 양식 밖(포털)에 띄워야 Enter가 양식을 저장하지 않는다 */
   assist?: ((form: FormAssist) => ReactNode) | undefined
+  /** 상품 링크를 누를 때 연다(웹뷰 앱은 시스템 브라우저로). 없으면 브라우저가 새 창으로 연다. 조합키·가운데 단추는 브라우저에 맡긴다. */
+  onOpenLink?: ((url: string) => void) | undefined
   onSaved(stored: StoredItem): void
   onCancel?: (() => void) | undefined
 }) {
@@ -571,7 +573,11 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
               <p id={`${ids}-link-p`} className="hrf-problem">{draft.link !== undefined && !isHttp(draft.link) ? 'http:// 또는 https://로 시작하는 주소만 됩니다' : ''}</p>
             </div>
             {draft.link !== undefined && isHttp(draft.link) && (
-              <a className="hrf-link" href={draft.link} target="_blank" rel="noopener noreferrer">새 창으로 열기</a>
+              <a className="hrf-link" href={draft.link} target="_blank" rel="noopener noreferrer" onClick={onOpenLink && ((event) => {
+                if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+                event.preventDefault()
+                onOpenLink(draft.link!)
+              })}>새 창으로 열기</a>
             )}
           </div>
           <div className="hrf-field">

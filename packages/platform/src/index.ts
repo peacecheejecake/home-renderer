@@ -8,6 +8,53 @@ export interface Platform {
   readonly saver: FileSaver
   readonly assets: AssetStore
   readonly documents: DocumentStore
+  readonly auth: LoginOpener
+  readonly links: LinkOpener
+  readonly lifecycle: Lifecycle
+}
+
+/** 로그인을 마치고 앱으로 돌아온 주소. 앱이 이 주소의 값(한 번 쓰는 코드 등)을 서버에 보내 로그인을 끝낸다. */
+export interface LoginCallback {
+  url: string
+}
+
+export interface LoginOpener {
+  /**
+   * 로그인 화면을 연다. url은 http·https 주소이거나 이 페이지 기준의 상대 주소다. 아니면 `LINK_REFUSED`로 실패한다.
+   *
+   * 웹은 이 창을 그 주소로 옮긴다. 페이지를 떠나므로 돌려준 약속은 끝나지 않고, 로그인 뒤 서버가 앱 주소로 다시 연다.
+   * 앱은 시스템 브라우저로 열고, 로그인 뒤 돌아온 주소로 끝난다. 사용자가 로그인 창을 닫으면 null이다.
+   */
+  openLogin(url: string): Promise<LoginCallback | null>
+}
+
+export interface LinkOpener {
+  /**
+   * 이 앱 밖(웹은 새 탭, 앱은 시스템 브라우저)에서 연다. 여는 쪽에 이 페이지를 알리지 않는다.
+   * 사용자의 누르기 동작 안에서 부른다. 아니면 브라우저가 막을 수 있고, 막혔는지는 알 수 없다.
+   * http·https 주소만 연다. 다른 주소(javascript: 등)이거나 주소가 아니면 열지 않고 false다.
+   */
+  openExternal(url: string): boolean
+}
+
+export interface ResumeInfo {
+  /**
+   * 멈춰 둔 화면을 그대로 되살렸다(웹의 뒤로·앞으로 가기 캐시). 그동안 이 화면이 쥐던 잠금이 풀렸고
+   * 저장된 내용이 바뀌었을 수 있으므로, 화면에 든 상태를 믿지 말고 저장된 것부터 다시 시작해야 한다.
+   */
+  restored: boolean
+}
+
+/** 화면이 가려지거나(다른 탭, 앱이 백그라운드로) 다시 보일 때를 알린다. 등록한 순서대로 부른다. */
+export interface Lifecycle {
+  /**
+   * 가려졌다. 이 뒤로 언제든 끝날 수 있으므로 남은 편집 저장처럼 짧은 일을 바로 시작한다. 그만 들으려면 돌려준 함수를 부른다.
+   */
+  onPause(listener: () => void): () => void
+  /**
+   * 다시 보인다. 연결 다시 확인 등에 쓴다. 가려진 적 없이도(웹은 페이지를 처음 보일 때) 올 수 있으므로 여러 번 해도 되는 일만 한다.
+   */
+  onResume(listener: (info: ResumeInfo) => void): () => void
 }
 
 export interface PickFilesOptions {
@@ -176,6 +223,8 @@ export type PlatformErrorCode =
   | 'PICKER_BLOCKED'
   /** 공유 창으로 보내지 못했다. 내려받기는 할 수 있다. */
   | 'SHARE_FAILED'
+  /** http·https가 아닌 주소라 열지 않았다. */
+  | 'LINK_REFUSED'
 
 export class PlatformError extends Error {
   readonly code: PlatformErrorCode

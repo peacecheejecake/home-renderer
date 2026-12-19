@@ -11,6 +11,7 @@ import { routeOf, serverRouteOf } from '../state/route.ts'
 import type { ServerRole, ServerSpace } from '../state/server/api.ts'
 import { serverMessage } from '../state/server/server-library.ts'
 import { useStore } from '../state/store.ts'
+import { useOpenLink } from './links.ts'
 import { Modal } from './Modal.tsx'
 import type { ServerSide } from './Server.tsx'
 
@@ -31,6 +32,7 @@ export function MemoDialog({ store, homeId, title, scene, selection, permissions
   onClose(): void
 }) {
   const resolve = useMemo(() => sceneResolver(homeId, scene), [homeId, scene])
+  const openLink = useOpenLink()
   const target = memoTargetOf(selection)
   const found = placeOf(scene, target)
   // 마지막으로 알던 위치를 지금 장면으로 적어 둔다. 대상이 나중에 없어져도 그 자리로 가고, 열지 않은 집에서도 방으로 거른다.
@@ -51,7 +53,7 @@ export function MemoDialog({ store, homeId, title, scene, selection, permissions
         <MemoComposer key={JSON.stringify(target)} store={store} homeId={homeId} target={target} place={found?.place ?? null} />
       )}
       {canWrite && target.kind === 'home' && <p className="hint">평면도나 3D에서 가구, 방, 벽을 고른 뒤 메모를 열면 그것에 메모를 붙입니다.</p>}
-      <MemoBoard store={store} homes={{ [homeId]: title }} homeId={homeId} resolve={resolve} onNavigate={onNavigate} {...(permissions && { permissions })} />
+      <MemoBoard store={store} homes={{ [homeId]: title }} homeId={homeId} resolve={resolve} onNavigate={onNavigate} onOpenLink={openLink} {...(permissions && { permissions })} />
     </Modal>
   )
 }
@@ -70,6 +72,7 @@ export function MemosPage({ server, documents, localStore, onLeave }: {
 }) {
   const account = useStore(server.account)
   const userId = account.status === 'signedIn' ? account.user.id : null
+  const openLink = useOpenLink()
   const [homes, setHomes] = useState<MemoHome[] | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   useEffect(() => {
@@ -126,7 +129,7 @@ export function MemosPage({ server, documents, localStore, onLeave }: {
       </header>
       {problem && <p role="alert">{problem}</p>}
       {!homes ? <p role="status">메모를 읽는 중…</p> : (
-        <MemoBoard store={store} homes={names} onNavigate={navigate} permissions={permissions} />
+        <MemoBoard store={store} homes={names} onNavigate={navigate} permissions={permissions} onOpenLink={openLink} />
       )}
     </main>
   )

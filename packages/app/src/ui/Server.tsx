@@ -90,7 +90,7 @@ export function ServerSection({ server, state, onMoveLibrary, onOpen, onView, on
       <section aria-labelledby="server" className="server">
         <h2 id="server">서버의 집</h2>
         <p>Google로 로그인하면 집을 {server.region}에 있는 서버로 옮겨 다른 기기와 사람과 함께 볼 수 있습니다. 로그인하지 않아도 이 기기의 집은 그대로 씁니다.</p>
-        <div><button type="button" className="main" onClick={() => server.account.signIn(location)}>Google로 로그인</button></div>
+        <div><button type="button" className="main" onClick={() => void server.account.signIn()}>Google로 로그인</button></div>
         <InAppNotice url={location.href} />
       </section>
     )
