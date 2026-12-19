@@ -1,5 +1,5 @@
 import type { Room } from '@home-renderer/scene-core'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 export type Surface = 'floorColor' | 'wallColor' | 'ceilingColor'
 export const surfaces: readonly (readonly [Surface, string])[] = [['floorColor', '바닥'], ['wallColor', '벽'], ['ceilingColor', '천장']]
@@ -37,10 +37,12 @@ function CustomColor({ value, onPick }: { value: string; onPick(color: string): 
   return <label className="color-custom">직접 고르기<input ref={input} type="color" defaultValue={value} /></label>
 }
 
-export function ColorSection({ room, onPick, onPhoto }: {
+export function ColorSection({ room, onPick, onPhoto, ai }: {
   room: Room
   onPick(surface: Surface, color: string | undefined): void
   onPhoto(surface: Surface): void
+  /** 사진으로 색 제안 단추(M4-9). 사진의 한 점 찍기와 같은 곳에 둔다. 고른 면을 받는다 */
+  ai?: ((surface: Surface) => ReactNode) | undefined
 }) {
   const [surface, setSurface] = useState<Surface>('floorColor')
   const current = room[surface]
@@ -65,6 +67,7 @@ export function ColorSection({ room, onPick, onPhoto }: {
         <button type="button" onClick={() => onPhoto(surface)}>사진에서 고르기</button>
         {current !== undefined && <button type="button" className="quiet" onClick={() => onPick(surface, undefined)}>기본색으로</button>}
       </div>
+      {ai?.(surface)}
     </section>
   )
 }

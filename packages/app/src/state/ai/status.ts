@@ -1,6 +1,6 @@
 import type { AccountState } from '../server/account.ts'
 import { isServerError } from '../server/api.ts'
-import type { AiEstimate, AiUsage } from './api.ts'
+import type { AiEstimate, AiJobView, AiUsage } from './api.ts'
 
 /**
  * AI 단추를 쓸 수 있는지와 그 이유(M4-5 기준 1). 쓸 수 없어도 수동 입력과 에이전트 경로는 그대로다.
@@ -92,6 +92,20 @@ export function costLines(estimate: AiEstimate): { cost: string; remaining: stri
   return { cost, remaining }
 }
 
+/**
+ * 이미지마다 작업 하나인 기능(사진 색)의 비용을 하나로 합친다. 최대·보통 비용은 더하고, 모두 재사용일 때만 재사용이다.
+ * 남은 금액은 마지막에 물은 것을 쓴다. 비면 null.
+ */
+export function combineEstimates(list: readonly AiEstimate[]): AiEstimate | null {
+  const last = list.at(-1)
+  if (!last) return null
+  const typical = list.every((e) => e.typicalUsd !== null) ? list.reduce((sum, e) => sum + e.typicalUsd!, 0) : null
+  return {
+    feature: last.feature, model: last.model, reuse: list.every((e) => e.reuse),
+    maxUsd: list.reduce((sum, e) => sum + e.maxUsd, 0), typicalUsd: typical, usage: last.usage,
+  }
+}
+
 /** 최대 비용이 남은 금액보다 크면 시작할 수 없다. 서버도 같은 판정으로 AI_BUDGET을 돌려준다. */
 export function estimateProblem(estimate: AiEstimate): string | null {
   if (estimate.reuse) return null
@@ -118,4 +132,15 @@ export function aiErrorText(error: unknown): string | null {
     case 'RATE': return '짧은 시간에 너무 많이 올렸습니다. 잠시 뒤 다시 시도해 주세요.'
     default: return null
   }
+}
+
+/**
+ * 작업을 만든 뒤의 알림과 열 창. 모두 이전 결과(끝난 작업)이고 기다리는 것이 없으면 제안을 바로 연다.
+ * 모두 서버 대기열을 기다리면(started가 빔) 기다린다는 알림은 이미 보였으므로 작업 목록으로만 간다.
+ */
+export function afterStart(started: readonly Pick<AiJobView, 'id' | 'state'>[], deferred: number, title: string): { notice: string | null; open: string | null } {
+  const last = started.at(-1)
+  if (!last) return { notice: null, open: null }
+  if (deferred === 0 && started.every((job) => job.state === 'done')) return { notice: '이전 결과를 비용 없이 받았습니다.', open: last.id }
+  return { notice: `${title}을(를) 시작했습니다. 끝나면 알려 드립니다.`, open: null }
 }

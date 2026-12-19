@@ -250,6 +250,10 @@ input[role=switch]:checked::after { left: 18px; }
 .pick-stage { display: grid; place-items: center; min-height: 160px; }
 .pick-photo { position: relative; touch-action: none; cursor: crosshair; user-select: none; -webkit-user-select: none; line-height: 0; }
 .pick-photo img { max-width: 100%; max-height: 50dvh; width: auto; height: auto; -webkit-touch-callout: none; }
+.pick-photo .pick-region { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.pick-region polygon { fill: rgb(31 111 235 / .2); stroke: var(--accent); stroke-width: 3; vector-effect: non-scaling-stroke; }
+.pick-suggested { display: inline-flex; align-items: center; gap: 8px; justify-self: start; }
+.pick-suggested .swatch { width: 22px; height: 22px; }
 .pick-photo i { position: absolute; width: 18px; height: 18px; translate: -50% -50%; border: 2px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #0009; pointer-events: none; }
 
 /* ── 창과 알림 ── */
@@ -529,6 +533,15 @@ details.in-app summary, details.trash summary { cursor: pointer; min-height: 36p
 .ai-tone { font-weight: 600; }
 .ai-floorplan-view { position: relative; height: min(340px, 45vh); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .ai-floorplan-start { display: grid; gap: 6px; margin-top: 16px; }
+.ai-waiting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ai-waiting .hint { margin: 0; }
+.ai-photo-start { display: grid; gap: 6px; margin-top: 10px; }
+.ai-photo-start .hint, .ai-photo p { margin: 0; }
+.ai-photo { display: grid; gap: 8px; }
+.ai-photo-surfaces { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.ai-photo-surfaces li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.ai-photo-each { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 13.5px; color: var(--soft); }
+.ai-photo-skipped { margin: 0; padding-left: 1.2em; list-style: disc; font-size: 13.5px; color: var(--soft); }
 .ai-floorplan-start h3 { margin: 0; }
 .ai-floorplan-start .hint { margin: 0; }
 .ai-uncertain-hint { color: #86198f; }

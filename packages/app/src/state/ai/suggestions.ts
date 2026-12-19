@@ -20,6 +20,8 @@ export interface SavedSuggestions {
   /** 새 요소가 기대는 기존 요소의 값. 그사이 바뀌면 그 항목은 '그사이 바뀜'이다(SuggestionDependency) */
   depends?: SuggestionDependency[]
   details?: unknown
+  /** 여러 작업을 모아 만든 묶음(AiFeatureView.collect)의 작업 id들. 달라지면 다시 만든다 */
+  sources?: string[]
 }
 
 /**
@@ -51,12 +53,19 @@ export function staleDependents(scene: Scene, saved: Pick<SavedSuggestions, 'dep
 }
 
 const PREFIX = 'home-renderer:ai-suggestions:'
-const INDEX = 'home-renderer:ai-suggestions'
-/** 이 브라우저에 두는 묶음 수. 오래된 것부터 지운다(결과는 서버에 90일 남으므로 다시 만들 수 있다). */
+const INDEX = 'home-renderer:ai-suggestions-index:'
+/** 이 브라우저에 두는 묶음 수(범위마다). 오래된 것부터 지운다(결과는 서버에 90일 남으므로 다시 만들 수 있다). */
 const KEEP = 30
 
-export function loadSuggestions(jobId: string): SavedSuggestions | null {
-  const saved = readLocal<SavedSuggestions | null>(PREFIX + jobId, null)
+/**
+ * 묶음은 scope(aiScope)마다 따로 둔다: 서버 집은 로그인한 사람마다, 이 기기의 집은 기기 하나.
+ * scope가 null(서버 집인데 로그인 안 함)이면 읽지도 쓰지도 않는다.
+ */
+const itemKey = (scope: string, jobId: string) => `${PREFIX}${scope}:${jobId}`
+
+export function loadSuggestions(jobId: string, scope: string | null): SavedSuggestions | null {
+  if (scope === null) return null
+  const saved = readLocal<SavedSuggestions | null>(itemKey(scope, jobId), null)
   if (!saved) return null
   try {
     return {
@@ -65,17 +74,19 @@ export function loadSuggestions(jobId: string): SavedSuggestions | null {
       ...(Array.isArray(saved.required) && { required: saved.required.filter((r) => typeof r?.id === 'string' && typeof r.warning === 'string') }),
       ...(Array.isArray(saved.depends) && { depends: saved.depends.filter(isDependency) }),
       ...(saved.details !== undefined && { details: saved.details }),
+      ...(Array.isArray(saved.sources) && { sources: saved.sources.filter((id) => typeof id === 'string') }),
     }
   } catch {
     return null
   }
 }
 
-export function saveSuggestions(saved: SavedSuggestions) {
-  const index = [saved.jobId, ...readLocal<string[]>(INDEX, []).filter((id) => id !== saved.jobId)]
-  for (const old of index.slice(KEEP)) removeLocal(PREFIX + old)
-  writeLocal(INDEX, index.slice(0, KEEP))
-  writeLocal(PREFIX + saved.jobId, saved)
+export function saveSuggestions(saved: SavedSuggestions, scope: string | null) {
+  if (scope === null) return
+  const index = [saved.jobId, ...readLocal<string[]>(INDEX + scope, []).filter((id) => id !== saved.jobId)]
+  for (const old of index.slice(KEEP)) removeLocal(itemKey(scope, old))
+  writeLocal(INDEX + scope, index.slice(0, KEEP))
+  writeLocal(itemKey(scope, saved.jobId), saved)
 }
 
 /**

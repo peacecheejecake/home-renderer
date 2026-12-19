@@ -21,6 +21,7 @@
     "@home-renderer/history": "workspace:*",
     "@home-renderer/mcp": "workspace:*",
     "@home-renderer/memo": "workspace:*",
+    "@home-renderer/photo-analysis": "workspace:*",
     "@home-renderer/platform": "workspace:*",
     "@home-renderer/renderer-3d": "workspace:*",
     "@home-renderer/scene-core": "workspace:*",

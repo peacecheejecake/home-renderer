@@ -47,6 +47,8 @@ interface Props {
   onAddPhotos(roomId: string): void
   onOpenPhoto(roomId: string, photoId: string): void
   onColorFromPhoto(roomId: string, surface: Surface): void
+  /** 방 색 부분의 '사진으로 색 제안'(M4-9). 없으면 보이지 않는다 */
+  roomColorAi?: ((roomId: string, surface: Surface) => ReactNode) | undefined
   onDelete(): void
   /** 고칠 수 없으면(과거 시점, 권한·연결 문제) 값을 바꾸는 칸을 잠근다. 사진 보기 같은 탐색은 된다. */
   readOnly?: boolean | undefined
@@ -80,7 +82,7 @@ export function Properties(props: Props) {
   )
 }
 
-function Fields({ furniture, scene, levelId, selection, apply, onColorFromPhoto }: Props): ReactNode {
+function Fields({ furniture, scene, levelId, selection, apply, onColorFromPhoto, roomColorAi }: Props): ReactNode {
   const { id } = selection
   switch (selection.kind) {
     case 'walls': {
@@ -141,7 +143,7 @@ function Fields({ furniture, scene, levelId, selection, apply, onColorFromPhoto 
             const named = /^방 \d+$/.test(room.name) && type !== 'other'
             return editEntity(s, 'rooms', id, { type, ...(named && { name: roomTypeNames[type] }) })
           }, '방 종류 바꾸기')} />
-          <ColorSection room={room} onPhoto={(surface) => onColorFromPhoto(id, surface)}
+          <ColorSection room={room} onPhoto={(surface) => onColorFromPhoto(id, surface)} ai={roomColorAi && ((surface) => roomColorAi(id, surface))}
             onPick={(surface, color) => apply((s) => editEntity(s, 'rooms', id, { [surface]: color }), `${surfaceName(surface)} 색 바꾸기`)} />
         </>
       )

@@ -78,8 +78,8 @@ describe('평면도 인식 결과를 제안으로(M4-7 기준 1~3)', () => {
   it('저장했다가 다시 읽어도 기본 선택 제외, 경고, 평면도 내용이 남는다', () => {
     const scene = sceneWithPlan()
     const saved = open(scene)
-    saveSuggestions(saved)
-    expect(loadSuggestions('job')).toEqual(saved)
+    saveSuggestions(saved, 'device')
+    expect(loadSuggestions('job', 'device')).toEqual(saved)
   })
 
   it('사용자가 맞춘 축척이 있으면 그것을 쓰고 비교만 보인다. 앞선 인식의 축척 제안을 받은 것도 맞춘 것으로 본다', () => {
@@ -147,8 +147,8 @@ describe('평면도 인식 결과를 제안으로(M4-7 기준 1~3)', () => {
     const removed = applyChanges(scene, [{ type: 'remove', kind: 'walls', id: 'mine' }])
     expect(suggestionRows(removed, saved).find((r) => r.item.id === 'opening-0')!.status).toBe('gone')
     // 저장했다 다시 읽어도 기준이 남는다.
-    saveSuggestions(saved)
-    expect(loadSuggestions('job')!.depends).toEqual(saved.depends)
+    saveSuggestions(saved, 'device')
+    expect(loadSuggestions('job', 'device')!.depends).toEqual(saved.depends)
   })
 })
 

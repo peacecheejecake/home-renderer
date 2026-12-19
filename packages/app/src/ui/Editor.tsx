@@ -19,6 +19,8 @@ import type { HomeImages } from '../state/images.ts'
 import { newConflicts, placementsUsing, replaceAll } from '../state/library-sync.ts'
 import { elementName, isFurnitureIssue, issueText, type IssueText } from '../state/names.ts'
 import { addPhotos, photosOf, removeElement } from '../state/properties.ts'
+import { photosToSend, savedPhotoColor, SURFACE_KEYS } from '../state/ai/photo.ts'
+import { aiScope } from '../state/ai/local-store.ts'
 import type { HomeSession, SaveState } from '../state/session.ts'
 import type { AccountState } from '../state/server/account.ts'
 import { changeSettings, settings } from '../state/settings.ts'
@@ -30,6 +32,7 @@ import { serverMessage } from '../state/server/server-library.ts'
 import { AgentMenu, useAgentLink } from './Agent.tsx'
 import { AiDialogs, AiFinishedNotices, isAiDialog, type AiDialog } from './Ai.tsx'
 import { FloorplanAiAction } from './FloorplanAi.tsx'
+import { PhotoColorAiAction } from './PhotoColorAi.tsx'
 import { undoAction as undoNotice } from './undo-action.ts'
 import { surfaceName, type Surface } from './ColorSection.tsx'
 import { NumberField } from './fields.tsx'
@@ -643,7 +646,12 @@ export function Editor({
               <Properties furniture={furniture} scene={scene} levelId={levelId} selection={selection} apply={apply} images={images} photoProgress={photoProgress}
                 onAddPhotos={(roomId) => void choosePhotos(roomId)} onDelete={deleteSelection}
                 onOpenPhoto={(roomId, photoId) => setDialog({ type: 'photo', roomId, photoId })}
-                onColorFromPhoto={(roomId, surface) => setDialog({ type: 'color', roomId, surface })} readOnly={readOnly} />
+                onColorFromPhoto={(roomId, surface) => setDialog({ type: 'color', roomId, surface })} readOnly={readOnly}
+                roomColorAi={readOnly || sealed ? undefined : (roomId, surface) => (
+                  <PhotoColorAiAction server={server} home={aiHome} roomId={roomId} images={photosToSend(scene, roomId)} readOnly={readOnly}
+                    onStart={(request) => setDialog({ type: 'ai-start', request })} onPickFromPhoto={() => setDialog({ type: 'color', roomId, surface })}
+                    onSignIn={onSignIn ?? (server && (() => server.account.signIn(location)))} />
+                )} />
             </>
           ) : (
             <>
@@ -702,6 +710,7 @@ export function Editor({
         )}
         {dialog?.type === 'color' && findEntity(scene, 'rooms', dialog.roomId) && (
           <PhotoColorPicker scene={scene} roomId={dialog.roomId} surface={surfaceName(dialog.surface)} images={images}
+            suggestion={savedPhotoColor(aiHome, dialog.roomId, SURFACE_KEYS[dialog.surface], aiScope(aiHome, userId))}
             onClose={() => setDialog(null)} onAdd={() => void choosePhotos(dialog.roomId)} onPick={(color) => {
               apply((s) => ({ changes: updateEntity(s, 'rooms', dialog.roomId, { [dialog.surface]: color }) }), `${surfaceName(dialog.surface)} 색 바꾸기`)
               setDialog(null)

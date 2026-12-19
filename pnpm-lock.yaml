@@ -53,6 +53,9 @@ importers:
       '@home-renderer/memo':
         specifier: workspace:*
         version: link:../memo
+      '@home-renderer/photo-analysis':
+        specifier: workspace:*
+        version: link:../photo-analysis
       '@home-renderer/platform':
         specifier: workspace:*
         version: link:../platform
@@ -578,6 +581,9 @@ importers:
       '@home-renderer/memo':
         specifier: workspace:*
         version: link:../memo
+      '@home-renderer/photo-analysis':
+        specifier: workspace:*
+        version: link:../photo-analysis
       '@home-renderer/scene-core':
         specifier: workspace:*
         version: link:../scene-core

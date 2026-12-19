@@ -23,6 +23,7 @@
     "@home-renderer/history": "workspace:*",
     "@home-renderer/mcp": "workspace:*",
     "@home-renderer/memo": "workspace:*",
+    "@home-renderer/photo-analysis": "workspace:*",
     "@home-renderer/scene-core": "workspace:*",
     "@home-renderer/sharing": "workspace:*",
     "@napi-rs/canvas": "1.2.1",

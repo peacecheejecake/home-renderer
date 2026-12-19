@@ -40,6 +40,8 @@ export interface SyntheticPhoto {
 }
 
 const sq = (n: number) => n * n
+/** 소파의 정규화 좌표 */
+const SOFA = { u0: 0.32, u1: 0.62, v0: 0.6, v1: 0.82 } as const
 
 /** 같은 seed면 같은 수열을 내는 32비트 난수(mulberry32) */
 export function seededRandom(seed: number): () => number {
@@ -70,7 +72,7 @@ export function synthesizeRoomPhoto(options: SyntheticPhotoOptions): SyntheticPh
     if (v > 0.7 && u > edge && u < 1 - edge) return 'floor'
     return 'wall'
   }
-  const sofaBox = { u0: 0.32, u1: 0.62, v0: 0.6, v1: 0.82 }
+  const sofaBox = SOFA
   const windowBox = { u0: 0.38, u1: 0.62, v0: 0.3, v1: 0.52 }
 
   for (let y = 0; y < height; y++) {
@@ -97,8 +99,17 @@ export function synthesizeRoomPhoto(options: SyntheticPhotoOptions): SyntheticPh
     }
   }
 
-  const w = width
-  const h = height
+  const regions = syntheticRoomRegions({ width, height }, options)
+  return { pixels: { data, width, height }, regions, truth: { floor: options.floor, wall: options.wall, ceiling: options.ceiling } }
+}
+
+/**
+ * 합성 방 사진(synthesizeRoomPhoto)의 참 영역만. 픽셀을 그리지 않으므로 서버의 가짜 전송이 보낸 크기에 맞춘 응답으로 쓴다(M4-9).
+ */
+export function syntheticRoomRegions(
+  size: { readonly width: number; readonly height: number }, options: Pick<SyntheticPhotoOptions, 'sloppy' | 'furniture'> = {},
+): PhotoRegions {
+  const { width: w, height: h } = size
   const P = (u: number, v: number): Point => ({ x: u * w, y: v * h })
   const grow = (polygon: Point[]): Point[] => {
     const d = options.sloppy ?? 0
@@ -111,7 +122,7 @@ export function synthesizeRoomPhoto(options: SyntheticPhotoOptions): SyntheticPh
       return { x: p.x + ((p.x - cx) / len) * d, y: p.y + ((p.y - cy) / len) * d }
     })
   }
-  const regions: PhotoRegions = {
+  return {
     surfaces: [
       { surface: 'ceiling', polygon: grow([P(0, 0), P(1, 0), P(0.75, 0.25), P(0.25, 0.25)]), confidence: 0.9 },
       { surface: 'wall', polygon: grow([P(0.25, 0.25), P(0.75, 0.25), P(0.75, 0.7), P(0.25, 0.7)]), confidence: 0.9 },
@@ -120,10 +131,9 @@ export function synthesizeRoomPhoto(options: SyntheticPhotoOptions): SyntheticPh
       { surface: 'floor', polygon: grow([P(0.25, 0.7), P(0.75, 0.7), P(1, 1), P(0, 1)]), confidence: 0.95 },
     ],
     excludes: options.furniture
-      ? [{ kind: 'furniture', polygon: [P(sofaBox.u0, sofaBox.v0), P(sofaBox.u1, sofaBox.v0), P(sofaBox.u1, sofaBox.v1), P(sofaBox.u0, sofaBox.v1)] }]
+      ? [{ kind: 'furniture', polygon: [P(SOFA.u0, SOFA.v0), P(SOFA.u1, SOFA.v0), P(SOFA.u1, SOFA.v1), P(SOFA.u0, SOFA.v1)] }]
       : [],
   }
-  return { pixels: { data, width, height }, regions, truth: { floor: options.floor, wall: options.wall, ceiling: options.ceiling } }
 }
 
 /** 데모와 브라우저 시험이 함께 쓰는 사진 묶음 */

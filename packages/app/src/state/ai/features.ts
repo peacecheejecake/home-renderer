@@ -1,6 +1,8 @@
+import type { PixelImage } from '@home-renderer/photo-analysis'
 import { createSceneSuggestions, type Scene, type SceneSuggestions, type SuggestionDraft } from '@home-renderer/scene-core'
 import { floorplanFeature } from './floorplan.ts'
-import type { AiRequest } from './jobs.ts'
+import type { AiHomeRef, AiJobs, AiRequest } from './jobs.ts'
+import { photoFeature } from './photo.ts'
 import type { SuggestionDependency } from './suggestions.ts'
 
 /**
@@ -20,6 +22,18 @@ export interface AiFeatureView {
    * 결과를 읽을 수 없으면 Error를 던진다. 그 문장이 화면에 그대로 보인다.
    */
   toSuggestionSet?(result: unknown, context: AiResultContext): AiSuggestionSet
+  /**
+   * 이미지마다 작업 하나(사진 색, M4-9). 요청의 이미지를 한 장씩 나눠 작업을 만든다. 같은 이미지면 서버가 이전 결과를
+   * 비용 없이 돌려주므로(M4-3 재사용 열쇠) 이미지를 더해 다시 보내도 이미 분석한 것은 다시 부르지 않는다.
+   */
+  perImage?: boolean
+  /**
+   * 여러 작업의 결과를 모아 제안 묶음 하나로 만드는 기능(사진 색: 사진마다 작업 하나, 방마다 제안 하나). 있으면
+   * toSuggestions·toSuggestionSet 대신 부른다. 결과를 읽을 수 없으면 Error를 던진다. 그 문장이 화면에 그대로 보인다.
+   */
+  collect?(context: AiCollectContext): Promise<AiCollected>
+  /** 작업 목록에서 작업마다 붙일 설명(예: '거실 사진 2'). 이 브라우저에서 시작한 작업만 요청을 안다 */
+  jobLabel?(request: AiRequest, scene: Scene): string | null
   /** 시험 기능. 서버가 처리한다고 알릴 때만 보인다(개발 설정의 가짜 AI) */
   test?: boolean
 }
@@ -29,6 +43,27 @@ export interface AiResultContext {
   jobId: string
   /** 이 브라우저에서 시작한 작업의 요청. 다른 기기에서 시작했으면 null */
   request: AiRequest | null
+}
+
+export interface AiCollectContext extends AiResultContext {
+  home: AiHomeRef
+  jobs: Pick<AiJobs, 'forHome' | 'requestOf' | 'result' | 'waitingFor'>
+  /** 오래 걸리는 계산의 진행을 알린다. 예: '사진 2/5의 색을 재는 중' */
+  progress?(text: string): void
+  /** 이미지의 픽셀. 긴 변을 maxSide 이하로 줄인 사본이다. 읽지 못하면 던진다 */
+  pixels(imageId: string, maxSide: number): Promise<PixelImage>
+}
+
+/**
+ * 모은 작업. key로 이 브라우저에 저장하고, 저장한 묶음의 sources(모은 작업 id)가 같으면 build를 부르지 않고 저장한 것을 다시 쓴다.
+ * 그래야 열 때마다 '그사이 바뀜'의 기준(제안을 만든 때의 값)이 바뀌지 않는다.
+ */
+export interface AiCollected {
+  key: string
+  sources: string[]
+  build(): Promise<AiSuggestionSet>
+  /** 저장한 묶음을 다시 써도 되는지. 없으면 sources만 본다(예: 사진을 읽지 못했던 묶음은 다시 만든다) */
+  reusable?(saved: { details?: unknown }): boolean
 }
 
 /** 제안 묶음과 화면이 함께 보일 것 */
@@ -63,6 +98,7 @@ export const testSuggestFeature: AiFeatureView = {
 export const AI_FEATURE_VIEWS: Readonly<Record<string, AiFeatureView>> = {
   [testSuggestFeature.name]: testSuggestFeature,
   [floorplanFeature.name]: floorplanFeature,
+  [photoFeature.name]: photoFeature,
 }
 
 /**

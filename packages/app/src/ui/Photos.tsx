@@ -87,11 +87,13 @@ export interface PickablePhoto {
 }
 
 /** 방의 사진에서 바닥·벽·천장 색을 찍는다. 이 방의 사진을 먼저 보여주되 다른 방의 사진에서도 고를 수 있다. */
-export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd, onClose }: {
+export function PhotoColorPicker({ scene, roomId, surface, images, suggestion, onPick, onAdd, onClose }: {
   scene: Scene
   roomId: string
   surface: string
   images: HomeImages
+  /** 이 면에 사진으로 제안한 색과 그 근거(M4-9). 없으면 점 찍기만 한다 */
+  suggestion?: SuggestedColor | null | undefined
   onPick(color: string): void
   onAdd(): void
   onClose(): void
@@ -101,6 +103,7 @@ export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd
   const getUrl = useImages(images)
   return (
     <ImageColorPicker title={`사진에서 ${surface} 색 고르기`} action={`이 색을 ${surface}에 쓰기`} photos={photos} url={getUrl} onPick={onPick} onClose={onClose}
+      suggestion={suggestion && photos.some((p) => p.imageId === suggestion.evidence.imageId) ? suggestion : null}
       empty={(
         <div className="stack">
           <p>아직 올린 사진이 없습니다. 방 사진을 올리면 사진 속 색을 찍어 쓸 수 있습니다.</p>
@@ -110,8 +113,17 @@ export function PhotoColorPicker({ scene, roomId, surface, images, onPick, onAdd
   )
 }
 
-/** 사진의 한 점을 찍어 색을 고른다. 작은 얼룩에 흔들리지 않게 주위 픽셀의 평균을 쓴다. */
-export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, onClose, empty }: {
+/** 사진으로 제안한 색(M4-9)과 그 근거. 근거 영역은 그 사진의 픽셀 좌표다 */
+export interface SuggestedColor {
+  hex: string
+  evidence: { imageId: string; region: readonly { x: number; y: number }[] }
+}
+
+/**
+ * 사진의 한 점을 찍어 색을 고른다. 작은 얼룩에 흔들리지 않게 주위 픽셀의 평균을 쓴다.
+ * 사진으로 제안한 색이 있으면 함께 보이고, 누르면 그 색을 고르고 근거 사진 위에 근거 영역을 그린다(M4-9).
+ */
+export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, onClose, empty, suggestion }: {
   title: string
   /** 고른 색을 쓰는 버튼의 이름 */
   action: string
@@ -122,8 +134,11 @@ export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, o
   onClose(): void
   /** 사진이 없을 때 보여줄 것 */
   empty: ReactNode
+  suggestion?: SuggestedColor | null | undefined
 }) {
   const [chosen, setChosen] = useState<string | null>(null)
+  /** 제안 색을 눌러 근거 영역을 보이는 중 */
+  const [showing, setShowing] = useState(false)
   const photo = photos.find((p) => p.key === chosen) ?? photos[0]
   const url = photo && getUrl(photo.imageId)
   const [loaded, setLoaded] = useState<{ url: string; canvas: HTMLCanvasElement } | null>(null)
@@ -133,7 +148,7 @@ export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, o
   const source = loaded && loaded.url === url ? loaded.canvas : null
   useEffect(() => {
     setPoint(null)
-    setColor(null)
+    if (!showing) setColor(null)
     if (!url) return
     let live = true
     const image = new Image()
@@ -160,6 +175,7 @@ export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, o
     const sum = [0, 0, 0]
     for (let i = 0; i < data.length; i += 4) for (const c of [0, 1, 2]) sum[c]! += data[i + c]!
     setPoint({ x: cx, y: cy })
+    setShowing(false)
     setColor(`#${sum.map((v) => Math.round((v * 4) / data.length).toString(16).padStart(2, '0')).join('')}`)
     const view = loupe.current?.getContext('2d')
     if (!view) return
@@ -187,6 +203,16 @@ export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, o
     sample(from.x + step[0]! * size, from.y + step[1]! * size)
   }
 
+  const showSuggestion = () => {
+    if (!suggestion) return
+    const target = photos.find((p) => p.imageId === suggestion.evidence.imageId)
+    if (target) setChosen(target.key)
+    setShowing(true)
+    setPoint(null)
+    setColor(suggestion.hex)
+  }
+  const region = showing && suggestion && photo?.imageId === suggestion.evidence.imageId ? suggestion.evidence.region : null
+
   return (
     <Modal title={title} className="wide" onClose={onClose} actions={(
       <>
@@ -197,9 +223,16 @@ export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, o
       {!photo ? empty : (
         <>
           <div className="pick-head">
-            <p>원하는 색이 있는 곳을 누르거나 끌어서 맞추세요.</p>
+            <div className="stack">
+              <p>원하는 색이 있는 곳을 누르거나 끌어서 맞추세요.</p>
+              {suggestion && (
+                <button type="button" className="pick-suggested" aria-pressed={showing} onClick={showSuggestion}>
+                  <span className="swatch" style={{ background: suggestion.hex }} aria-hidden="true" />사진으로 제안한 색 {suggestion.hex}
+                </button>
+              )}
+            </div>
             <div className="pick-result" aria-live="polite">
-              <canvas ref={loupe} width={LOUPE} height={LOUPE} hidden={!color} aria-hidden="true" />
+              <canvas ref={loupe} width={LOUPE} height={LOUPE} hidden={!color || showing} aria-hidden="true" />
               {color && <span className="swatch" style={{ background: color }} />}
               {color && <b>{color}</b>}
             </div>
@@ -209,6 +242,11 @@ export function ImageColorPicker({ title, action, photos, url: getUrl, onPick, o
               <div className="pick-photo" tabIndex={0} role="application" aria-label="색을 고를 사진. 방향키로 옮기고 Shift를 누르면 조금씩 움직입니다"
                 onPointerDown={onPointer} onPointerMove={onPointer} onKeyDown={onKey}>
                 <img src={url} width={photo.width} height={photo.height} alt="" draggable={false} />
+                {region && (
+                  <svg className="pick-region" viewBox={`0 0 ${photo.width} ${photo.height}`} role="img" aria-label="제안한 색의 근거 영역">
+                    <polygon points={region.map((p) => `${p.x},${p.y}`).join(' ')} />
+                  </svg>
+                )}
                 {point && <i style={{ left: `${((point.x + 0.5) / source.width) * 100}%`, top: `${((point.y + 0.5) / source.height) * 100}%` }} />}
               </div>
             ) : <p role="status">{url === null ? '이 사진을 찾을 수 없습니다. 다른 사진을 골라 주세요.' : '사진을 불러오는 중입니다…'}</p>}

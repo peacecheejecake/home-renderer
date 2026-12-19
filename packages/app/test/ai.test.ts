@@ -108,9 +108,16 @@ describe('제안 목록(M4-5 기준 5, M4-4에서 넘어온 다시 만들기)', 
 
   it('이 브라우저에 저장하고 다시 읽는다', () => {
     const saved = { ...make(), applied: ['fixture'] }
-    saveSuggestions(saved)
-    expect(loadSuggestions('job1')).toEqual(saved)
-    expect(loadSuggestions('none')).toBeNull()
+    saveSuggestions(saved, 'device')
+    expect(loadSuggestions('job1', 'device')).toEqual(saved)
+    expect(loadSuggestions('none', 'device')).toBeNull()
+    // 범위(사람)가 다르면 보이지 않고, 범위가 없으면(서버 집인데 로그인 안 함) 읽지도 쓰지도 않는다.
+    saveSuggestions({ ...saved, jobId: 'job2' }, 'user:a')
+    expect(loadSuggestions('job2', 'user:a')).not.toBeNull()
+    expect(loadSuggestions('job2', 'user:b')).toBeNull()
+    expect(loadSuggestions('job1', 'user:a')).toBeNull()
+    saveSuggestions({ ...saved, jobId: 'job3' }, null)
+    expect(loadSuggestions('job3', null)).toBeNull()
   })
 
   it('공동 편집 묶음 한도에 맞춰 순서를 지키며 나눈다', () => {
@@ -143,7 +150,7 @@ describe('작업 목록(M4-5 기준 4)', () => {
         return calls < 3 ? [view('a', 'running'), view('b', 'done', { source: 'space', spaceId: 's1' })] : [view('a', 'done'), view('b', 'done', { source: 'space', spaceId: 's1' })]
       },
     } as unknown as AiApi
-    const jobs = new AiJobs(api)
+    const jobs = new AiJobs(api, () => 'u1')
     await jobs.start({ feature: 'TEST_SUGGEST', home: { kind: 'local', homeId: 'h1' }, images: ['i'] }, { feature: 'TEST_SUGGEST', source: { kind: 'upload', inputs: ['x'] } })
     expect(jobs.requestOf('a')!.home).toEqual({ kind: 'local', homeId: 'h1' })
     await vi.advanceTimersByTimeAsync(1000)
