@@ -247,6 +247,34 @@ test('보는 집을 바꾸는 동안 고치던 메모를 지워졌다고 하지 
   await expect(item(page, '고치던 글')).toHaveCount(1)
 })
 
+test('완료 저장이 끝나고 목록이 늦게 따라와도 체크 상자가 이전 값으로 되돌아가지 않는다', async ({ page }) => {
+  const errors = await open(page)
+  await write(page, '늦게 읽히는 메모')
+  const memo = await fixed(page, '늦게 읽히는 메모')
+  const box = memo.getByLabel('완료')
+  await page.getByLabel('목록 읽기 느리게').check()
+  for (const done of [true, false]) {
+    // 저장이 끝날 때까지 프레임마다 상자 값을 적어 둔다. 잠깐이라도 이전 값으로 돌아가면 잡는다.
+    await box.evaluate((el: HTMLInputElement) => {
+      const seen: boolean[] = []
+      Object.assign(window, { seen })
+      const tick = () => { seen.push(el.checked); if (seen.length < 600) requestAnimationFrame(tick) }
+      requestAnimationFrame(tick)
+    })
+    await box.click()
+    // 저장은 끝났지만(상자가 다시 눌린다) 목록은 아직 이전 값이다. 이 사이에도 누른 값이 보여야 한다.
+    await expect(box).toBeEnabled()
+    expect(await memo.getAttribute('data-done')).toBe(done ? null : 'true')
+    expect(await box.isChecked()).toBe(done)
+    if (done) await expect(memo).toHaveAttribute('data-done', 'true')
+    else await expect(memo).not.toHaveAttribute('data-done')
+    await expect(box).toBeChecked({ checked: done })
+    const seen = await page.evaluate(() => (window as unknown as { seen: boolean[] }).seen)
+    expect(seen.slice(seen.indexOf(done))).not.toContain(!done)
+  }
+  expect(errors).toEqual([])
+})
+
 test('저장에 실패하면 쓰던 글이 남고, 다시 저장하면 한 번만 저장된다', async ({ page }) => {
   await open(page)
   await page.getByLabel('저장 실패 흉내').check()

@@ -33,8 +33,9 @@ function startScene(): Scene {
 /**
  * 저장 실패를 흉내 낸다. 읽기와 알림은 그대로 둔다.
  * 'fail'은 저장하지 않고 실패하고, 'lost'는 저장한 뒤 응답만 잃은 것처럼 실패한다.
+ * slow()가 true이면 목록 읽기가 늦게 끝난다. 저장은 끝났는데 목록이 아직 따라오지 않은 때를 만든다.
  */
-function failing(store: MemoStore, mode: () => 'fail' | 'lost' | null): MemoStore {
+function failing(store: MemoStore, mode: () => 'fail' | 'lost' | null, slow: () => boolean): MemoStore {
   const guard = <A extends unknown[], R>(f: (...args: A) => Promise<R>) => async (...args: A) => {
     const now = mode()
     if (now === 'fail') throw new MemoError('STORAGE', '흉내 낸 실패')
@@ -44,15 +45,20 @@ function failing(store: MemoStore, mode: () => 'fail' | 'lost' | null): MemoStor
   }
   return {
     ...store,
+    list: async (query) => {
+      if (slow()) await new Promise((done) => setTimeout(done, 800))
+      return store.list(query)
+    },
     create: guard(store.create), update: guard(store.update), setDone: guard(store.setDone), remove: guard(store.remove),
   }
 }
 
 let failMode: 'fail' | 'lost' | null = null
+let slowList = false
 
 function Demo() {
   const base = useMemo(() => (query.has('memory') ? createMemoryMemoStore() : createBrowserMemoStore(query.get('db') ?? undefined)), [])
-  const store = useMemo(() => failing(base, () => failMode), [base])
+  const store = useMemo(() => failing(base, () => failMode, () => slowList), [base])
   const [scene, setScene] = useState(startScene)
   const [undo, setUndo] = useState<Change[][]>([])
   const [targetKey, setTargetKey] = useState('placement:sofa')
@@ -60,10 +66,12 @@ function Demo() {
   const [y, setY] = useState(5000)
   const [fail, setFail] = useState(false)
   const [lost, setLost] = useState(false)
+  const [slow, setSlow] = useState(false)
   const [navigation, setNavigation] = useState<MemoNavigation | null>(null)
   const [filter, setFilter] = useState<MemoFilter>({})
   const [scope, setScope] = useState('')
   failMode = fail ? 'fail' : lost ? 'lost' : null
+  slowList = slow
 
   const resolve = useCallback<MemoResolver>(
     (homeId, target) => (homeId === HOME ? resolveInScene(scene, target) : undefined), [scene])
@@ -129,6 +137,7 @@ function Demo() {
           )}
           <label><input type="checkbox" checked={fail} onChange={(e) => setFail(e.target.checked)} />저장 실패 흉내</label>
           <label><input type="checkbox" checked={lost} onChange={(e) => setLost(e.target.checked)} />응답 잃음 흉내</label>
+          <label><input type="checkbox" checked={slow} onChange={(e) => setSlow(e.target.checked)} />목록 읽기 느리게</label>
         </div>
         <MemoComposer store={store} homeId={HOME} target={target} place={place} />
         <button type="button" onClick={() => void base.create({

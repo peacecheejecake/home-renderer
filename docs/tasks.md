@@ -43,6 +43,7 @@ M2와 M3의 계획은 [docs/plans](plans/README.md)에 있다.
 - 화면 문구는 한국어다.
 - 패키지 안에 `demo/`를 두고 `pnpm --filter <모듈> demo`로 띄운다. `scene-core/fixtures/home`을 보여준다. 데모는 공개 API에 포함하지 않는다.
 - Playwright의 headless Chromium으로 실제 화면을 띄워 확인하고, 자동 시험을 `test:browser` 명령으로 남긴다. 사용자의 브라우저는 쓰지 않는다.
+- WebKit에서도 돌린다. 설치된 WebKit이 Playwright 버전과 맞지 않을 수 있어 `WEBKIT=1`이나 `WEBKIT_PATH`(실행 파일)를 줄 때만 WebKit 프로젝트가 더해진다(floorplan은 늘 돈다, app은 `WEBKIT_PATH`를 주면 WebKit으로만 돈다). editor-2d와 renderer-3d는 Chromium 전용 기능(CDP 등)을 쓰는 시험이 있어 일부만 WebKit에서 돈다. Safari는 기본 설정에서 Tab이 입력 칸만 옮겨 다니므로, 키보드 시험은 WebKit에서 Option+Tab(`Alt+Tab`)으로 단추까지 옮겨 간다.
 - 데모 포트: T3·T5 5301, T4 5302, T6 5303, T7 5304, T8 5305. 리뷰어는 여기에 10을 더한 포트를 쓴다.
 
 ### T3 완료 기준 (editor-2d)

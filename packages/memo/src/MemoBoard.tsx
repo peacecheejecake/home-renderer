@@ -231,7 +231,10 @@ function MemoItem({ view, deleted, store, onNavigate, can, draft: editing, onDra
     onDraftChange(typeof next === 'function' ? next(editing) : next)
   const [confirming, setConfirming] = useState(false)
   // 저장이 끝나기 전에도 누른 대로 보인다. 실패하면 저장된 값으로 돌아가고 오류를 보인다.
-  const [doneDraft, setDoneDraft] = useState<boolean | null>(null)
+  // 저장이 끝나도 목록은 저장소를 다시 읽은 뒤에야 바뀌므로, 목록이 저장한 때(updatedAt)까지 따라올 때까지 누른 값을 보인다.
+  // 그 사이 누른 값을 놓으면 체크 상자가 잠깐 이전 값으로 되돌아간다.
+  const [doneDraft, setDoneDraft] = useState<{ done: boolean; savedAt?: number } | null>(null)
+  const pendingDone = doneDraft && !(doneDraft.savedAt !== undefined && memo.updatedAt >= doneDraft.savedAt) ? doneDraft.done : null
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const field = useId()
@@ -298,11 +301,13 @@ function MemoItem({ view, deleted, store, onNavigate, can, draft: editing, onDra
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
         {can.done ? (
           <label style={{ display: 'flex', gap: 4, alignItems: 'center', minHeight: 40 }}>
-            <input type="checkbox" checked={doneDraft ?? memo.done} disabled={busy || deleted}
+            <input type="checkbox" checked={pendingDone ?? memo.done} disabled={busy || deleted}
               onChange={(e) => {
                 const done = e.target.checked
-                setDoneDraft(done)
-                void act(() => store.setDone(memo.id, done)).then(() => setDoneDraft(null))
+                let savedAt: number | undefined
+                setDoneDraft({ done })
+                void act(async () => { savedAt = (await store.setDone(memo.id, done)).updatedAt })
+                  .then((ok) => setDoneDraft(ok && savedAt !== undefined ? { done, savedAt } : null))
               }} />
             완료
           </label>

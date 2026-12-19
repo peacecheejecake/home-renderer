@@ -34,11 +34,17 @@ const form = (page: Page) => page.locator('form.hrf-form')
 const save = (page: Page) => form(page).getByRole('button', { name: /^(저장|등록)$/ })
 const saved = (page: Page) => form(page).locator('[data-part=saved]')
 
+/**
+ * 다음 칸으로 옮기는 키. Safari(WebKit)는 기본 설정에서 Tab이 입력 칸만 옮겨 다니고,
+ * 단추까지 가려면 Option+Tab을 쓴다. Option+Tab은 입력 칸에도 가므로 같은 순서를 모두 본다.
+ */
+const tabKey = (page: Page) => page.context().browser()?.browserType().name() === 'webkit' ? 'Alt+Tab' : 'Tab'
 /** 키보드만으로 대상까지 옮겨 간다. */
 const tabTo = async (page: Page, target: Locator, max = 120) => {
+  const key = tabKey(page)
   for (let i = 0; i < max; i++) {
     if (await target.evaluate((el) => el === document.activeElement)) return
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(key)
   }
   throw new Error('키보드로 닿지 못했습니다')
 }
@@ -87,7 +93,7 @@ test('휴대폰 크기에서 키보드만으로 가구를 등록한다', async (
   await expect(f.getByLabel('종류')).toHaveValue('desk')
   await tabTo(page, f.getByLabel('너비(mm)'))
   await page.keyboard.type('1200')
-  await page.keyboard.press('Tab')
+  await page.keyboard.press(tabKey(page))
   await tabTo(page, f.getByLabel('깊이(mm)'))
   await page.keyboard.type('600')
   await tabTo(page, f.getByLabel('높이(mm)'))
@@ -485,7 +491,7 @@ test('사진 여러 장을 묶고 대표를 고르고, 사진을 보면서 치�
   await dialog.getByLabel('높이(px)').fill('276')
   // 초점이 대화상자 밖으로 빠지지 않는다.
   for (let i = 0; i < 12; i++) {
-    await page.keyboard.press('Tab')
+    await page.keyboard.press(tabKey(page))
     expect(await dialog.evaluate((el) => el.contains(document.activeElement))).toBe(true)
   }
   await dialog.getByRole('button', { name: '자르기' }).click()
