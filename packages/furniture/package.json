@@ -27,6 +27,7 @@
     "vitest": { "optional": true }
   },
   "devDependencies": {
+    "@home-renderer/ai": "workspace:*",
     "@home-renderer/platform": "workspace:*",
     "@playwright/test": "1.64.0",
     "@types/node": "^24.0.0",
