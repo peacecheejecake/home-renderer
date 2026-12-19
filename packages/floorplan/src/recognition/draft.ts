@@ -1,6 +1,6 @@
 import {
   MIN_OPENING_WIDTH, SceneError, TOLERANCE, computeTopology, createSceneSuggestions, distance, distanceToSegment, faceContains,
-  freeSpans, reviewSceneSuggestions, roomRegions, underlaySchema, underlayToPlan,
+  cleanText, cutText, freeSpans, reviewSceneSuggestions, roomRegions, underlaySchema, underlayToPlan,
   type Face, type Fixture, type Opening, type Point, type Room, type Scene, type SceneSuggestions, type SuggestionDraft,
   type Underlay, type Wall,
 } from '@home-renderer/scene-core'
@@ -8,7 +8,7 @@ import { checkChains, type ChainOptions, type ChainResult } from './chains.ts'
 import { displayRoomName, matchRoomName, roomTypeOfFixture } from './rooms.ts'
 import {
   FLOORPLAN_RESPONSE_VERSION,
-  type DimensionReading, type FixtureSymbol, type FloorplanResponse, type ImageSize,
+  RECOGNITION_LIMITS, type DimensionReading, type FixtureSymbol, type FloorplanResponse, type ImageSize,
 } from './response.ts'
 import { estimateScale, type ScaleOptions } from './scale.ts'
 import { fixWalls, type AxisGuide, type DraftWall, type WallOptions } from './walls.ts'
@@ -135,7 +135,8 @@ export function draftFloorplan(input: DraftInput): FloorplanDraft {
   if (!level || !Object.hasOwn(scene.levels, levelId)) throw new SceneError('NOT_FOUND', `층 ${levelId}가 없습니다`)
   const current = level.underlay
   if (!current) throw new SceneError('NOT_FOUND', '평면도 배경을 먼저 깔아 주세요')
-  const response = toUnderlayPixels(input.response, input.image, current)
+  // 읽은 글자는 알림 문장, 근거, 방 이름으로 사용자에게 보인다. 숨은·방향 문자를 처음 한 번 지운다.
+  const response = cleanReadText(toUnderlayPixels(input.response, input.image, current))
   const notices: FloorplanNotice[] = []
   const drafts: SuggestionDraft[] = []
 
@@ -170,7 +171,7 @@ export function draftFloorplan(input: DraftInput): FloorplanDraft {
       // 맞추지 않은 배경의 축척은 깔 때 넣은 어림값이라 '직접 정한 값'으로 다루지 않는다(기본으로 고른 상태).
       type: 'update', id: 'scale', kind: 'levels', target: levelId, field: 'underlay', value: underlay, assumed: true,
       source: 'document', confidence: median(used.map((d) => d.confidence)),
-      evidence: { imageId: current.imageId, text: used.map((d) => d.text).join(', ').slice(0, 1000) },
+      evidence: { imageId: current.imageId, text: cutText(used.map((d) => d.text).join(', '), 1000) },
     })
   }
   const mismatched = new Map((estimate.ok ? estimate.mismatches : []).map((m) => [m.id, m]))
@@ -316,6 +317,16 @@ const wallThickness = (mm: number) => Math.min(1000, Math.max(50, Math.round(mm 
 const boxRegion = (b: { x: number; y: number; width: number; height: number }): Point[] => [
   { x: b.x, y: b.y }, { x: b.x + b.width, y: b.y }, { x: b.x + b.width, y: b.y + b.height }, { x: b.x, y: b.y + b.height },
 ]
+
+/** 응답의 읽은 글자(치수, 방 이름)를 한 줄 글로 정리한다. 남는 글자가 없으면 빈 문자열이다. */
+function cleanReadText(response: FloorplanResponse): FloorplanResponse {
+  const clean = (text: string) => cleanText(text, RECOGNITION_LIMITS.text) ?? ''
+  return {
+    ...response,
+    dimensions: response.dimensions.map((d) => ({ ...d, text: clean(d.text) })),
+    rooms: response.rooms.map((r) => ({ ...r, text: clean(r.text) })),
+  }
+}
 
 /** 응답 좌표를 배경 이미지의 픽셀 좌표로 늘린다. 축마다 따로 늘린다. */
 function toUnderlayPixels(response: FloorplanResponse, image: ImageSize, underlay: Underlay): FloorplanResponse {
@@ -496,10 +507,11 @@ function placeRooms(
       const region = existingRegions.get(room.id)
       return region ? faceContains(region, anchor) : false
     }) ?? (face && existingRooms.find((room) => faceContains(face, room.anchor)))
+    const name = displayRoomName(r.text) || ROOM_TYPE_NAMES[type]
     const claim = existing?.id ?? face ?? `label-${i}`
     const kept = claimed.get(claim)
     if (kept !== undefined) {
-      notices.push({ code: 'ROOM_DUPLICATE', room: i, kept, message: `'${r.text}'는 같은 방의 다른 이름이라 쓰지 않았습니다.` })
+      notices.push({ code: 'ROOM_DUPLICATE', room: i, kept, message: `'${name}'는 같은 방의 다른 이름이라 쓰지 않았습니다.` })
       continue
     }
     claimed.set(claim, i)
@@ -508,13 +520,12 @@ function placeRooms(
       confidence *= factor
       notices.push({
         code: 'ROOM_FIXTURE_CONFLICT', room: i, fixtureTypes: hints,
-        message: `'${r.text}' 안의 설비 기호(${hints.map((t) => ROOM_TYPE_NAMES[t]).join(', ')})와 맞지 않아 신뢰도를 낮췄습니다.`,
+        message: `'${name}' 안의 설비 기호(${hints.map((t) => ROOM_TYPE_NAMES[t]).join(', ')})와 맞지 않아 신뢰도를 낮췄습니다.`,
       })
     }
     if (!face && !existing) {
-      notices.push({ code: 'ROOM_NOT_CLOSED', room: i, message: `'${r.text}' 둘레의 벽이 닫히지 않았습니다.` })
+      notices.push({ code: 'ROOM_NOT_CLOSED', room: i, message: `'${name}' 둘레의 벽이 닫히지 않았습니다.` })
     }
-    const name = displayRoomName(r.text) || ROOM_TYPE_NAMES[type]
     const made = { source: 'ai' as const, confidence, evidence: { imageId, region: [r.at], text: r.text } }
     if (existing) {
       drafts.push(

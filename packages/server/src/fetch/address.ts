@@ -104,3 +104,66 @@ export function literalAddress(hostname: string): string | null {
   const bare = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname
   return isIPv4(bare) || isIPv6(bare) ? bare : null
 }
+
+/**
+ * 운영자가 따로 막는 주소 목록(HOME_RENDERER_FETCH_DENY). 공인 주소라도 거절한다.
+ * 집 컴퓨터 서버에서 공유기의 WAN 주소(서버 자신의 공인 주소)로 가는 요청을 막으려고 둔다.
+ * 공유기가 NAT 루프백을 하면 WAN 주소로 들어온 요청이 공유기 관리 화면이나 이 서버로 돌아온다.
+ */
+export interface AddressDenyList {
+  /** 설정에 적은 그대로의 항목(로그·오류 문장용) */
+  readonly entries: readonly string[]
+  readonly v4: readonly (readonly [number[], number])[]
+  readonly v6: readonly (readonly [number[], number])[]
+}
+
+export const EMPTY_DENY_LIST: AddressDenyList = { entries: [], v4: [], v6: [] }
+
+/**
+ * 쉼표나 공백으로 가른 IP 주소 또는 CIDR 목록을 읽는다(예: `203.0.113.7, 2001:db8::/48`).
+ * 잘못된 항목이 있으면 그 항목을 담아 Error를 던진다. 빈 글이면 빈 목록이다.
+ */
+export function parseDenyList(text: string): AddressDenyList {
+  const entries = text.split(/[\s,]+/).filter((e) => e !== '')
+  const v4: [number[], number][] = []
+  const v6: [number[], number][] = []
+  for (const entry of entries) {
+    const slash = entry.indexOf('/')
+    const address = slash < 0 ? entry : entry.slice(0, slash)
+    const lengthText = slash < 0 ? null : entry.slice(slash + 1)
+    const family = isIPv4(address) ? 4 : isIPv6(address) && !address.includes('%') ? 6 : 0
+    const max = family === 4 ? 32 : 128
+    const length = lengthText === null ? max : /^\d{1,3}$/.test(lengthText) ? Number(lengthText) : NaN
+    // /0은 바깥 전체를 막아 기능을 쓸 수 없게 하므로 실수로 보고 받지 않는다.
+    if (family === 0 || !(length >= 1 && length <= max)) throw new Error(`IP 주소나 CIDR가 아니다: ${entry}`)
+    if (family === 4) {
+      v4.push([ipv4Bytes(address), length])
+      continue
+    }
+    const bytes = ipv6Bytes(address)
+    // 사상 IPv6(::ffff:a.b.c.d)로 적은 항목은 안의 IPv4로 막는다. v6 목록에만 두면 IPv4 주소로 가는 요청을 막지 못한다.
+    if (length >= 96 && isMapped(bytes)) {
+      // ::ffff:0:0/96은 IPv4 전체(/0과 같다)라 받지 않는다.
+      if (length === 96) throw new Error(`IP 주소나 CIDR가 아니다: ${entry}`)
+      v4.push([bytes.slice(12), length - 96])
+    }
+    else v6.push([bytes, length])
+  }
+  return { entries, v4, v6 }
+}
+
+/** IPv4 사상 IPv6(::ffff:0:0/96)인지 */
+function isMapped(bytes: readonly number[]): boolean {
+  return bytes.slice(0, 10).every((b) => b === 0) && bytes[10] === 255 && bytes[11] === 255
+}
+
+/** 운영자가 막은 주소인지. IPv4 사상 IPv6(::ffff:a.b.c.d)는 안의 IPv4로도 본다. */
+export function isDeniedAddress(address: string, deny: AddressDenyList): boolean {
+  if (isIPv4(address)) return deny.v4.some(([prefix, length]) => inPrefix(ipv4Bytes(address), prefix, length))
+  if (isIPv6(address)) {
+    const bytes = ipv6Bytes(address)
+    if (deny.v6.some(([prefix, length]) => inPrefix(bytes, prefix, length))) return true
+    return isMapped(bytes) && deny.v4.some(([prefix, length]) => inPrefix(bytes.slice(12), prefix, length))
+  }
+  return false
+}

@@ -4,7 +4,7 @@ import { connect as netConnect, isIP, type Socket } from 'node:net'
 import { connect as tlsConnect } from 'node:tls'
 import type { Transform } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
-import { isInternalHostname, isPublicAddress, literalAddress } from './address.ts'
+import { EMPTY_DENY_LIST, isDeniedAddress, isInternalHostname, isPublicAddress, literalAddress, type AddressDenyList } from './address.ts'
 
 /**
  * 바깥 주소를 안전하게 가져오기(계획 M4 2.9). 상품 주소 가져오기(M4-12)만 쓴다.
@@ -83,6 +83,8 @@ export interface FetchedResponse {
 
 export interface SafeFetcherOptions {
   resolve?: Resolver
+  /** 공인 주소라도 거절할 주소(HOME_RENDERER_FETCH_DENY). 주소 글, 이름 풀기의 답, 넘겨준 곳 모두에 적용한다. */
+  deny?: AddressDenyList
   /**
    * 시험 전용: 검사를 통과한 주소 대신 실제로 연결할 곳. 검사는 그대로 한 뒤 연결만 이 기기의 가짜 서버로 돌린다.
    * 운영 설정에서는 주지 않는다(main.ts).
@@ -172,12 +174,17 @@ function decoderFor(encoding: string): Transform | null | 'unknown' {
 
 export function createSafeFetcher(options: SafeFetcherOptions = {}): SafeFetcher {
   const resolve = options.resolve ?? systemResolver
+  const deny = options.deny ?? EMPTY_DENY_LIST
+  const allowed = (address: string) => isPublicAddress(address) && !isDeniedAddress(address, deny)
   const userAgent = options.userAgent ?? DEFAULT_USER_AGENT
 
   /** 이름을 풀어 검사한다. 답 가운데 하나라도 바깥이 아니면 거절한다(섞인 답으로 내부를 고르게 하는 것을 막는다). */
   async function addressOf(checked: CheckedUrl): Promise<string> {
     const literal = literalAddress(checked.hostname)
-    if (literal !== null) return literal
+    if (literal !== null) {
+      if (!allowed(literal)) throw new FetchRefused('ADDRESS')
+      return literal
+    }
     let answers: readonly { address: string; family: number }[]
     try {
       answers = await resolve(checked.hostname)
@@ -185,7 +192,7 @@ export function createSafeFetcher(options: SafeFetcherOptions = {}): SafeFetcher
       throw new FetchRefused('DNS')
     }
     if (answers.length === 0) throw new FetchRefused('DNS')
-    if (answers.some((a) => !isPublicAddress(a.address))) throw new FetchRefused('ADDRESS')
+    if (answers.some((a) => !allowed(a.address))) throw new FetchRefused('ADDRESS')
     return answers[0]!.address
   }
 

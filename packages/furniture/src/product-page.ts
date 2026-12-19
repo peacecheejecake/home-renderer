@@ -1,3 +1,4 @@
+import { cleanText, cutText } from '@home-renderer/scene-core'
 import { MAX_LENGTH, LIBRARY_LIMITS, axes, createItem, type Axis } from './model.ts'
 import { createLibrarySuggestions, type LibrarySuggestionDraft } from './suggestions.ts'
 import { parseLength } from './units.ts'
@@ -40,21 +41,12 @@ const MAX_META_TAGS = 2000
 const MAX_NODES = 5000
 const MAX_DEPTH = 8
 
-/** 제어 문자(줄바꿈 제외), 방향 문자, 폭 없는 문자. 이름이 다르게 보이거나 글이 뒤집혀 보이는 것을 막는다. */
-// eslint-disable-next-line no-control-regex
-const HIDDEN = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb]/g
-
-/** 코드 포인트 기준으로 자른다(써러게이트 짝을 가르지 않는다). */
-function cut(value: string, max: number): string {
-  const points = Array.from(value)
-  return points.length <= max ? value : `${points.slice(0, max - 1).join('')}…`
-}
-
-/** 한 줄 글로 정리한다. 비면 undefined */
+/**
+ * 한 줄 글로 정리한다. 비면 undefined. 정리 규칙(제어·방향·숨은 문자 제거, 코드 포인트 기준 자르기)은
+ * 평면도와 함께 쓰는 scene-core의 cleanText에 있다.
+ */
 export function cleanLine(value: unknown, max: number = LIBRARY_LIMITS.text): string | undefined {
-  if (typeof value !== 'string' && typeof value !== 'number') return undefined
-  const text = String(value).normalize('NFC').replace(HIDDEN, ' ').replace(/\s+/g, ' ').trim()
-  return text === '' ? undefined : cut(text, max)
+  return cleanText(value, max)
 }
 
 const NAMED: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' }
@@ -494,7 +486,7 @@ export function productPageDrafts(meta: ProductMetadata, sourceUrl: string): Lib
     meta.description && `설명: ${meta.description}`,
     link && `출처: ${link}`,
   ].filter((l): l is string => typeof l === 'string')
-  if (lines.length > 0) add('note', cut(lines.join('\n'), LIBRARY_LIMITS.note))
+  if (lines.length > 0) add('note', cutText(lines.join('\n'), LIBRARY_LIMITS.note))
 
   // 새 항목에 넣어 보아 형식에 맞는 것만 남긴다. 앱은 지금 항목으로 다시 묶어 사용자 값 보호를 받는다.
   const blank = createItem({ id: 'product-page', name: '가져온 가구' })

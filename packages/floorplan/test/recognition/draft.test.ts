@@ -298,6 +298,40 @@ describe('방 (RM-4, 기준 5)', () => {
     expect(Object.keys(applied.scene.openings).sort()).toEqual(['d', 's.opening-1'])
     expect(validateScene(applied.scene).filter((i) => i.severity === 'error')).toEqual([])
   })
+
+  it('읽은 방 이름의 숨은·방향 문자를 지우고 방 이름, 근거, 알림 문장에 정리한 글을 쓴다', () => {
+    // 도면 글자에 방향 문자(U+202E)와 폭 없는 문자, 태그 문자를 섞어 '실침'처럼 보이게 하는 경우
+    const tags = String.fromCodePoint(0xe0049, 0xe0067)
+    const text = '\u202e침\u200b실\u3164 2' + tags
+    const toilet = { kind: 'toilet' as const, box: { x: 120, y: 120, width: 40, height: 60 }, confidence: 0.7 }
+    const result = draft(sceneWith(), room({ fixtures: [toilet], rooms: [{ text, at: { x: 300, y: 250 }, type: 'other', confidence: 0.8 }] }))
+    const made = result.suggestions.items.find((i) => i.kind === 'rooms')!
+    // 정리한 글로 사전을 찾아 침실이 된다.
+    expect(made).toMatchObject({ entity: { name: '침실 2', type: 'bedroom' }, evidence: { text: '침실 2' } })
+    const notice = result.notices.find((n) => n.code === 'ROOM_FIXTURE_CONFLICT')!
+    expect(notice.message).toContain("'침실 2' 안의")
+    const unclosed = draft(sceneWith(), room({ rooms: [{ text: '현관\u202e\u2066', at: { x: 700, y: 250 }, type: 'entrance', confidence: 0.9 }] }))
+    expect(unclosed.notices.find((n) => n.code === 'ROOM_NOT_CLOSED')!.message).toBe("'현관' 둘레의 벽이 닫히지 않았습니다.")
+  })
+
+  it('숨은 글자뿐인 방 이름은 종류 이름으로 대신하고, 긴 이름은 코드 포인트 기준 50자로 자른다', () => {
+    const blank = draft(sceneWith(), room({ rooms: [{ text: '\u3164\u115f\uffa0', at: { x: 300, y: 250 }, type: 'study', confidence: 0.6 }] }))
+    expect(blank.suggestions.items.find((i) => i.kind === 'rooms')).toMatchObject({ entity: { name: '서재', type: 'study' } })
+    const long = draft(sceneWith(), room({ rooms: [{ text: '가'.repeat(49) + '😀😀', at: { x: 300, y: 250 }, type: 'other', confidence: 0.6 }] }))
+    const made = long.suggestions.items.find((i) => i.kind === 'rooms')!
+    const name = String(made.type === 'add' ? made.entity.name : '')
+    expect(Array.from(name)).toHaveLength(50)
+    expect(/\p{Cs}/u.test(name)).toBe(false)
+  })
+
+  it('읽은 치수 글의 숨은·방향 문자를 지우고 알림 문장, 치수 목록, 축척 근거에 정리한 글을 쓴다', () => {
+    const dims = room().dimensions.map((d) => ({ ...d, text: `\u202e${d.text}\u200b` }))
+    const response = room({ dimensions: [...dims, { ...dims[0]!, id: 'bad', text: '45\u202e00\u2066', valueMm: 4500 }] })
+    const result = draft(sceneWith(), response)
+    expect(result.notices.find((n) => n.code === 'DIMENSION_MISMATCH')!.message).toContain("치수 '4500'가")
+    expect(result.dimensions.map((d) => d.text)).toEqual(['4000', '3000', '4000', '4500'])
+    expect(result.suggestions.items.find((i) => i.id === 'scale')!.evidence).toMatchObject({ text: '4000, 3000, 4000' })
+  })
 })
 
 describe('설비', () => {

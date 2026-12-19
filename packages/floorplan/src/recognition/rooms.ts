@@ -1,4 +1,4 @@
-import type { Room } from '@home-renderer/scene-core'
+import { cleanText, type Room } from '@home-renderer/scene-core'
 import type { FixtureSymbol } from './response.ts'
 
 type RoomType = Room['type']
@@ -64,5 +64,8 @@ export function roomTypeOfFixture(symbol: FixtureSymbol): RoomType | null {
   }
 }
 
-/** 방 이름으로 보일 글자: 앞뒤 공백을 지우고 사이 공백을 하나로 */
-export const displayRoomName = (text: string) => text.trim().replace(/\s+/g, ' ').slice(0, 50)
+/**
+ * 방 이름으로 보일 글자: 제어·방향·숨은 문자를 지우고 공백을 하나로, 50자(코드 포인트)까지.
+ * 글자는 AI가 도면에서 읽은 것이라 바깥에서 온 글로 다룬다. 남는 글자가 없으면 빈 문자열.
+ */
+export const displayRoomName = (text: string) => cleanText(text, 50) ?? ''

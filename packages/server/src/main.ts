@@ -103,7 +103,7 @@ const ai = new AiService({
 // 개발 설정에서 HOME_RENDERER_PRODUCT_IMPORT_FAKE=1이면 어디에도 연결하지 않는 가짜 쇼핑몰을 쓴다(앱 브라우저 시험, M4-12b).
 const fakeShop = config.env === 'development' && process.env.HOME_RENDERER_PRODUCT_IMPORT_FAKE === '1' ? await import('./fetch/testing.ts') : null
 const imports = new ProductImportService({
-  db: store.db, images: storage.images, fetcher: fakeShop ? fakeShop.fakeShopFetcher() : createSafeFetcher(), enabled: importConfig.enabled, disk, log,
+  db: store.db, images: storage.images, fetcher: fakeShop ? fakeShop.fakeShopFetcher() : createSafeFetcher({ deny: importConfig.deny }), enabled: importConfig.enabled, disk, log,
 })
 // 가짜 로그인에서만 로그인 요청 한도(기본 분당 30)를 바꾼다. 브라우저 시험은 서버 하나에 짧은 사이 여러 번 로그인한다.
 // 가짜 로그인은 운영에서 켤 수 없으므로 운영의 한도는 늘 기본값이다.
@@ -165,7 +165,7 @@ setInterval(checkOps, 10 * 60 * 1000).unref()
 const address = await app.listen()
 const warning = proxyWarning(config)
 if (warning) log('config.warning', { message: warning })
-log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release, ai: fakeAi ? 'fake' : aiConfig.apiKey ? 'on' : 'off', productImport: importConfig.enabled ? 'on' : 'off' })
+log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release, ai: fakeAi ? 'fake' : aiConfig.apiKey ? 'on' : 'off', productImport: importConfig.enabled ? 'on' : 'off', fetchDeny: importConfig.deny.entries.length })
 
 let stopping = false
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

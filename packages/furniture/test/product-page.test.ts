@@ -78,7 +78,8 @@ describe('Open Graph와 제목', () => {
 
 describe('글 정리(페이지 글은 자료다)', () => {
   it('제어·방향·폭 없는 문자를 지우고 길이를 자른다', () => {
-    expect(cleanLine('a\u202Eb\u200Bc\u0000d\u2066e')).toBe('a b c d e')
+    // 제어 문자는 공백으로, 방향·폭 없는 문자는 지운다.
+    expect(cleanLine('a\u202Eb\u200Bc\u0000d\u2066e')).toBe('abc de')
     const long = '가'.repeat(500)
     expect(Array.from(cleanLine(long)!)).toHaveLength(100)
     expect(cleanLine('😀'.repeat(200))!.endsWith('…')).toBe(true)
