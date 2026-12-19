@@ -99,6 +99,8 @@ export function createWithdrawals(db: DatabaseSync, options: WithdrawalOptions) 
       'DELETE FROM ai_inputs WHERE user_id = ?',
       'UPDATE ai_ledger SET user_id = NULL WHERE user_id = ?',
       'UPDATE ai_reservations SET user_id = NULL WHERE user_id = ?',
+      // 상품 주소 가져오기 기록(M4-12): 도메인과 결과 코드뿐이지만 사람과 이어져 있어 지운다.
+      'DELETE FROM product_imports WHERE user_id = ?',
     ].map((sql) => db.prepare(sql)),
     eraseUser: db.prepare(`UPDATE users SET provider = NULL, subject = NULL, email = NULL, name = NULL, deleted_at = ?
       WHERE id = ? AND deleted_at IS NULL`),

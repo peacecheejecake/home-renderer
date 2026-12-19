@@ -34,6 +34,7 @@ const token = (userId: string) => createAgentTokenStore(h.store.db).create(userI
 const USER_TABLES = [
   'members', 'share_joins', 'share_blocks', 'agent_tokens', 'agent_requests', 'library_items', 'library_images',
   'space_moves', 'sessions', 'user_withdrawals', 'ai_jobs', 'ai_inputs', 'ai_ledger', 'ai_reservations',
+  'product_imports',
 ]
 
 /** 정리가 지워야 하는 개인 행을 표마다 하나씩 넣는다. sole은 혼자 소유한 공간, shared는 남의 공간이다 */
@@ -61,6 +62,8 @@ function seedPersonalRows(userId: string, sole: string, shared: string) {
   db.prepare(`INSERT INTO ai_ledger (job_id, user_id, feature, model, calls, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens,
     cost_micro, uncertain, price_version, at) VALUES ('job-shared', ?, 'TEST', 'm', 1, 1, 1, 0, 0, 123, 0, 'v', 1)`).run(userId)
   db.prepare(`INSERT INTO ai_reservations (job_id, user_id, feature, model, micro, created_at) VALUES ('job-x', ?, 'TEST', 'm', 7, 1)`).run(userId)
+  // 상품 주소 가져오기 기록(M4-12)
+  db.prepare(`INSERT INTO product_imports (user_id, kind, domain, result, at) VALUES (?, 'import', 'shop.example', 'OK_JSON_LD', 1)`).run(userId)
 }
 
 /** DB의 모든 표를 문자열로 */

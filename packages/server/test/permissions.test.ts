@@ -30,6 +30,9 @@ import { createMemoryAiInputFiles } from '../src/ai/inputs.ts'
 import { aiRoutes } from '../src/ai/routes.ts'
 import { AiService } from '../src/ai/service.ts'
 import { answeringTransport, testPointsFeature } from '../src/ai/testing.ts'
+import { createSafeFetcher } from '../src/fetch/fetcher.ts'
+import { productImportRoutes } from '../src/fetch/routes.ts'
+import { ProductImportService } from '../src/fetch/service.ts'
 
 type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
 const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
@@ -384,6 +387,11 @@ const TABLE: Record<string, Case> = {
     access: { kind: 'signedIn' }, request: async (_s, ids, who) => ({ path: `/api/ai/jobs/${await aiJob(ids, who)}` }), expect: signedIn,
   },
   'GET /api/ai/usage': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/ai/usage' }), expect: signedIn },
+  // 상품 주소 가져오기(M4-12). 로그인한 사람의 라이브러리에 넣으므로 공간에 매이지 않는다.
+  // 시험에서는 바깥에 나가지 않도록 형식에서 거절되는 주소(내부 주소)를 보낸다. 처리기까지 가면 400 INVALID_URL이다.
+  'POST /api/library/import': {
+    access: { kind: 'signedIn' }, request: () => ({ path: '/api/library/import', json: { url: 'http://127.0.0.1/' } }), expect: signedIn,
+  },
 }
 
 /** 그 사람의 분석 입력을 하나 올린다(M4-3). 로그인하지 않은 사람이면 소유자의 것 */
@@ -530,8 +538,14 @@ beforeEach(async () => {
         loginProvider: 'fake', features: new AiFeatureRegistry([testPointsFeature]), transport: answeringTransport(), now,
       })
       const aiPart = aiRoutes({ ai })
+      const imports = new ProductImportService({
+        db: store.db, images: { upload: (...a) => h.storage.images.upload(...a) }, enabled: true, now,
+        // 이름 풀기를 부르면 실패하게 한다. 이 표의 요청은 형식 검사에서 끝난다.
+        fetcher: createSafeFetcher({ resolve: () => Promise.reject(new Error('시험에서는 이름을 풀지 않는다')) }),
+      })
       return (deps) => [
         ...historyPart(deps), ...share(deps), ...movePart(deps), ...agents.routes(deps), ...spaceNameRoutes({ db: store.db }), ...aiPart,
+        ...productImportRoutes({ imports }),
       ]
     },
   })
