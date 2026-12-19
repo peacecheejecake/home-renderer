@@ -94,8 +94,9 @@ export const buildPlan = (scene: Scene, levelId: string): Plan => ({
   ...planObjects(scene, levelId),
 })
 
-export function planBounds(plan: Plan, underlay: Underlay | null): Bounds | null {
+export function planBounds(plan: Plan, underlay: Underlay | null, extra: readonly Point[] = []): Bounds | null {
   const points = [
+    ...extra,
     ...plan.walls.flatMap((w) => w.pieces.flat()),
     ...plan.dividers.flatMap((d) => [d.start, d.end]),
     ...plan.stack.flatMap((item) => [

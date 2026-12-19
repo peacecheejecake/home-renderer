@@ -1,6 +1,8 @@
-import { findEntity, type ElementRef, type Scene, type Selection } from '@home-renderer/scene-core'
+import { findEntity, type ElementRef, type Emphasis, type EmphasisGhost, type Scene, type Selection } from '@home-renderer/scene-core'
 import { createContext, use, useId, useMemo, useRef, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import type { PlanViewport } from './camera.ts'
+import { EmphasisDrawing, EmphasisPatterns, EmphasisPoints } from './Emphasis.tsx'
+import { emphasisMarks, ghostPoints } from './emphasis.ts'
 import { hitTest } from './hit.ts'
 import { bodyLabelSources, labelSources, placeLabels, type LabelSource } from './labels.ts'
 import { Labels, OpenRooms, PlanDrawing, PlanSpace as Space, SelectionDrawing, UnderlayLayer } from './PlanDrawing.tsx'
@@ -67,6 +69,16 @@ export interface PlanViewProps {
    * 가구 100개에서 한 프레임을 넘기므로(M2-7 리뷰) 매 프레임 구하지 않는다. 물체의 이름표는 그대로 따라 움직인다.
    */
   holdRoomLabels?: boolean | undefined
+  /**
+   * 지금 장면의 요소를 읽기 전용으로 강조한다(비교의 추가·변경·이동, 인식의 신뢰도 낮음). 장면은 바뀌지 않으며
+   * 누르기와 편집은 아래 요소에 그대로 간다. 다른 층의 요소나 장면에 없는 요소는 그리지 않는다.
+   */
+  emphasis?: readonly Emphasis[] | undefined
+  /**
+   * 지금 장면에 없는 요소(지워진 것, 옮기기 전 자리)를 유령으로 그린다. 고를 수 없고 편집 도구도 잡지 않는다.
+   * 문·창은 같은 목록에 그 벽의 옛 모습이 있으면 그 위에, 없으면 지금 벽 위에 그린다.
+   */
+  ghosts?: readonly EmphasisGhost[] | undefined
   ref?: Ref<ViewportHandle> | undefined
 }
 
@@ -95,6 +107,7 @@ const REACH = { mouse: 6, pen: 6, touch: 10, keyboard: 6 }
 
 export function PlanView({
   scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref, insetTop, settle, controls, holdRoomLabels = false,
+  emphasis, ghosts,
   hint = '방향키 이동, +/- 확대·축소, 0 전체 보기, Enter 선택, Esc 선택 해제',
 }: PlanViewProps) {
   const plan = usePlan(scene, levelId)
@@ -110,7 +123,10 @@ export function PlanView({
   const underlay = findEntity(scene, 'levels', levelId)?.underlay
   const url = underlay && underlayOpacity > 0 ? underlayUrl?.(underlay.imageId) : null
   const shown = underlay && url ? underlay : null
-  const bounds = useMemo(() => planBounds(plan, shown), [plan, shown])
+  const marks = useMemo(() => emphasisMarks(plan, scene, levelId, emphasis, ghosts), [plan, scene.walls, levelId, emphasis, ghosts])
+  // 지워진 요소도 전체 보기에 들어오게 한다.
+  const ghostBounds = useMemo(() => ghostPoints(marks), [marks])
+  const bounds = useMemo(() => planBounds(plan, shown, ghostBounds), [plan, shown, ghostBounds])
 
   const extend = (event: InputEvent): PlanPointerEvent => ({
     ...event,
@@ -137,6 +153,8 @@ export function PlanView({
   }
   const name = selection && elementName(scene, selection)
   const drawingId = useId()
+  // 무늬의 id는 url(#...) 안에 쓰므로 useId의 특수 문자를 뺀다. 두 평면도를 나란히 띄워도 겹치지 않는다.
+  const patternPrefix = `hr2d-pattern-${useId().replace(/[^\w-]/g, '')}`
 
   return (
     <Viewport ref={ref} label="평면도" resetKey={levelId} bounds={bounds} holdBounds handler={handler}
@@ -144,12 +162,15 @@ export function PlanView({
       hint={hint} settle={settle} controls={controls} {...(insetTop !== undefined && { insetTop })}>
       {(view) => (
         <>
+          <EmphasisPatterns prefix={patternPrefix} marks={marks} scale={view.scale} />
           <Space view={view} id={drawingId}>
             {shown && <UnderlayLayer underlay={shown} url={url!} opacity={Math.min(1, underlayOpacity)} />}
             <PlanDrawing plan={plan} translucent={shown !== null} />
+            <EmphasisDrawing marks={marks} prefix={patternPrefix} />
             <SelectionDrawing plan={plan} selection={selection} />
           </Space>
           <OpenRooms plan={plan} selection={selection} view={view} />
+          <EmphasisPoints marks={marks} view={view} />
           <Labels labels={placeLabels(sources, view)} selection={selection} />
           <ViewContext value={view}><DrawingIdContext value={drawingId}><PlanContext value={plan}>{children}</PlanContext></DrawingIdContext></ViewContext>
         </>

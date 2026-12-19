@@ -1,11 +1,26 @@
-import type { Point, Selection, Viewpoint } from '@home-renderer/scene-core'
-import { StrictMode, useEffect, useState } from 'react'
+import type { Emphasis, EmphasisGhost, Point, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
+import { Profiler, StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Minimap, PlanSpace, PlanView, usePlanViewport, type PlanTool } from '../src/index.ts'
 import { EditorDemo } from './EditorDemo.tsx'
+import { compare, crowded, rearranged, uncertain } from './emphasis.ts'
 import { add, scenes, underlayImage } from './scenes.ts'
 
 const query = new URLSearchParams(location.search)
+
+/** 강조 예시. 비교는 고친 배치안을 원래 장면과, 신뢰도는 인식 결과(M4-7)처럼 일부를 표시한다. */
+type Marking = 'none' | 'compare' | 'uncertain' | 'many'
+const markings: Record<Marking, { label: string; make(): { scene: Scene; emphasis: Emphasis[]; ghosts: EmphasisGhost[] } }> = {
+  none: { label: '없음', make: () => ({ scene: scenes.furnished!(), emphasis: [], ghosts: [] }) },
+  compare: { label: '비교', make: () => { const scene = rearranged(); return { scene, ...compare(scenes.furnished!(), scene) } } },
+  uncertain: { label: '신뢰도 낮음', make: () => ({ scene: scenes.furnished!(), emphasis: uncertain, ghosts: [] }) },
+  many: { label: '가구 100개', make: () => { const { before, after } = crowded(); return { scene: after, ...compare(before, after) } } },
+}
+const NONE: never[] = []
+
+/** 시험이 화면 조작 중 평면도를 다시 그린 시간을 읽는다(개발용 React라 실제보다 느리다). */
+const renders: number[] = []
+;(window as unknown as { renders: number[] }).renders = renders
 
 /** 도구가 화면 위에 그림을 얹는 예. 끌면 사각형을 그리고, 누르면 점을 찍는다. */
 function Sketch({ box, dots }: { box: [Point, Point] | null; dots: Point[] }) {
@@ -40,6 +55,7 @@ function Demo() {
   const [box, setBox] = useState<[Point, Point] | null>(null)
   const [dots, setDots] = useState<Point[]>([])
   const [log, setLog] = useState('')
+  const [marking, setMarking] = useState<{ emphasis: Emphasis[]; ghosts: EmphasisGhost[] }>({ emphasis: NONE, ghosts: NONE })
 
   // 미니맵의 버튼이 아니라 앱이 속성으로 전체 화면을 여는 경우
   useEffect(() => {
@@ -84,6 +100,7 @@ function Demo() {
           <select value={name} onChange={(e) => {
             setName(e.target.value)
             setScene(scenes[e.target.value]!())
+            setMarking({ emphasis: NONE, ghosts: NONE })
             setSelection(null)
           }}>
             {Object.keys(scenes).map((key) => <option key={key}>{key}</option>)}
@@ -103,15 +120,28 @@ function Demo() {
           levelId: 'level-1', name: '먼 가구', rotation: 0, position: { x: 15_000, y: 12_000, elevation: 0 },
           size: { width: 1000, depth: 1000, height: 500 }, item: { type: 'furniture', variantVersionId: 'demo' },
         }))}>멀리 추가</button>
+        <label>강조
+          <select data-testid="marking" defaultValue="none" onChange={(e) => {
+            const made = markings[e.target.value as Marking].make()
+            setScene(made.scene)
+            setMarking({ emphasis: made.emphasis, ghosts: made.ghosts })
+            setSelection(null)
+          }}>
+            {Object.entries(markings).map(([key, { label }]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
         <output data-testid="selection">{selection ? `${selection.kind}:${selection.id}` : '선택 없음'}</output>
         <output data-testid="viewpoint">{Math.round(viewpoint.position.x)},{Math.round(viewpoint.position.y)}</output>
         <output data-testid="log">{log}</output>
       </div>
       <div className="stage">
-        <PlanView scene={scene} levelId="level-1" selection={selection} onSelect={setSelection}
-          underlayUrl={() => underlayImage} underlayOpacity={opacity} tool={drawing ? tool : null}>
-          <Sketch box={box} dots={dots} />
-        </PlanView>
+        <Profiler id="plan" onRender={(_id, _phase, duration) => { renders.push(duration) }}>
+          <PlanView scene={scene} levelId="level-1" selection={selection} onSelect={setSelection}
+            underlayUrl={() => underlayImage} underlayOpacity={opacity} tool={drawing ? tool : null}
+            emphasis={marking.emphasis} ghosts={marking.ghosts}>
+            <Sketch box={box} dots={dots} />
+          </PlanView>
+        </Profiler>
         <div className="minimap">
           <Minimap scene={scene} levelId="level-1" selection={selection} viewpoint={viewpoint}
             onNavigate={({ levelId, position }) => setViewpoint((old) => ({ ...old, levelId, position }))}

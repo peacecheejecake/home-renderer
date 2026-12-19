@@ -10,3 +10,4 @@ export type {
 } from './PlanEditor.tsx'
 export { fixtureCatalog, openingCatalog, type FixtureKind, type OpeningKind } from './edit/catalog.ts'
 export { PresenceLayer, type PresenceLayerProps, type PresenceMark } from './Presence.tsx'
+export { emphasisTones } from './emphasis.ts'

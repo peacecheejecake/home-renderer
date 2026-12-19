@@ -1,4 +1,6 @@
-import { applyChanges, boxVersion, invertChanges, type Change, type Scene, type Selection } from '@home-renderer/scene-core'
+import {
+  applyChanges, boxVersion, invertChanges, type Change, type Emphasis, type EmphasisGhost, type Scene, type Selection,
+} from '@home-renderer/scene-core'
 import { useEffect, useRef, useState } from 'react'
 import {
   PlanEditor, PresenceLayer, fixtureCatalog, openingCatalog, type BodyGhost, type EditorTool, type FixtureKind, type MovingBody, type OpeningKind,
@@ -11,7 +13,9 @@ const query = new URLSearchParams(location.search)
 interface Entry { label: string; changes: Change[]; inverse: Change[] }
 /** 시험에서 장면을 읽고, 다른 사람이 고친 것처럼 밖에서 바꾼다. */
 interface DemoWindow {
-  demo: { scene: Scene; history: Entry[]; apply(changes: Change[]): void; setMarks(marks: PresenceMark[]): void; setGhosts(ghosts: BodyGhost[]): void }
+  demo: { scene: Scene; history: Entry[]; apply(changes: Change[]): void; setMarks(marks: PresenceMark[]): void
+    setGhosts(ghosts: (BodyGhost | EmphasisGhost)[]): void; setEmphasis(emphasis: Emphasis[]): void
+  }
 }
 
 /** 접속 상태(M3-9)를 흉내 낸 다른 사람들. 실제로는 앱이 collab의 presence에서 만든다. */
@@ -40,7 +44,8 @@ export function EditorDemo() {
   const [snap, setSnap] = useState(true)
   const [readOnly, setReadOnly] = useState(query.has('readonly'))
   const [moving, setMoving] = useState<MovingBody[]>([])
-  const [ghosts, setGhosts] = useState<BodyGhost[]>([])
+  const [ghosts, setGhosts] = useState<(BodyGhost | EmphasisGhost)[]>([])
+  const [emphasis, setEmphasis] = useState<Emphasis[]>([])
   const [marks, setMarks] = useState<PresenceMark[]>([])
   const [cursor, setCursor] = useState<{ x: number; y: number } | null>(null)
   const editor = useRef<PlanEditorHandle>(null)
@@ -61,7 +66,7 @@ export function EditorDemo() {
     setDone([...done, last])
   }
   useEffect(() => {
-    (window as unknown as DemoWindow).demo = { scene, history: done, apply, setMarks, setGhosts }
+    (window as unknown as DemoWindow).demo = { scene, history: done, apply, setMarks, setGhosts, setEmphasis }
   })
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -112,7 +117,7 @@ export function EditorDemo() {
       <div className="stage">
         <PlanEditor ref={editor} scene={scene} levelId="level-1" selection={selection} onSelect={setSelection} tool={tool}
           snap={{ enabled: snap }} underlayUrl={() => underlayImage} onExitTool={() => setTool({ type: 'select' })}
-          readOnly={readOnly} onMoving={setMoving} ghosts={ghosts}
+          readOnly={readOnly} onMoving={setMoving} ghosts={ghosts} emphasis={emphasis}
           onChange={(changes, { label }) => {
             setDone([...done, { label, changes, inverse: invertChanges(scene, changes) }])
             setUndone([])

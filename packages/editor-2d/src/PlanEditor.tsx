@@ -1,6 +1,6 @@
 import {
   DEFAULT_SNAP, applyChanges, bodyOutline, containsPoint, createId, distance, distanceToSegment, dragAxis, findEntity, openingSpan,
-  stackedOn, underlayToPlan, wallLengths, type AxisLock, type BodyFace, type Change, type ElementRef, type Point, type Scene,
+  stackedOn, underlayToPlan, wallLengths, type AxisLock, type BodyFace, type Change, type ElementRef, type EmphasisGhost, type Point, type Scene,
   type Selection, type Size, type SnapSettings,
 } from '@home-renderer/scene-core'
 import {
@@ -70,7 +70,7 @@ export interface PlanEditorHandle extends ViewportHandle {
   removeSelection(): void
 }
 
-export interface PlanEditorProps extends Omit<PlanViewProps, 'tool' | 'hint' | 'insetTop' | 'settle' | 'ref' | 'holdRoomLabels'> {
+export interface PlanEditorProps extends Omit<PlanViewProps, 'tool' | 'hint' | 'insetTop' | 'settle' | 'ref' | 'holdRoomLabels' | 'ghosts'> {
   tool: EditorTool
   /**
    * 끝난 동작 하나의 변경. 한 번에 적용하고 한 번에 취소한다. 벽은 한 구간이 한 동작이다.
@@ -93,8 +93,11 @@ export interface PlanEditorProps extends Omit<PlanViewProps, 'tool' | 'hint' | '
    * 장면은 바뀌지 않으며, 놓을 때의 변경은 onChange로 따로 온다. 다른 사람에게 실시간으로 보여줄 때 쓴다.
    */
   onMoving?: ((bodies: MovingBody[]) => void) | undefined
-  /** 밖에서 받은 임시 위치. 다른 사람이 끄는 중이거나 과거의 자리를 점선으로 그린다. 장면은 바뀌지 않는다. */
-  ghosts?: readonly BodyGhost[] | undefined
+  /**
+   * 밖에서 받은 임시 위치. 장면은 바뀌지 않는다. BodyGhost는 다른 사람이 끄는 중인 자리를 그 사람의 색 점선으로,
+   * EmphasisGhost는 비교에서 지워진 요소와 옮기기 전 자리를 PlanView의 ghosts처럼 그린다. 둘 다 고를 수 없다.
+   */
+  ghosts?: readonly (BodyGhost | EmphasisGhost)[] | undefined
   ref?: Ref<PlanEditorHandle> | undefined
 }
 
@@ -222,6 +225,11 @@ export function PlanEditor({
   children, ref, ...viewProps
 }: PlanEditorProps) {
   const tool: EditorTool = readOnly ? { type: 'select' } : given
+  const [bodyGhosts, emphasisGhosts] = useMemo(() => {
+    const all = ghosts ?? []
+    const emphasis = all.filter((g): g is EmphasisGhost => 'entity' in g)
+    return [all.filter((g): g is BodyGhost => !('entity' in g)), emphasis.length > 0 ? emphasis : undefined] as const
+  }, [ghosts])
   const what = 'kind' in tool ? tool.kind : tool.type === 'place' ? (tool.item.type === 'furniture' ? tool.item.version.id : 'void') : ''
   const key = [levelId, tool.type, what, readOnly ? 'read' : ''].join('/')
   const [stored, setStored] = useState(() => initialState(key))
@@ -881,7 +889,7 @@ export function PlanEditor({
   return (
     <div ref={root} style={{ position: 'relative', width: '100%', height: '100%' }}
       onKeyUp={(event) => { if (steps[event.key]) applyNudge() }} onBlur={applyNudge}>
-      <PlanView {...viewProps} ref={view} scene={preview} levelId={levelId} selection={selection} onSelect={onSelect} holdRoomLabels={bodiesOnly}
+      <PlanView {...viewProps} ghosts={emphasisGhosts} ref={view} scene={preview} levelId={levelId} selection={selection} onSelect={onSelect} holdRoomLabels={bodiesOnly}
         tool={planTool} hint={hint} insetTop={PANEL_HEIGHT[size]} settle={size === 'wide' ? undefined : settle}
         controls={lockable && (
           // 손가락으로 끌 때는 Shift가 없으므로 버튼으로 고정한다. 누를 때마다 없음, 가로, 세로 차례로 바뀐다.
@@ -895,7 +903,7 @@ export function PlanEditor({
         <ClearanceLayer scene={preview} clearance={clearance} conflicts={conflicts} editing={gapNow?.face ?? null}
           onGap={editing && !busy && clearance && selection?.kind === 'placements' && clearance.id === selection.id
             ? (face) => update({ gap: { id: clearance.id, face }, text: '', message: null }) : undefined} />
-        {ghosts && ghosts.length > 0 && <GhostLayer scene={scene} ghosts={ghosts} />}
+        {bodyGhosts.length > 0 && <GhostLayer scene={scene} ghosts={bodyGhosts} />}
         {children}
       </PlanView>
       <Panel size={size} quiet={quiet} guide={guide} caption={edit?.problem ? '' : edit?.caption ?? ''}
