@@ -1,0 +1,548 @@
+{
+ "drawing": "치수가 가려진 도면. 치수 3개(위 1400, 오른쪽 2700, 왼쪽 전체 6000)가 가려지고 y=430 벽 일부가 끊겨 보인다. 서버가 절반(600×450)으로 줄여 보낸 응답",
+ "image": {
+  "width": 600,
+  "height": 450
+ },
+ "response": {
+  "dimensions": [
+   {
+    "id": "t0",
+    "text": "9,000",
+    "valueMm": 9000,
+    "start": {
+     "x": 49.8,
+     "y": 30.55
+    },
+    "end": {
+     "x": 500.6,
+     "y": 29.95
+    },
+    "chain": "top",
+    "role": "total",
+    "confidence": 0.89
+   },
+   {
+    "id": "t1",
+    "text": "2,800",
+    "valueMm": 2800,
+    "start": {
+     "x": 50.65,
+     "y": 37.85
+    },
+    "end": {
+     "x": 190.0,
+     "y": 37.1
+    },
+    "chain": "top",
+    "role": "part",
+    "confidence": 0.85
+   },
+   {
+    "id": "t2",
+    "text": "",
+    "valueMm": null,
+    "start": {
+     "x": 190.3,
+     "y": 37.0
+    },
+    "end": {
+     "x": 260.6,
+     "y": 37.15
+    },
+    "chain": "top",
+    "role": "part",
+    "confidence": 0.4
+   },
+   {
+    "id": "t3",
+    "text": "4,800",
+    "valueMm": 4800,
+    "start": {
+     "x": 259.7,
+     "y": 38.2
+    },
+    "end": {
+     "x": 500.3,
+     "y": 37.5
+    },
+    "chain": "top",
+    "role": "part",
+    "confidence": 0.88
+   },
+   {
+    "id": "l0",
+    "text": "",
+    "valueMm": null,
+    "start": {
+     "x": 30.25,
+     "y": 50.15
+    },
+    "end": {
+     "x": 29.7,
+     "y": 349.55
+    },
+    "chain": "left",
+    "role": "total",
+    "confidence": 0.4
+   },
+   {
+    "id": "l1",
+    "text": "3000",
+    "valueMm": 3000,
+    "start": {
+     "x": 38.15,
+     "y": 50.2
+    },
+    "end": {
+     "x": 36.85,
+     "y": 200.5
+    },
+    "chain": "left",
+    "role": "part",
+    "confidence": 0.91
+   },
+   {
+    "id": "l2",
+    "text": "3000",
+    "valueMm": 3000,
+    "start": {
+     "x": 38.1,
+     "y": 199.55
+    },
+    "end": {
+     "x": 37.85,
+     "y": 349.35
+    },
+    "chain": "left",
+    "role": "part",
+    "confidence": 0.9
+   },
+   {
+    "id": "b1",
+    "text": "4200",
+    "valueMm": 4200,
+    "start": {
+     "x": 49.65,
+     "y": 369.6
+    },
+    "end": {
+     "x": 260.55,
+     "y": 369.4
+    },
+    "chain": "bottom",
+    "role": "part",
+    "confidence": 0.88
+   },
+   {
+    "id": "b2",
+    "text": "2400",
+    "valueMm": 2400,
+    "start": {
+     "x": 260.55,
+     "y": 369.6
+    },
+    "end": {
+     "x": 379.55,
+     "y": 370.55
+    },
+    "chain": "bottom",
+    "role": "part",
+    "confidence": 0.86
+   },
+   {
+    "id": "b3",
+    "text": "2400",
+    "valueMm": 2400,
+    "start": {
+     "x": 380.35,
+     "y": 369.3
+    },
+    "end": {
+     "x": 499.8,
+     "y": 369.5
+    },
+    "chain": "bottom",
+    "role": "part",
+    "confidence": 0.9
+   },
+   {
+    "id": "b0",
+    "text": "9000",
+    "valueMm": 9000,
+    "start": {
+     "x": 49.35,
+     "y": 380.7
+    },
+    "end": {
+     "x": 499.3,
+     "y": 380.35
+    },
+    "chain": "bottom",
+    "role": "total",
+    "confidence": 0.8
+   },
+   {
+    "id": "r1",
+    "text": "3300",
+    "valueMm": 3300,
+    "start": {
+     "x": 519.65,
+     "y": 50.45
+    },
+    "end": {
+     "x": 519.5,
+     "y": 214.55
+    },
+    "chain": "right",
+    "role": "part",
+    "confidence": 0.9
+   },
+   {
+    "id": "r2",
+    "text": "",
+    "valueMm": null,
+    "start": {
+     "x": 519.85,
+     "y": 214.3
+    },
+    "end": {
+     "x": 520.75,
+     "y": 349.5
+    },
+    "chain": "right",
+    "role": "part",
+    "confidence": 0.4
+   },
+   {
+    "id": "r0",
+    "text": "6000",
+    "valueMm": 6000,
+    "start": {
+     "x": 529.75,
+     "y": 50.15
+    },
+    "end": {
+     "x": 530.35,
+     "y": 349.4
+    },
+    "chain": "right",
+    "role": "total",
+    "confidence": 0.85
+   }
+  ],
+  "walls": [
+   {
+    "start": {
+     "x": 51.35,
+     "y": 51.35
+    },
+    "end": {
+     "x": 498.65,
+     "y": 48.75
+    },
+    "thickness": 10.5,
+    "confidence": 0.91
+   },
+   {
+    "start": {
+     "x": 500.5,
+     "y": 49.4
+    },
+    "end": {
+     "x": 500.3,
+     "y": 350.3
+    },
+    "thickness": 10.1,
+    "confidence": 0.82
+   },
+   {
+    "start": {
+     "x": 499.8,
+     "y": 349.7
+    },
+    "end": {
+     "x": 50.65,
+     "y": 351.5
+    },
+    "thickness": 10.65,
+    "confidence": 0.88
+   },
+   {
+    "start": {
+     "x": 49.85,
+     "y": 349.3
+    },
+    "end": {
+     "x": 48.6,
+     "y": 48.6
+    },
+    "thickness": 9.95,
+    "confidence": 0.85
+   },
+   {
+    "start": {
+     "x": 259.65,
+     "y": 51.2
+    },
+    "end": {
+     "x": 260.1,
+     "y": 350.2
+    },
+    "thickness": 5.6,
+    "confidence": 0.8
+   },
+   {
+    "start": {
+     "x": 49.5,
+     "y": 198.9
+    },
+    "end": {
+     "x": 260.05,
+     "y": 201.5
+    },
+    "thickness": 6.25,
+    "confidence": 0.83
+   },
+   {
+    "start": {
+     "x": 191.2,
+     "y": 50.9
+    },
+    "end": {
+     "x": 190.7,
+     "y": 201.2
+    },
+    "thickness": 6.4,
+    "confidence": 0.92
+   },
+   {
+    "start": {
+     "x": 259.55,
+     "y": 216.45
+    },
+    "end": {
+     "x": 345.0,
+     "y": 214.0
+    },
+    "thickness": 6.4,
+    "confidence": 0.91
+   },
+   {
+    "start": {
+     "x": 351.5,
+     "y": 216.45
+    },
+    "end": {
+     "x": 501.4,
+     "y": 214.0
+    },
+    "thickness": 6.4,
+    "confidence": 0.6
+   },
+   {
+    "start": {
+     "x": 379.9,
+     "y": 215.1
+    },
+    "end": {
+     "x": 379.95,
+     "y": 351.25
+    },
+    "thickness": 6.0,
+    "confidence": 0.92
+   }
+  ],
+  "openings": [
+   {
+    "kind": "door",
+    "center": {
+     "x": 118.6,
+     "y": 199.85
+    },
+    "width": 45.0,
+    "hinge": {
+     "x": 98.3,
+     "y": 200.7
+    },
+    "opensToward": {
+     "x": 121.2,
+     "y": 175.75
+    },
+    "confidence": 0.85
+   },
+   {
+    "kind": "door",
+    "center": {
+     "x": 261.1,
+     "y": 300.6
+    },
+    "width": 45.0,
+    "hinge": {
+     "x": 259.9,
+     "y": 321.7
+    },
+    "opensToward": {
+     "x": 235.5,
+     "y": 299.45
+    },
+    "confidence": 0.8
+   },
+   {
+    "kind": "door",
+    "center": {
+     "x": 318.8,
+     "y": 214.85
+    },
+    "width": 40.0,
+    "hinge": {
+     "x": 301.1,
+     "y": 213.9
+    },
+    "opensToward": {
+     "x": 320.25,
+     "y": 239.7
+    },
+    "confidence": 0.8
+   },
+   {
+    "kind": "sliding-door",
+    "center": {
+     "x": 190.05,
+     "y": 123.95
+    },
+    "width": 40.0,
+    "hinge": null,
+    "opensToward": null,
+    "confidence": 0.75
+   },
+   {
+    "kind": "window",
+    "center": {
+     "x": 381.4,
+     "y": 49.3
+    },
+    "width": 100.0,
+    "hinge": null,
+    "opensToward": null,
+    "confidence": 0.9
+   },
+   {
+    "kind": "window",
+    "center": {
+     "x": 120.3,
+     "y": 49.75
+    },
+    "width": 75.0,
+    "hinge": null,
+    "opensToward": null,
+    "confidence": 0.9
+   },
+   {
+    "kind": "door",
+    "center": {
+     "x": 438.55,
+     "y": 350.15
+    },
+    "width": 50.0,
+    "hinge": {
+     "x": 413.9,
+     "y": 348.65
+    },
+    "opensToward": {
+     "x": 438.6,
+     "y": 324.0
+    },
+    "confidence": 0.85
+   }
+  ],
+  "rooms": [
+   {
+    "text": "안방",
+    "at": {
+     "x": 118.8,
+     "y": 125.4
+    },
+    "type": "bedroom",
+    "confidence": 0.9
+   },
+   {
+    "text": "드레스 룸",
+    "at": {
+     "x": 225.0,
+     "y": 126.45
+    },
+    "type": "dressing",
+    "confidence": 0.85
+   },
+   {
+    "text": "침실1",
+    "at": {
+     "x": 156.3,
+     "y": 276.5
+    },
+    "type": "bedroom",
+    "confidence": 0.9
+   },
+   {
+    "text": "거실",
+    "at": {
+     "x": 379.2,
+     "y": 132.35
+    },
+    "type": "living",
+    "confidence": 0.95
+   },
+   {
+    "text": "욕실 2",
+    "at": {
+     "x": 319.25,
+     "y": 282.75
+    },
+    "type": "bathroom",
+    "confidence": 0.9
+   },
+   {
+    "text": "주방",
+    "at": {
+     "x": 440.35,
+     "y": 283.4
+    },
+    "type": "kitchen",
+    "confidence": 0.9
+   }
+  ],
+  "fixtures": [
+   {
+    "kind": "toilet",
+    "box": {
+     "x": 270.0,
+     "y": 310.0,
+     "width": 20.0,
+     "height": 25.0
+    },
+    "confidence": 0.8
+   },
+   {
+    "kind": "washbasin",
+    "box": {
+     "x": 300.0,
+     "y": 222.5,
+     "width": 25.0,
+     "height": 17.5
+    },
+    "confidence": 0.75
+   },
+   {
+    "kind": "kitchen-counter",
+    "box": {
+     "x": 475.0,
+     "y": 225.0,
+     "width": 20.0,
+     "height": 110.0
+    },
+    "confidence": 0.8
+   }
+  ]
+ }
+}

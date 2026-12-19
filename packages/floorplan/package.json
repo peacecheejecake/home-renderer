@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./format": "./src/format.ts"
+    "./format": "./src/format.ts",
+    "./recognition": "./src/recognition/index.ts"
   },
   "scripts": {
     "test": "vitest run --dir test",
@@ -16,13 +17,15 @@
   "dependencies": {
     "@home-renderer/scene-core": "workspace:*",
     "libheif-js": "1.23.7",
-    "pdfjs-dist": "6.5.438"
+    "pdfjs-dist": "6.5.438",
+    "zod": "^4.6.7"
   },
   "peerDependencies": {
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@home-renderer/ai": "workspace:*",
     "@playwright/test": "1.63.0",
     "@types/node": "^24.19.5",
     "@types/react": "^19",

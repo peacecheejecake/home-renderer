@@ -1,0 +1,536 @@
+{
+ "drawing": "깨끗한 도면. 방 6개, 치수 사슬 4줄, 문·창 7개, 설비 3개. 실제 축척 10mm/픽셀",
+ "image": {
+  "width": 1200,
+  "height": 900
+ },
+ "response": {
+  "dimensions": [
+   {
+    "id": "t0",
+    "text": "9,000",
+    "valueMm": 9000,
+    "start": {
+     "x": 100.0,
+     "y": 60.3
+    },
+    "end": {
+     "x": 998.6,
+     "y": 59.2
+    },
+    "chain": "top",
+    "role": "total",
+    "confidence": 0.92
+   },
+   {
+    "id": "t1",
+    "text": "2,800",
+    "valueMm": 2800,
+    "start": {
+     "x": 99.7,
+     "y": 74.0
+    },
+    "end": {
+     "x": 380.1,
+     "y": 75.6
+    },
+    "chain": "top",
+    "role": "part",
+    "confidence": 0.9
+   },
+   {
+    "id": "t2",
+    "text": "1,400",
+    "valueMm": 1400,
+    "start": {
+     "x": 379.6,
+     "y": 74.8
+    },
+    "end": {
+     "x": 520.0,
+     "y": 75.8
+    },
+    "chain": "top",
+    "role": "part",
+    "confidence": 0.88
+   },
+   {
+    "id": "t3",
+    "text": "4,800",
+    "valueMm": 4800,
+    "start": {
+     "x": 519.7,
+     "y": 75.0
+    },
+    "end": {
+     "x": 998.6,
+     "y": 73.6
+    },
+    "chain": "top",
+    "role": "part",
+    "confidence": 0.91
+   },
+   {
+    "id": "l0",
+    "text": "6000",
+    "valueMm": 6000,
+    "start": {
+     "x": 61.4,
+     "y": 100.3
+    },
+    "end": {
+     "x": 59.7,
+     "y": 699.0
+    },
+    "chain": "left",
+    "role": "total",
+    "confidence": 0.88
+   },
+   {
+    "id": "l1",
+    "text": "3000",
+    "valueMm": 3000,
+    "start": {
+     "x": 76.4,
+     "y": 100.8
+    },
+    "end": {
+     "x": 75.1,
+     "y": 401.1
+    },
+    "chain": "left",
+    "role": "part",
+    "confidence": 0.83
+   },
+   {
+    "id": "l2",
+    "text": "3000",
+    "valueMm": 3000,
+    "start": {
+     "x": 75.0,
+     "y": 401.4
+    },
+    "end": {
+     "x": 75.2,
+     "y": 699.9
+    },
+    "chain": "left",
+    "role": "part",
+    "confidence": 0.84
+   },
+   {
+    "id": "b1",
+    "text": "4200",
+    "valueMm": 4200,
+    "start": {
+     "x": 100.1,
+     "y": 741.4
+    },
+    "end": {
+     "x": 518.5,
+     "y": 740.9
+    },
+    "chain": "bottom",
+    "role": "part",
+    "confidence": 0.92
+   },
+   {
+    "id": "b2",
+    "text": "2400",
+    "valueMm": 2400,
+    "start": {
+     "x": 521.2,
+     "y": 740.7
+    },
+    "end": {
+     "x": 760.9,
+     "y": 740.1
+    },
+    "chain": "bottom",
+    "role": "part",
+    "confidence": 0.88
+   },
+   {
+    "id": "b3",
+    "text": "2400",
+    "valueMm": 2400,
+    "start": {
+     "x": 759.8,
+     "y": 738.7
+    },
+    "end": {
+     "x": 1001.1,
+     "y": 740.2
+    },
+    "chain": "bottom",
+    "role": "part",
+    "confidence": 0.83
+   },
+   {
+    "id": "b0",
+    "text": "9000",
+    "valueMm": 9000,
+    "start": {
+     "x": 100.0,
+     "y": 760.0
+    },
+    "end": {
+     "x": 999.6,
+     "y": 759.5
+    },
+    "chain": "bottom",
+    "role": "total",
+    "confidence": 0.88
+   },
+   {
+    "id": "r1",
+    "text": "3300",
+    "valueMm": 3300,
+    "start": {
+     "x": 1040.4,
+     "y": 100.3
+    },
+    "end": {
+     "x": 1039.9,
+     "y": 428.6
+    },
+    "chain": "right",
+    "role": "part",
+    "confidence": 0.83
+   },
+   {
+    "id": "r2",
+    "text": "2700",
+    "valueMm": 2700,
+    "start": {
+     "x": 1039.0,
+     "y": 430.3
+    },
+    "end": {
+     "x": 1041.1,
+     "y": 700.9
+    },
+    "chain": "right",
+    "role": "part",
+    "confidence": 0.92
+   },
+   {
+    "id": "r0",
+    "text": "6000",
+    "valueMm": 6000,
+    "start": {
+     "x": 1060.9,
+     "y": 99.3
+    },
+    "end": {
+     "x": 1061.0,
+     "y": 700.5
+    },
+    "chain": "right",
+    "role": "total",
+    "confidence": 0.81
+   }
+  ],
+  "walls": [
+   {
+    "start": {
+     "x": 97.8,
+     "y": 102.1
+    },
+    "end": {
+     "x": 1001.6,
+     "y": 98.5
+    },
+    "thickness": 20.0,
+    "confidence": 0.87
+   },
+   {
+    "start": {
+     "x": 1000.9,
+     "y": 101.7
+    },
+    "end": {
+     "x": 997.6,
+     "y": 697.2
+    },
+    "thickness": 21.0,
+    "confidence": 0.86
+   },
+   {
+    "start": {
+     "x": 1001.6,
+     "y": 697.0
+    },
+    "end": {
+     "x": 99.7,
+     "y": 701.3
+    },
+    "thickness": 19.2,
+    "confidence": 0.94
+   },
+   {
+    "start": {
+     "x": 102.4,
+     "y": 697.2
+    },
+    "end": {
+     "x": 97.2,
+     "y": 100.2
+    },
+    "thickness": 21.3,
+    "confidence": 0.86
+   },
+   {
+    "start": {
+     "x": 518.3,
+     "y": 99.5
+    },
+    "end": {
+     "x": 517.2,
+     "y": 698.3
+    },
+    "thickness": 11.8,
+    "confidence": 0.87
+   },
+   {
+    "start": {
+     "x": 98.4,
+     "y": 398.4
+    },
+    "end": {
+     "x": 518.3,
+     "y": 399.8
+    },
+    "thickness": 11.4,
+    "confidence": 0.8
+   },
+   {
+    "start": {
+     "x": 382.0,
+     "y": 100.3
+    },
+    "end": {
+     "x": 380.9,
+     "y": 398.1
+    },
+    "thickness": 13.5,
+    "confidence": 0.93
+   },
+   {
+    "start": {
+     "x": 517.7,
+     "y": 429.0
+    },
+    "end": {
+     "x": 1001.3,
+     "y": 431.3
+    },
+    "thickness": 13.3,
+    "confidence": 0.86
+   },
+   {
+    "start": {
+     "x": 762.0,
+     "y": 431.0
+    },
+    "end": {
+     "x": 758.8,
+     "y": 700.5
+    },
+    "thickness": 13.1,
+    "confidence": 0.93
+   }
+  ],
+  "openings": [
+   {
+    "kind": "door",
+    "center": {
+     "x": 237.1,
+     "y": 397.1
+    },
+    "width": 90,
+    "hinge": {
+     "x": 196.5,
+     "y": 398.5
+    },
+    "opensToward": {
+     "x": 237.7,
+     "y": 350.7
+    },
+    "confidence": 0.85
+   },
+   {
+    "kind": "door",
+    "center": {
+     "x": 519.1,
+     "y": 597.4
+    },
+    "width": 90,
+    "hinge": {
+     "x": 518.0,
+     "y": 645.2
+    },
+    "opensToward": {
+     "x": 468.0,
+     "y": 598.6
+    },
+    "confidence": 0.8
+   },
+   {
+    "kind": "door",
+    "center": {
+     "x": 641.3,
+     "y": 429.7
+    },
+    "width": 80,
+    "hinge": {
+     "x": 598.9,
+     "y": 429.8
+    },
+    "opensToward": {
+     "x": 637.1,
+     "y": 479.3
+    },
+    "confidence": 0.8
+   },
+   {
+    "kind": "sliding-door",
+    "center": {
+     "x": 379.5,
+     "y": 248.1
+    },
+    "width": 80,
+    "hinge": null,
+    "opensToward": null,
+    "confidence": 0.75
+   },
+   {
+    "kind": "window",
+    "center": {
+     "x": 757.7,
+     "y": 102.4
+    },
+    "width": 200,
+    "hinge": null,
+    "opensToward": null,
+    "confidence": 0.9
+   },
+   {
+    "kind": "window",
+    "center": {
+     "x": 240.1,
+     "y": 98.3
+    },
+    "width": 150,
+    "hinge": null,
+    "opensToward": null,
+    "confidence": 0.9
+   },
+   {
+    "kind": "door",
+    "center": {
+     "x": 880.6,
+     "y": 701.9
+    },
+    "width": 100,
+    "hinge": {
+     "x": 827.1,
+     "y": 697.1
+    },
+    "opensToward": {
+     "x": 877.9,
+     "y": 651.3
+    },
+    "confidence": 0.85
+   }
+  ],
+  "rooms": [
+   {
+    "text": "안방",
+    "at": {
+     "x": 238.0,
+     "y": 251.2
+    },
+    "type": "bedroom",
+    "confidence": 0.9
+   },
+   {
+    "text": "드레스 룸",
+    "at": {
+     "x": 451.1,
+     "y": 250.3
+    },
+    "type": "dressing",
+    "confidence": 0.85
+   },
+   {
+    "text": "침실1",
+    "at": {
+     "x": 308.3,
+     "y": 552.9
+    },
+    "type": "bedroom",
+    "confidence": 0.9
+   },
+   {
+    "text": "거실",
+    "at": {
+     "x": 761.8,
+     "y": 265.1
+    },
+    "type": "living",
+    "confidence": 0.95
+   },
+   {
+    "text": "욕실 2",
+    "at": {
+     "x": 638.3,
+     "y": 565.9
+    },
+    "type": "bathroom",
+    "confidence": 0.9
+   },
+   {
+    "text": "주방",
+    "at": {
+     "x": 879.4,
+     "y": 565.5
+    },
+    "type": "kitchen",
+    "confidence": 0.9
+   }
+  ],
+  "fixtures": [
+   {
+    "kind": "toilet",
+    "box": {
+     "x": 540,
+     "y": 620,
+     "width": 40,
+     "height": 50
+    },
+    "confidence": 0.8
+   },
+   {
+    "kind": "washbasin",
+    "box": {
+     "x": 600,
+     "y": 445,
+     "width": 50,
+     "height": 35
+    },
+    "confidence": 0.75
+   },
+   {
+    "kind": "kitchen-counter",
+    "box": {
+     "x": 950,
+     "y": 450,
+     "width": 40,
+     "height": 220
+    },
+    "confidence": 0.8
+   }
+  ]
+ }
+}

@@ -246,7 +246,13 @@ importers:
       pdfjs-dist:
         specifier: 6.5.438
         version: 6.5.438
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
     devDependencies:
+      '@home-renderer/ai':
+        specifier: workspace:*
+        version: link:../ai
       '@playwright/test':
         specifier: 1.63.0
         version: 1.63.0

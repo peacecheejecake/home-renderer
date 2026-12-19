@@ -121,6 +121,38 @@ describe('적용', () => {
     expect(applyChanges(homeScene, result.changes)).toEqual(result.scene)
   })
 
+  it('어림값으로 확인한 배경(assumed)은 고른 상태로 보이고, 고르면 바뀌고 고르지 않으면 그대로다', () => {
+    const level = Object.values(homeScene.levels)[0]!
+    const scene = applyChanges(homeScene, updateEntity(homeScene, 'levels', level.id, {
+      underlay: { imageId: 'plan', width: 1200, height: 900, position: { x: 0, y: 0 }, mmPerPixel: 8 },
+    }))
+    const value = { imageId: 'plan', width: 1200, height: 900, position: { x: 0, y: 0 }, mmPerPixel: 10 }
+    const s = createSceneSuggestions(scene, {
+      id: 's', items: [update('levels', level.id, 'underlay', value, { source: 'document', assumed: true })],
+    })
+    expect(parseSceneSuggestions(json(s))).toEqual(s)
+    expect(statusOf(scene, s, '0')).toMatchObject({ status: 'ready', userValue: false, selected: true })
+    const applied = applySceneSuggestions(scene, s, ['0'])
+    expect(applied.applied).toEqual(['0'])
+    expect(applied.scene.levels[level.id]!.underlay).toEqual(value)
+    expect(applySceneSuggestions(scene, s, []).scene).toEqual(scene)
+    // 그사이 값이 바뀌면 assumed여도 적용하지 않는다.
+    const changed = applyChanges(scene, updateEntity(scene, 'levels', level.id, { underlay: { ...value, mmPerPixel: 12 } }))
+    expect(applySceneSuggestions(changed, s, ['0']).skipped).toEqual([{ item: '0', reason: 'CHANGED' }])
+  })
+
+  it('assumed는 배경(levels.underlay) 말고 다른 필드에는 붙일 수 없다', () => {
+    const level = Object.values(homeScene.levels)[0]!
+    expect(() => createSceneSuggestions(homeScene, { id: 's', items: [update('rooms', 'room-living', 'name', '큰 거실', { assumed: true })] }))
+      .toThrow(SceneError)
+    expect(() => createSceneSuggestions(homeScene, { id: 's', items: [update('levels', level.id, 'name', '2층', { assumed: true })] }))
+      .toThrow(SceneError)
+    const plain = createSceneSuggestions(homeScene, { id: 's', items: [update('rooms', 'room-living', 'name', '큰 거실')] })
+    const forged = json(plain)
+    ;(forged.items[0] as { assumed?: true }).assumed = true
+    expect(() => parseSceneSuggestions(forged)).toThrow(SceneError)
+  })
+
   it('고른 사용자 값은 그 필드만 바뀌고 사용자 값으로 남는다', () => {
     const result = applySceneSuggestions(homeScene, s, ['2'])
     const room = result.scene.rooms['room-living']!

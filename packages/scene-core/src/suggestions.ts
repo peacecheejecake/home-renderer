@@ -51,6 +51,12 @@ const updateItemSchema = z.strictObject({
   field: z.string().min(1),
   value: z.unknown().refine((v) => v !== undefined, '제안 값이 없습니다'),
   before: beforeSchema,
+  /**
+   * 지금 값이 기록상 사용자 값이어도 실제로는 어림값임을 만든 쪽이 확인했다(예: 축척을 맞추기 전 배경의 어림 축척).
+   * '직접 정한 값'으로 보이지 않고 기본으로 고른 상태가 된다. 적용하면 사용자 값 필드라 allow.overwrite로 쓴다.
+   * 기본 선택으로 사용자 기록 값을 덮을 수 있으므로 ASSUMED_FIELDS의 필드에만 붙일 수 있다.
+   */
+  assumed: z.literal(true).optional(),
   ...madeBy,
 })
 
@@ -68,6 +74,9 @@ const addItemSchema = z.strictObject({
 
 export const sceneSuggestionSchema = z.discriminatedUnion('type', [updateItemSchema, addItemSchema])
 
+/** assumed를 붙일 수 있는 필드. 축척을 맞추기 전 배경의 어림 축척(levels.underlay) 하나다. */
+export const ASSUMED_FIELDS: readonly { kind: Kind; field: string }[] = [{ kind: 'levels', field: 'underlay' }]
+
 export const SUGGESTION_LIMITS = { items: 5000 } as const
 
 export const sceneSuggestionsSchema = z.strictObject({
@@ -84,7 +93,7 @@ export type SceneSuggestions = z.infer<typeof sceneSuggestionsSchema>
 type Made = Pick<UpdateSuggestion, 'source' | 'confidence' | 'evidence'>
 /** createSceneSuggestions에 주는 항목. before는 장면에서 읽어 채운다. id를 주지 않으면 순서로 정한다. */
 export type SuggestionDraft =
-  | (Made & { type: 'update'; id?: string; kind: Kind; target: string; field: string; value: unknown })
+  | (Made & { type: 'update'; id?: string; kind: Kind; target: string; field: string; value: unknown; assumed?: true })
   | (Made & {
       type: 'add'; id?: string; kind: SuggestedKind; key: string; entity: Record<string, unknown>
       refs?: Partial<Record<RefField, string>>
@@ -234,6 +243,9 @@ export function parseSceneSuggestions(input: unknown): SceneSuggestions {
     ids.add(item.id)
     if (item.type === 'update') {
       checkField(item.kind, item.field, item.value)
+      if (item.assumed && !ASSUMED_FIELDS.some((f) => f.kind === item.kind && f.field === item.field)) {
+        throw new SceneError('INVALID', `${item.kind}.${item.field}: 어림값(assumed)으로 표시할 수 없는 필드입니다`)
+      }
       const name = JSON.stringify([item.kind, item.target, item.field])
       if (fields.has(name)) throw new SceneError('INVALID', `${item.kind}.${item.target}.${item.field}에 제안이 둘 이상입니다`)
       fields.add(name)
@@ -266,9 +278,10 @@ function reviewItem(scene: Scene, suggestions: SceneSuggestions, item: SceneSugg
   if (!now) return { item, status: 'gone', userValue: false, selected: false }
   const status: SuggestionStatus = isStale(now, item.before) ? 'changed'
     : sameEntity(now.value, item.value) ? 'same' : 'ready'
+  const userValue = now.userValue && item.assumed !== true
   return {
-    item, status, ...(now.value !== undefined && { current: now.value }), userValue: now.userValue,
-    selected: status === 'ready' && !now.userValue,
+    item, status, ...(now.value !== undefined && { current: now.value }), userValue,
+    selected: status === 'ready' && !userValue,
   }
 }
 
@@ -369,8 +382,10 @@ export function applySceneSuggestions(
     }
     const { kind, target, field } = item
     const patch = { [field]: copy(item.value) } as EntityPatch<Kind>
+    // assumed 항목은 review.userValue가 거짓이어도 기록상 사용자 값이라 덮어쓰기 허가가 필요하다.
+    const owned = readSuggestedField(current, kind, target, field)?.userValue === true
     run(item, (origin) => updateEntity(current, kind, target, patch, origin),
-      review.userValue ? { overwrite: [{ kind, id: target, field }] } : undefined)
+      owned ? { overwrite: [{ kind, id: target, field }] } : undefined)
   }
   return { changes, scene: current, applied, skipped, created }
 }
