@@ -2,7 +2,10 @@
 import type { AiTransport } from '@home-renderer/ai'
 import { fakeMessage } from '@home-renderer/ai/testing'
 import { floorplanRequestSpec } from '@home-renderer/floorplan/recognition'
-import { screenshotRequestSpec, type ScreenshotImageSize, type ScreenshotResponse } from '@home-renderer/furniture'
+import {
+  partsRequestOptionsSchema, partsRequestSpec, screenshotRequestSpec,
+  type PartsRequestOptions, type PartsResponse, type PartsSolid, type ScreenshotImageSize, type ScreenshotResponse,
+} from '@home-renderer/furniture'
 import { syntheticFloorplanResponse } from '@home-renderer/floorplan/testing'
 import { photoRequestSpec } from '@home-renderer/photo-analysis'
 import { syntheticRoomRegions } from '@home-renderer/photo-analysis/testing'
@@ -173,9 +176,54 @@ function screenshotAnswer(system: unknown, content: unknown) {
 }
 
 /**
+ * 부품 3D 제안(PARTS)의 시험 답. 상판(두께 30mm), 검은 다리 넷(40mm), 가운데 서랍(너비 700mm로 고정)이다.
+ * - 가운데 서랍은 너비가 700mm보다 작은 크기에서 가구 밖으로 나간다. 앱이 그 제안을 버리고 기본 모양을 두는지 본다(M4-11 기준 2).
+ * - 모듈 방식이면 바닥틀과 모듈 한 칸의 방석을 준다.
+ * - 주어지지 않은 치수는 너비 1200, 깊이 600, 높이 750으로 짐작한다(기준 4).
+ */
+export function syntheticPartsResponse(options: PartsRequestOptions): PartsResponse {
+  const e = (ratio: number, mm = 0) => ({ ratio, mm })
+  const whole = { from: e(0), to: e(1) }
+  const box = (name: string, x: PartsSolid['x'], y: PartsSolid['y'], z: PartsSolid['z'], color: string | null = null): PartsSolid =>
+    ({ type: 'box', name, x, y, z, color })
+  const near = { from: e(0), to: e(0, 40) }
+  const far = { from: e(1, -40), to: e(1) }
+  const estimates = {
+    width: options.size.width === null ? 1200 : null,
+    depth: options.size.depth === null ? 600 : null,
+    height: options.size.height === null ? 750 : null,
+  }
+  if (options.module) {
+    return {
+      parts: [box('바닥틀', whole, whole, { from: e(0), to: e(0.3) })],
+      module: [box('방석', { from: e(0, 5), to: e(1, -5) }, { from: e(0, 200), to: e(1) }, { from: e(0.3), to: e(0.6) })],
+      estimates, confidence: 0.7,
+    }
+  }
+  return {
+    parts: [
+      box('상판', whole, whole, { from: e(1, -30), to: e(1) }),
+      ...[near, far].flatMap((x) => [near, far].map((y) => box('다리', x, y, { from: e(0), to: e(1, -30) }, '#202020'))),
+      box('가운데 서랍', { from: e(0.5, -350), to: e(0.5, 350) }, { from: e(1, -20), to: e(1) }, { from: e(0.6), to: e(1, -30) }, '#a0522d'),
+    ],
+    module: [], estimates, confidence: 0.8,
+  }
+}
+
+/** 부품 제안 요청이면 지시문 뒤 글의 '입력:' 줄(보낸 옵션)로 만든 시험 답 */
+function partsAnswer(system: unknown, text: string) {
+  if (systemText(system) !== partsRequestSpec.system) return null
+  const line = text.split('\n').find((l) => l.startsWith('입력: '))
+  const options = line ? partsRequestOptionsSchema.safeParse((() => {
+    try { return JSON.parse(line.slice('입력: '.length)) as unknown } catch { return null }
+  })()) : null
+  return options?.success ? syntheticPartsResponse(options.data) : null
+}
+
+/**
  * 받은 요청의 마지막 글(지시문 뒤의 글)을 보고 답하는 전송. 바깥으로 요청하지 않는다.
  * TEST_SUGGEST는 옵션을 읽어 items를 그대로 돌려주고, FLOORPLAN에는 시험용 평면도 응답을, PHOTO에는 합성 방 사진의 영역을,
- * SCREENSHOT에는 보낸 장 크기에 맞춘 시험 상품(syntheticScreenshotResponse)을,
+ * SCREENSHOT에는 보낸 장 크기에 맞춘 시험 상품(syntheticScreenshotResponse)을, PARTS에는 시험 부품(syntheticPartsResponse)을,
  * 그 밖의 기능에는 TEST_POINTS의 답을 준다.
  */
 export function echoTransport(): AiTransport {
@@ -190,6 +238,8 @@ export function echoTransport(): AiTransport {
       if (photo) return fakeMessage({ body: photo, usage: { input_tokens: 1600, output_tokens: 900 } })
       const screenshot = screenshotAnswer(params.system, content)
       if (screenshot) return fakeMessage({ body: screenshot, usage: { input_tokens: 2400, output_tokens: 1500 } })
+      const parts = partsAnswer(params.system, text)
+      if (parts) return fakeMessage({ body: parts, usage: { input_tokens: 1500, output_tokens: 1200 } })
       const parsed = suggestOptions.safeParse((() => {
         try { return JSON.parse(text) as unknown } catch { return null }
       })())

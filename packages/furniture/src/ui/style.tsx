@@ -1,4 +1,3 @@
-import type { FurnitureCategory } from '@home-renderer/scene-core'
 import type { ShapeKind, SizingMode } from '../model.ts'
 
 /**
@@ -123,10 +122,7 @@ export function Style() {
   return <style href="home-renderer-furniture" precedence="default">{STYLE}</style>
 }
 
-export const categoryNames: Record<FurnitureCategory, string> = {
-  sofa: '소파', chair: '의자', table: '테이블·식탁', desk: '책상', bed: '침대', bookshelf: '책장', drawers: '서랍장',
-  cabinet: '수납장', appliance: '가전', rug: '깔개', other: '기타',
-}
+export { categoryNames } from '../model.ts'
 
 export const sizingNames: Record<SizingMode, string> = {
   fixed: '고정 (정해진 크기만)', stretch: '구간 늘이기 (범위로 고르기)', module: '모듈 반복 (개수로 너비)',

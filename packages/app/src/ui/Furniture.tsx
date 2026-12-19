@@ -16,12 +16,15 @@ import type { HomeLibrary, Workspace } from '../state/desk.ts'
 import type { PhotoInput } from '@home-renderer/furniture/ui'
 import { NumberField } from './fields.tsx'
 import { LibraryChanges } from './LibraryChanges.tsx'
-import { ImageColorPicker } from './Photos.tsx'
+import { ImageColorPicker, type SuggestedColor } from './Photos.tsx'
 import { Modal } from './Modal.tsx'
+import { PartsAssist } from './PartsAi.tsx'
 import { ScreenshotAssist } from './ScreenshotAi.tsx'
 import type { ServerSide } from './Server.tsx'
 import { notify, notifyError } from './toasts.tsx'
 import type { AiHomeRef } from '../state/ai/jobs.ts'
+import { COLOR_SIDE, productColor } from '../state/ai/parts.ts'
+import { imagePixels } from '../state/ai/pixels.ts'
 
 /** 가구 창을 무엇으로 열었는지 */
 export type FurnitureTask =
@@ -59,7 +62,7 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
   task: FurnitureTask
   /** 벽걸이 가구의 높이를 정할 때 쓰는 지금 층의 천장 높이 */
   ceiling: number
-  /** 등록 양식의 AI 단추(스크린샷으로 채우기, M4-10b)가 쓰는 서버와 작업을 시작한 집 */
+  /** 등록 양식의 AI 단추(스크린샷으로 채우기 M4-10b, 부품 제안 M4-11)가 쓰는 서버와 작업을 시작한 집 */
   ai?: { server: ServerSide | undefined; home: AiHomeRef; onSignIn?: (() => void) | undefined } | undefined
   onPlace(request: PlaceRequest): void
   /** rotate는 더 돌릴 각도(90도 돌려야 들어갈 때) */
@@ -96,6 +99,7 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
   const colors: ColorInput = useMemo(() => ({
     pick: (photo) => new Promise<string | null>((resolve) => setColorAsk({ photo, resolve })),
   }), [])
+  const productSuggestion = useProductColor(colorAsk?.photo, photos)
   const answerColor = (color: string | null) => {
     colorAsk?.resolve(color)
     setColorAsk(null)
@@ -205,7 +209,10 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
           <FurnitureForm key={page.itemId ?? 'new'} store={library.store} itemId={page.itemId} newId={createId} photos={photos} colors={colors}
             reloadKey={reloadKey}
             assist={ai && ((form) => (
-              <ScreenshotAssist form={form} server={ai.server} home={ai.home} files={files} photos={photos} onSignIn={ai.onSignIn} />
+              <>
+                <ScreenshotAssist form={form} server={ai.server} home={ai.home} files={files} photos={photos} onSignIn={ai.onSignIn} />
+                <PartsAssist form={form} server={ai.server} home={ai.home} photos={photos} onSignIn={ai.onSignIn} />
+              </>
             ))}
             onSaved={(saved: StoredItem) => {
               library.changed()
@@ -254,11 +261,32 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
       </div>
       {colorAsk && (
         <ImageColorPicker title="사진에서 색 고르기" action="이 색 쓰기" url={(id) => photos?.url(id)} onPick={answerColor} onClose={() => answerColor(null)}
+          suggestion={productSuggestion}
           photos={colorAsk.photo ? [{ key: colorAsk.photo.imageId, ...colorAsk.photo, label: '가구 사진' }] : []}
           empty={<p>색을 찍을 사진이 없습니다. 가구에 사진을 먼저 붙여 주세요.</p>} />
       )}
     </Modal>
   )
+}
+
+/**
+ * 가구 사진의 대표색(배경을 뺀 상품 색, M4-11 기준 3). AI를 부르지 않고 이 브라우저에서 픽셀로 잰다.
+ * 색 찍기 창에 '사진으로 제안한 색'으로 보이고, 누르면 근거로 사진 전체를 표시한다. 골라 쓰면 사용자가 고른 색이 된다.
+ */
+function useProductColor(photo: LibraryPhoto | undefined, photos: PhotoInput | null): SuggestedColor | null {
+  const [found, setFound] = useState<{ imageId: string; hex: string } | null>(null)
+  const url = photo && photos?.url(photo.imageId)
+  useEffect(() => {
+    if (!photo || !url) return
+    let stopped = false
+    void imagePixels(url, COLOR_SIDE).then((pixels) => productColor(pixels), () => null).then((hex) => {
+      if (!stopped && hex) setFound({ imageId: photo.imageId, hex })
+    })
+    return () => { stopped = true }
+  }, [photo, url])
+  if (!photo || found?.imageId !== photo.imageId) return null
+  const { width, height } = photo
+  return { hex: found.hex, evidence: { imageId: photo.imageId, region: [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }] } }
 }
 
 function PickPage({ item, loading, task, ceiling, onEdit, onDelete, onPlace }: {

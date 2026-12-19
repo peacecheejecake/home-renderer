@@ -85,9 +85,11 @@ const NO_ACCOUNT = { get: () => OFFLINE, subscribe: () => () => {} }
  * 기능 화면의 AI 단추(M4-5 기준 1). 쓸 수 없으면 이유와 함께 수동으로 하는 길을 보인다.
  * manual은 기능 화면이 준다(예: '직접 그리기'). 로그인하지 않았으면 로그인 단추를 함께 보인다.
  */
-export function AiAction({ title, availability, onStart, manual, onSignIn, onRecheck }: {
+export function AiAction({ title, availability, blocked = null, onStart, manual, onSignIn, onRecheck }: {
   title: string
   availability: AiAvailability
+  /** AI는 쓸 수 있지만 기능 화면 쪽 까닭(예: 보낼 사진이 없음)으로 시작할 수 없으면 그 문장 */
+  blocked?: string | null
   onStart(): void
   manual?: { label: string; run(): void } | undefined
   onSignIn?: (() => void) | undefined
@@ -96,8 +98,10 @@ export function AiAction({ title, availability, onStart, manual, onSignIn, onRec
   const id = useId()
   return (
     <div className="ai-action" data-state={availability.state}>
-      <button type="button" className="main" disabled={availability.state !== 'ok'} aria-describedby={availability.state !== 'ok' ? id : undefined} onClick={onStart}>{title}</button>
+      <button type="button" className="main" disabled={availability.state !== 'ok' || blocked !== null}
+        aria-describedby={availability.state !== 'ok' || blocked !== null ? id : undefined} onClick={onStart}>{title}</button>
       <AiReason id={id} availability={availability} manual={manual} onSignIn={onSignIn} onRecheck={onRecheck} />
+      {availability.state === 'ok' && blocked !== null && <p className="hint" id={id} role="status">{blocked}</p>}
     </div>
   )
 }
@@ -344,6 +348,58 @@ export function AiStartDialog({ server, request, images, onStarted, onClose }: {
           {consented && <button type="button" onClick={() => void load()}>다시 해 보기</button>}
         </div>
       )}
+    </Modal>
+  )
+}
+
+/**
+ * 결과를 기능 화면이 직접 보이는 작업(스크린샷 읽기 M4-10b, 부품 제안 M4-11)이 끝나기를 기다린다. 끝나면 read로 결과를 검사해 넘긴다.
+ * read가 던진 Error의 문장은 화면에 그대로 보인다. 닫으면(onClose) 도는 작업을 어떻게 할지는 부른 쪽이 정한다.
+ */
+export function AiJobWait<T>({ jobId, server, title, working, failedText = '분석하지 못했습니다.', backLabel, read, onDone, onBack, onClose }: {
+  jobId: string
+  server: ServerSide
+  title: string
+  /** 도는 동안 보일 문장 */
+  working: string
+  /** 실패했을 때 서버가 준 까닭 앞에 붙일 문장 */
+  failedText?: string
+  backLabel: string
+  read(result: unknown): T
+  onDone(value: T): void
+  onBack(): void
+  onClose(): void
+}) {
+  const jobs = aiJobsFor(server)
+  const state = useStore(jobs)
+  const job = state.jobs.find((j) => j.id === jobId)
+  const [problem, setProblem] = useState<string | null>(null)
+  const fetchResult = useEffectEvent(async () => {
+    try {
+      const done = await jobs.result(jobId)
+      onDone(read(done.result))
+    } catch (error) {
+      setProblem(error instanceof Error && !('status' in error) ? error.message : problemText(error))
+    }
+  })
+  useEffect(() => { if (job?.state === 'done') void fetchResult() }, [job?.state])
+  const failed = job && (job.state === 'failed' || job.state === 'cancelled')
+  return (
+    <Modal title={title} className="panel shot-flow" onClose={onClose} actions={(
+      <>
+        {failed || problem ? <button type="button" onClick={onBack}>{backLabel}</button> : null}
+        <button type="button" onClick={onClose}>{failed || problem ? '닫기' : '취소'}</button>
+      </>
+    )}>
+      <p role="status">
+        {problem ?? (job?.state === 'failed' ? `${failedText} ${job.error?.message ?? ''}`
+          : job?.state === 'cancelled' ? '취소했습니다.'
+          : job?.state === 'queued' ? `기다리는 중${job.queuePosition ? `(앞에 ${job.queuePosition}개)` : ''}…`
+          : job?.state === 'done' ? '결과를 불러오는 중…'
+          : working)}
+      </p>
+      {!failed && !problem && <p className="hint">보통 수십 초 걸립니다. 취소해도 이미 처리된 호출의 비용은 날 수 있습니다.</p>}
+      {(failed || problem) && <p className="hint">양식에 직접 입력할 수도 있습니다.</p>}
     </Modal>
   )
 }

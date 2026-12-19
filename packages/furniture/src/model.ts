@@ -41,6 +41,12 @@ export const axes = ['width', 'depth', 'height'] as const
 export type Axis = (typeof axes)[number]
 export const axisNames: Record<Axis, string> = { width: '너비', depth: '깊이', height: '높이' }
 
+/** 가구 종류의 이름. 화면과 Claude에게 보내는 글(부품 제안)이 함께 쓴다 */
+export const categoryNames: Record<FurnitureCategory, string> = {
+  sofa: '소파', chair: '의자', table: '테이블·식탁', desk: '책상', bed: '침대', bookshelf: '책장', drawers: '서랍장',
+  cabinet: '수납장', appliance: '가전', rug: '깔개', other: '기타',
+}
+
 /**
  * 치수 하나. 출처가 'ai'인 값은 사용자가 확인하기 전까지 '확인 필요'다.
  * estimated는 치수 표기 없이 사진만 보고 짐작한 값이다(FN-4의 '추정'). 출처와 따로 남는다.

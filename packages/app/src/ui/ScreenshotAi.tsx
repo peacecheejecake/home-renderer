@@ -4,7 +4,7 @@ import {
 } from '@home-renderer/furniture'
 import { axisLabel, categoryNames, fieldNames, type FormAssist, type PhotoInput } from '@home-renderer/furniture/ui'
 import type { FilePicker } from '@home-renderer/platform'
-import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { aiJobsFor, isActive, type AiHomeRef, type AiRequest } from '../state/ai/jobs.ts'
 import {
@@ -12,11 +12,11 @@ import {
   renderShot, statusBarHeight,
   type ShotCrop, type ShotSize,
 } from '../state/ai/screenshot.ts'
-import { aiErrorText } from '../state/ai/status.ts'
+import { COLOR_SIDE, colorDraft, productColor } from '../state/ai/parts.ts'
+import { imagePixels } from '../state/ai/pixels.ts'
+import { isColor } from '../state/ai/suggestions.ts'
 import { errorMessage } from '../state/errors.ts'
-import { serverMessage } from '../state/server/server-library.ts'
-import { useStore } from '../state/store.ts'
-import { AiAction, AiStartDialog, useAiStatus, type AiImages } from './Ai.tsx'
+import { AiAction, AiJobWait, AiStartDialog, useAiStatus, type AiImages } from './Ai.tsx'
 import { NumberField } from './fields.tsx'
 import { Modal } from './Modal.tsx'
 import type { ServerSide } from './Server.tsx'
@@ -51,7 +51,7 @@ export function ScreenshotAssist({ form, server, home, files, photos, onSignIn }
     <div className="shot-start">
       <AiAction title="스크린샷으로 채우기" availability={status.availability} onSignIn={onSignIn}
         onRecheck={() => { void server?.account.refresh(); status.refresh() }}
-        manual={{ label: '양식에 직접 입력', run: form.focus }}
+        manual={{ label: '양식에 직접 입력', run: () => form.focus() }}
         onStart={() => void pick()} />
       {status.availability.state === 'ok' && <p className="hint">쇼핑 앱 화면을 찍은 스크린샷 1~{MAX_SCREENSHOTS}장에서 이름·치수·옵션과 상품 사진을 읽어 양식을 채웁니다.</p>}
       {shots && server && createPortal(
@@ -119,7 +119,12 @@ type Step =
   | { type: 'wait'; jobId: string; sent: SentShot[] }
   | { type: 'review'; reading: ScreenshotReading; sent: SentShot[] }
 
-const problemText = (error: unknown) => aiErrorText(error) ?? serverMessage(error)
+/** 끝난 작업의 결과를 읽기 결과로. 형식이 맞지 않으면 화면에 보일 문장으로 던진다 */
+function readShots(result: unknown): ScreenshotReading {
+  const parsed = parseScreenshotReading(result)
+  if (!parsed.ok) throw new Error('읽기 결과의 형식이 맞지 않습니다. 앱을 새로 고치거나 다시 읽어 주세요.')
+  return parsed.value
+}
 
 function ScreenshotFlow({ initial, form, server, home, files, photos, onClose }: {
   initial: Shot[]
@@ -188,7 +193,8 @@ function ScreenshotFlow({ initial, form, server, home, files, photos, onClose }:
     )
   }
   if (step.type === 'wait') {
-    return <WaitStep jobId={step.jobId} server={server} onClose={close} onBack={() => setStep({ type: 'crop' })}
+    return <AiJobWait jobId={step.jobId} server={server} title="스크린샷을 읽는 중" working="상품 정보를 읽는 중…" failedText="읽지 못했습니다." backLabel="자르기로 돌아가기"
+      read={readShots} onClose={close} onBack={() => setStep({ type: 'crop' })}
       onDone={(reading) => setStep({ type: 'review', reading, sent: step.sent })} />
   }
   if (step.type === 'review') {
@@ -302,50 +308,6 @@ function CropItem({ shot, index, onChange, onRemove }: {
   )
 }
 
-/** 작업이 끝나기를 기다린다. 끝나면 결과를 검사해 넘긴다. 닫으면(onClose) 도는 작업을 취소한다 */
-function WaitStep({ jobId, server, onDone, onBack, onClose }: {
-  jobId: string
-  server: ServerSide
-  onDone(reading: ScreenshotReading): void
-  onBack(): void
-  onClose(): void
-}) {
-  const jobs = aiJobsFor(server)
-  const state = useStore(jobs)
-  const job = state.jobs.find((j) => j.id === jobId)
-  const [problem, setProblem] = useState<string | null>(null)
-  const fetchResult = useEffectEvent(async () => {
-    try {
-      const done = await jobs.result(jobId)
-      const parsed = parseScreenshotReading(done.result)
-      if (!parsed.ok) throw new Error('읽기 결과의 형식이 맞지 않습니다. 앱을 새로 고치거나 다시 읽어 주세요.')
-      onDone(parsed.value)
-    } catch (error) {
-      setProblem(error instanceof Error && !('status' in error) ? error.message : problemText(error))
-    }
-  })
-  useEffect(() => { if (job?.state === 'done') void fetchResult() }, [job?.state])
-  const failed = job && (job.state === 'failed' || job.state === 'cancelled')
-  return (
-    <Modal title="스크린샷을 읽는 중" className="panel shot-flow" onClose={onClose} actions={(
-      <>
-        {failed || problem ? <button type="button" onClick={onBack}>자르기로 돌아가기</button> : null}
-        <button type="button" onClick={onClose}>{failed || problem ? '닫기' : '취소'}</button>
-      </>
-    )}>
-      <p role="status">
-        {problem ?? (job?.state === 'failed' ? `읽지 못했습니다. ${job.error?.message ?? ''}`
-          : job?.state === 'cancelled' ? '취소했습니다.'
-          : job?.state === 'queued' ? `기다리는 중${job.queuePosition ? `(앞에 ${job.queuePosition}개)` : ''}…`
-          : job?.state === 'done' ? '결과를 불러오는 중…'
-          : '상품 정보를 읽는 중…')}
-      </p>
-      {!failed && !problem && <p className="hint">보통 수십 초 걸립니다. 취소해도 이미 처리된 호출의 비용은 날 수 있습니다.</p>}
-      {(failed || problem) && <p className="hint">양식에 직접 입력할 수도 있습니다.</p>}
-    </Modal>
-  )
-}
-
 const NONE = '__none'
 const NEW = '__new'
 
@@ -398,7 +360,25 @@ function ReviewStep({ reading, sent, form, photos, onBack, onClose }: {
   const keyOf = (product: ScreenshotProduct, id: string) => `${product.key}|${id}`
 
   const chosen = useMemo(() => (chosenBase ? answeredProduct(chosenBase, answers) : null), [chosenBase, answers])
-  const review = useMemo(() => (chosen ? formSuggestions(item, chosen.drafts) : null), [chosen, item])
+  /** 상품 영역의 대표색(`${묶음}|${스크린샷}` → 색). 부품 제안 전에도 색을 입힌 모양으로 보이게 양식 제안에 넣는다(M4-11 기준 3) */
+  const [colors, setColors] = useState<ReadonlyMap<string, string | null>>(new Map())
+  const colorShot = chosen?.photos.find((p) => sent[p.image])
+  const colorKey = chosen && colorShot ? keyOf(chosen, String(colorShot.image)) : null
+  useEffect(() => {
+    if (!colorKey || !colorShot || colors.has(colorKey)) return
+    const shot = sent[colorShot.image]!
+    let stopped = false
+    void imagePixels(shot.url, COLOR_SIDE).then((pixels) => {
+      const f = pixels.width / shot.size.width
+      const box = colorShot.box
+      return productColor(pixels, { x: box.x * f, y: box.y * f, width: box.width * f, height: box.height * f })
+    }, () => null).then((hex) => {
+      if (!stopped) setColors((now) => new Map(now).set(colorKey, hex))
+    })
+    return () => { stopped = true }
+  }, [colorKey])
+  const color = colorKey ? colors.get(colorKey) ?? null : null
+  const review = useMemo(() => (chosen ? formSuggestions(item, color ? [...chosen.drafts, colorDraft(color)] : chosen.drafts) : null), [chosen, item, color])
 
   const nameOf = (product: ScreenshotProduct) => product.name ?? `이름 모르는 상품 ${products.indexOf(product) + 1}`
   const move = (image: number, value: string) => {
@@ -508,9 +488,9 @@ function ReviewStep({ reading, sent, form, photos, onBack, onClose }: {
                       {row.item.confidence !== undefined && <span className="badge soft">신뢰도 {Math.round(row.item.confidence * 100)}%</span>}
                     </div>
                     <p className="ai-values shot-values">
-                      <span>지금 <span className="ai-value">{valueText(field, field === 'name' && blankName ? undefined : row.current)}</span></span>
+                      <span>지금 <span className="ai-value">{isColor(row.current) && <span className="swatch" style={{ background: row.current }} aria-hidden="true" />}{valueText(field, field === 'name' && blankName ? undefined : row.current)}</span></span>
                       <span aria-hidden="true">→</span>
-                      <span>제안 <span className="ai-value">{valueText(field, row.item.value)}</span></span>
+                      <span>제안 <span className="ai-value">{isColor(row.item.value) && <span className="swatch" style={{ background: row.item.value }} aria-hidden="true" />}{valueText(field, row.item.value)}</span></span>
                     </p>
                     {row.userValue && <p className="hint">양식에 이미 적은 값입니다. 고르면 이 제안으로 바꿉니다.</p>}
                   </li>

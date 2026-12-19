@@ -1,5 +1,6 @@
 import type { AnyAiFeature } from './features.ts'
 import { floorplanFeature } from './floorplan.ts'
+import { partsFeature } from './parts.ts'
 import { photoFeature } from './photo.ts'
 import { screenshotFeature } from './screenshot.ts'
 
@@ -12,4 +13,5 @@ export const SERVER_AI_FEATURES: readonly AnyAiFeature[] = [
   floorplanFeature,
   photoFeature,
   screenshotFeature,
+  partsFeature,
 ]

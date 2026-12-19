@@ -1,3 +1,4 @@
+import { deltaE2000, hexToRgb, srgbToLab } from '@home-renderer/photo-analysis'
 import { expect, test, type Page } from '@playwright/test'
 import { button, choose, image, plan, shot, startExample, storedHomes, watch } from './support.ts'
 
@@ -38,7 +39,7 @@ async function openNewForm(page: Page) {
 }
 
 type StoredItem = {
-  name: string; category: string; note?: string; references: { name: string; mm: number }[]; photos: { imageId: string; width: number; height: number }[]
+  name: string; color?: string; category: string; note?: string; references: { name: string; mm: number }[]; photos: { imageId: string; width: number; height: number }[]
   options: { name: string; type: string }[]; primaryPhoto?: string
   size: Record<string, { mm: number; source: string } | undefined>; provenance?: Record<string, { source: string } | undefined>
 }
@@ -56,7 +57,8 @@ test('스크린샷을 잘라 보내고, 상품별 묶음을 옮기고, 되묻기
   await expect(form(page).getByText(/로그인해야 쓸 수 있습니다\. ‘양식에 직접 입력’으로 직접 할 수 있습니다\./)).toBeVisible()
   await form(page).getByRole('button', { name: '양식에 직접 입력' }).click()
   await expect(form(page).getByLabel('이름', { exact: true })).toBeFocused()
-  await form(page).getByRole('button', { name: '로그인' }).click()
+  // 부품 제안(M4-11) 단추도 같은 까닭을 보이므로 스크린샷 단추 쪽의 로그인을 누른다.
+  await form(page).locator('.shot-start').first().getByRole('button', { name: '로그인' }).click()
   await login(page, 'ai-shot')
   await expect(plan(page).locator('> g').first()).toBeAttached()
   await openNewForm(page)
@@ -219,6 +221,12 @@ test('스크린샷을 잘라 보내고, 상품별 묶음을 옮기고, 되묻기
   await expect(row('비고')).toContainText('브랜드: 시험브랜드')
   expect(await row('비고').textContent()).not.toContain('\u202e')
 
+  // 상품 영역의 대표색(M4-11 기준 3): 첫 장 상품 영역에서 잰 색이 제안되어, 부품 제안 전에도 그 색의 모양으로 보인다.
+  await expect(row('색')).toContainText('#')
+  const colorText = (await row('색').locator('.ai-value').last().textContent())!.trim()
+  expect(colorText).toMatch(/^#[0-9a-f]{6}$/)
+  expect(deltaE2000(srgbToLab(...hexToRgb(colorText)), srgbToLab(...hexToRgb('#8a6f5a')))).toBeLessThan(3)
+  await expect(row('색').getByRole('checkbox')).toBeChecked()
   // 상품 영역 사진(기준 3): 둘째 장 것은 빼고 넣는다.
   const photos = result.getByRole('group', { name: '가구 사진' })
   await expect(photos.getByRole('checkbox')).toHaveCount(2)
@@ -226,7 +234,7 @@ test('스크린샷을 잘라 보내고, 상품별 묶음을 옮기고, 되묻기
   await shot(page, 'screenshot-review')
   await result.getByRole('button', { name: /^고른 것 양식에 넣기/ }).click()
   await expect(result).toHaveCount(0)
-  await expect(page.getByText('양식에 넣었습니다: 제안 7개, 사진 1장. 확인하고 저장해 주세요.')).toBeVisible()
+  await expect(page.getByText('양식에 넣었습니다: 제안 8개, 사진 1장. 확인하고 저장해 주세요.')).toBeVisible()
 
   // 양식: 이름은 그대로, 치수는 '확인 필요', 사진 한 장
   await expect(form(page).getByPlaceholder('예: 3인용 소파')).toHaveValue('우리 소파')
@@ -245,6 +253,8 @@ test('스크린샷을 잘라 보내고, 상품별 묶음을 옮기고, 되묻기
   expect(item!.provenance?.category?.source).toBe('ai')
   expect(item!.provenance?.note?.source).toBe('ai')
   expect(item!.note).toContain('가격: 399,000원')
+  expect(item!.color).toBe(colorText)
+  expect(item!.provenance?.color?.source).toBe('ai')
   expect(item!.photos).toHaveLength(1)
   expect(item!.primaryPhoto).toBe(item!.photos[0]!.imageId)
   // 상품 영역(310×(782의 40%)쯤)만 잘라 넣었고 원래 스크린샷(390×844)은 저장하지 않았다.

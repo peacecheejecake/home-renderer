@@ -54,8 +54,8 @@ export interface FormAssist {
   apply(suggestions: LibrarySuggestions, chosen: readonly string[], photos?: readonly LibraryPhoto[]): LibrarySuggestionResult
   /** 더 넣을 수 있는 사진 수 */
   photoRoom(): number
-  /** 직접 적는 길: 이름 칸으로 간다 */
-  focus(): void
+  /** 직접 적는 길: 이름 칸(기본), 또는 기본 모양 고르기로 간다 */
+  focus(target?: 'name' | 'shape'): void
 }
 
 /** 새 가구의 바탕. 종류와 치수 방식은 양식에서 고른 값이다. */
@@ -109,6 +109,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
   const [fills, setFills] = useState<FormFill[]>([])
   const url = usePhotoUrl(photos)
   const nameInput = useRef<HTMLInputElement>(null)
+  const shapeSelect = useRef<HTMLSelectElement>(null)
 
   const baseItem = useMemo(
     () => (fills.length > 0 ? withFills(base?.item ?? blankItem(id), fills) : base?.item ?? newBase(id, draft)),
@@ -290,7 +291,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
       return next.result
     },
     photoRoom: () => Math.max(0, LIBRARY_LIMITS.photos - live.current.draft.photos.length),
-    focus: () => nameInput.current?.focus(),
+    focus: (target = 'name') => (target === 'shape' ? shapeSelect : nameInput).current?.focus(),
   }
   const confirm = (field: TrackedField) => update({ confirmed: [...draft.confirmed.filter((f) => f !== field), field] })
   const aiMark = (field: TrackedField) => (aiFields.includes(field) ? (
@@ -513,7 +514,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
           <div className="hrf-row">
             <div className="hrf-field">
               <label htmlFor={`${ids}-shape`}>기본 모양</label>{aiMark('shape')}
-              <select id={`${ids}-shape`} value={draft.shape ?? ''} onChange={(e) => {
+              <select ref={shapeSelect} id={`${ids}-shape`} value={draft.shape ?? ''} onChange={(e) => {
                 const value = e.target.value as ShapeKind | ''
                 const { shape: _s, ...rest } = draft
                 setDraft(value === '' ? rest : { ...draft, shape: value })
