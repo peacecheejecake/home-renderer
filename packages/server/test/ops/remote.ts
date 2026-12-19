@@ -1,5 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, writeFileSync } from 'node:fs'
+import { createServer, type AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Browser, type Harness } from '../helpers.ts'
@@ -8,6 +9,20 @@ import { Browser, type Harness } from '../helpers.ts'
 export const SERVER_ROOT = join(import.meta.dirname, '..', '..')
 export const MAIN = join(SERVER_ROOT, 'src', 'main.ts')
 export const OPS = join(SERVER_ROOT, 'scripts', 'ops.ts')
+
+/**
+ * 지금 비어 있는 포트를 받는다. 다른 작업 폴더의 시험이 같은 때 돌 수 있어 고정 포트를 쓰면 서로의 서버에 막힌다.
+ * 닫은 뒤 서버를 띄우기까지 잠깐 비지만, 운영체제는 방금 내준 임시 포트를 곧바로 다시 내주지 않는다.
+ */
+export function freePort(): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = createServer()
+    server.once('error', reject).listen(0, '127.0.0.1', () => {
+      const { port } = server.address() as AddressInfo
+      server.close(() => resolve(port))
+    })
+  })
+}
 
 /** 환경 파일을 0600으로 쓴다. */
 export function writeEnvFile(path: string, env: Record<string, string>) {

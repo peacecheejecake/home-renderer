@@ -261,7 +261,7 @@ sudo -u homerenderer node /srv/home-renderer/current/packages/server/scripts/ops
 2. 서버를 멈춘다(`systemctl stop`. SIGTERM을 받은 서버는 방이 남은 일을 저장하고 닫는다).
 3. DB를 `shared/deploy/db-before-<id>.sqlite`로 떠 둔다.
 4. `current`를 새 release로 한 번에 바꾸고 서버를 시작한다. DB 변경은 서버가 시작하며 적용한다.
-5. `/api/health`가 새 release id로 답할 때까지 기다린다(`--health-timeout`, 기본 60초). 이 기기 안에서 바로 부르므로 자세한 상태(release id)를 받는다(7장). 통과하면 `--stable-seconds`(기본 5초) 뒤에 프로세스가 살아 있고 다시 답하는지 한 번 더 본다. 뜨자마자 죽는 버전을 성공으로 치지 않기 위해서다. 그보다 늦게 죽는 버전은 systemd가 다시 띄우고(`Restart=on-failure`), 계속 죽으면 되돌리기로 돌아간다.
+5. `/api/health`가 새 release id로 답할 때까지 기다린다(`--health-timeout`, 기본 60초). 이 기기 안에서 바로 부르므로 자세한 상태(release id)를 받는다(7장). 통과하면 `--stable-seconds`(기본 5초) 뒤에 프로세스가 살아 있고 다시 답하는지 한 번 더 본다(답은 같은 `--health-timeout`만큼 기다린다. 프로세스가 죽으면 바로 실패다). 뜨자마자 죽는 버전을 성공으로 치지 않기 위해서다. 그보다 늦게 죽는 버전은 systemd가 다시 띄우고(`Restart=on-failure`), 계속 죽으면 되돌리기로 돌아간다.
 6. 실패하면 자동으로 되돌린다: 새 버전을 멈추고, DB 변경이 적용되었으면 떠 둔 DB로 돌아가고, 앞 버전으로 `current`를 바꿔 다시 시작한다. 종료 코드 1과 함께 "되돌렸다"고 알린다.
 
 서버가 멈춘 몇 초 동안 편집하던 사람은 앱이 저절로 다시 연결하고, 그사이 한 편집(대기 묶음)을 다시 보내 확정받는다(M3-8). 자동 시험 `test/ops/deploy.test.ts`가 이것을 실제 배포 명령으로 확인한다.

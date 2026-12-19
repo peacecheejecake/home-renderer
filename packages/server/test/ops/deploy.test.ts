@@ -6,21 +6,22 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 import { copySourceTree, dbMigrations, layoutOf, processService, readState } from '../../src/ops/deploy.ts'
 import { LiveClient, putWall, sleep } from '../rooms/helpers.ts'
-import { RemoteBrowser, runOps, writeEnvFile } from './remote.ts'
+import { freePort, RemoteBrowser, runOps, writeEnvFile } from './remote.ts'
 
-/** 이 시험이 쓰는 포트(M3-17 작업에 배정된 5336). 복구 시험은 5337을 쓴다. */
-const PORT = 5336
+/** 서버를 띄울 포트. 다른 작업 폴더에서 같은 시험이 동시에 돌 수 있어 고정하지 않는다. */
+const PORT = await freePort()
 const BASE = `http://127.0.0.1:${PORT}`
 const REPO = join(import.meta.dirname, '..', '..', '..', '..')
 
 let dir = ''
 const clients: CollabClient[] = []
+// stop()은 SIGTERM 뒤 20초, SIGKILL 뒤 5초까지 기다린다. 기본 10초로 끊으면 부하 때 정리가 끝나기 전에 시험이 실패한다.
 afterEach(async () => {
   for (const c of clients.splice(0)) await c.close()
   // 이 시험이 띄운 서버만 끈다.
   if (dir) await processService(layoutOf(join(dir, 'root')), join(dir, 'root', 'shared', 'home-renderer.env')).stop()
   if (dir) rmSync(dir, { recursive: true, force: true })
-})
+}, 30_000)
 
 async function until(check: () => boolean, timeoutMs: number, what: string) {
   const end = Date.now() + timeoutMs
@@ -55,7 +56,7 @@ describe('배포와 되돌리기(M3-17 기준 1)', () => {
       HOME_RENDERER_PUBLIC_ORIGIN: BASE, HOME_RENDERER_APP_ORIGIN: BASE,
       HOME_RENDERER_DB: join(root, 'data', 'db.sqlite'), HOME_RENDERER_IMAGE_DIR: join(root, 'data', 'images'),
     })
-    const deploy = () => runOps(['deploy', '--root', root, '--source', source, '--app', 'skip', '--offline', '--health-timeout', '20', '--stable-seconds', '1'])
+    const deploy = () => runOps(['deploy', '--root', root, '--source', source, '--app', 'skip', '--offline', '--stable-seconds', '1'])
 
     // 환경 파일을 남이 읽을 수 있으면 배포하지 않는다.
     writeFileSync(envFile, readFileSync(envFile), { mode: 0o644 })
@@ -148,7 +149,7 @@ describe('배포와 되돌리기(M3-17 기준 1)', () => {
     const needsDb = await runOps(['rollback', '--root', root, '--to', v1])
     expect(needsDb.code).toBe(3)
     expect(needsDb.stderr).toMatch(/--restore-db/)
-    const back = await runOps(['rollback', '--root', root, '--to', v1, '--restore-db', '--health-timeout', '20'])
+    const back = await runOps(['rollback', '--root', root, '--to', v1, '--restore-db'])
     expect(back.code, back.stderr).toBe(0)
     expect((await health()).release).toBe(v1)
     expect(dbMigrations(join(root, 'data', 'db.sqlite'))).not.toContain('0100-ops-trial')

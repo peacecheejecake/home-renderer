@@ -68,4 +68,30 @@ describe('agent-trial 스크립트(M3-18)', () => {
     expect((store.db.prepare('SELECT COUNT(*) AS n FROM agent_tokens').get() as { n: number }).n).toBe(1)
     await store.close()
   })
+  it("'-'로 시작하는 집 id도 --home <id>와 --home=<id> 둘 다 받고, 값을 빠뜨린 --home은 거부한다", async () => {
+    const f = await prepare()
+    // 집 id는 base64url이라 '-'로 시작할 수 있다. 무작위에 맡기지 않고 그런 id를 고정해 만든다.
+    const dashed = '-dashHome_0123456789abc'
+    const doubleDashed = '--home_like_id_0123456'
+    const store = createSqliteStore(f.db)
+    for (const id of [dashed, doubleDashed]) {
+      store.db.prepare('INSERT INTO spaces (id, name, created_by, created_at) VALUES (?, ?, ?, 0)').run(id, id, f.me)
+      store.db.prepare("INSERT INTO members (space_id, user_id, role, joined_at) VALUES (?, ?, 'owner', 0)").run(id, f.me)
+    }
+    await store.close()
+    const secretOf = (file: string) => (JSON.parse(readFileSync(file, 'utf8')) as { Authorization: string }).Authorization.replace('Bearer ', '')
+    const spaced = join(dir, 'spaced.json')
+    const joined = join(dir, 'joined.json')
+    expect(run(f.db, ['me@example.com', '--home', dashed, '--home', doubleDashed, '--out', spaced]).code).toBe(0)
+    expect(run(f.db, ['me@example.com', `--home=${dashed}`, '--out', joined]).code).toBe(0)
+    const check = createSqliteStore(f.db)
+    const tokens = createAgentTokenStore(check.db)
+    expect([...(tokens.verify(secretOf(spaced), Date.now())!.homes as string[])].sort()).toEqual([doubleDashed, dashed].sort())
+    expect(tokens.verify(secretOf(joined), Date.now())!.homes).toEqual([dashed])
+    await check.close()
+    // --home 뒤에 다른 옵션이 오면 값을 잊은 것이다. 옵션 이름을 집 id로 받아 토큰을 만들지 않는다.
+    const forgot = run(f.db, ['me@example.com', '--home', '--read', '--out', join(dir, 'y.json')])
+    expect(forgot.code).toBe(1)
+    expect(forgot.out).toContain("'--home'")
+  })
 })

@@ -6,10 +6,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
 import { png } from '../image-fixtures.ts'
 import { LiveClient, putWall } from '../rooms/helpers.ts'
-import { RemoteBrowser, runOps, startMain, writeEnvFile, type RunningServer } from './remote.ts'
+import { freePort, RemoteBrowser, runOps, startMain, writeEnvFile, type RunningServer } from './remote.ts'
 
-/** 이 시험이 쓰는 포트(M3-17 작업에 배정된 5337). 배포 시험은 5336을 쓴다. */
-const PORT = 5337
+/** 서버를 띄울 포트. 다른 작업 폴더에서 같은 시험이 동시에 돌 수 있어 고정하지 않는다. */
+const PORT = await freePort()
 const BASE = `http://127.0.0.1:${PORT}`
 
 let dir = ''

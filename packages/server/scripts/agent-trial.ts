@@ -5,8 +5,9 @@
  *
  * 쓰는 법(서버가 켜져 있고, 그 사람이 한 번 로그인한 뒤):
  *   HOME_RENDERER_DB=<개발 DB 경로> node packages/server/scripts/agent-trial.ts <이메일>
- *     [--home <집 id>]... [--read] [--days 1] [--out <파일>] [--url http://localhost:5320]
+ *     [--home=<집 id>]... [--read] [--days 1] [--out <파일>] [--url http://localhost:5320]
  * --home을 주면 그 집들만 쓰는 토큰을 만든다(여러 번 줄 수 있다). 없으면 모든 집이다.
+ * 집 id는 base64url이라 '-'로 시작할 수 있다. `--home=<id>`로 붙여 쓰는 것을 권하고, 띄어 쓴 `--home <id>`도 받는다.
  * 등록 명령은 전역 설정에 넣는 것과, 전역 설정을 바꾸지 않고 그 실행에만 쓰는 것을 함께 보인다.
  */
 import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -16,7 +17,29 @@ import { parseArgs } from 'node:util'
 import { createAgentTokenStore } from '../src/agents/tokens.ts'
 import { createSqliteStore } from '../src/sqlite-store.ts'
 
+const optionNames = ['home', 'read', 'days', 'out', 'url'] as const
+
+/**
+ * parseArgs는 `--home -abc`처럼 값이 '-'로 시작하면 값을 잊은 것으로 보고 거부한다. 집 id는 '-'로 시작할 수 있으므로
+ * 띄어 쓴 --home 값을 `--home=값`으로 붙인다. 다음 인자가 이 스크립트의 옵션 이름이면 값을 잊은 것이니 그대로 둔다.
+ */
+function joinHomeValues(args: readonly string[]): string[] {
+  const isOption = (arg: string) => optionNames.some((name) => arg === `--${name}` || arg.startsWith(`--${name}=`))
+  const out: string[] = []
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!
+    const next = args[i + 1]
+    if (arg === '--') { out.push(...args.slice(i)); break }
+    if (arg === '--home' && next !== undefined && next.startsWith('-') && !isOption(next)) {
+      out.push(`--home=${next}`)
+      i++
+    } else out.push(arg)
+  }
+  return out
+}
+
 const { values, positionals } = parseArgs({
+  args: joinHomeValues(process.argv.slice(2)),
   allowPositionals: true,
   options: {
     home: { type: 'string', multiple: true, default: [] },
@@ -29,7 +52,7 @@ const { values, positionals } = parseArgs({
 const email = positionals[0]
 const dbPath = process.env.HOME_RENDERER_DB
 if (!email || !dbPath) {
-  console.error('HOME_RENDERER_DB=<개발 DB> node packages/server/scripts/agent-trial.ts <이메일> [--home <집 id>]... [--read] [--days 1] [--out 파일] [--url 서버 주소]')
+  console.error('HOME_RENDERER_DB=<개발 DB> node packages/server/scripts/agent-trial.ts <이메일> [--home=<집 id>]... [--read] [--days 1] [--out 파일] [--url 서버 주소]')
   process.exit(1)
 }
 if (dbPath.includes('prod') || process.env.HOME_RENDERER_ENV === 'production') {

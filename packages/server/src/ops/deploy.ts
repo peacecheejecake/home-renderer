@@ -483,11 +483,14 @@ export async function activateRelease(ctx: DeployContext, id: string): Promise<D
     await switchCurrent(layout, id)
     log(`새 버전을 시작한다: ${id}`)
     await service.start()
-    let healthy = await waitHealthy(ctx.health, id, { timeoutMs: ctx.healthTimeoutMs ?? 60_000, alive: () => service.alive() })
+    const healthTimeoutMs = ctx.healthTimeoutMs ?? 60_000
+    let healthy = await waitHealthy(ctx.health, id, { timeoutMs: healthTimeoutMs, alive: () => service.alive() })
     const stableMs = ctx.stableMs ?? 5000
     if (healthy && stableMs > 0) {
       await sleep(stableMs)
-      healthy = service.alive() !== false && await waitHealthy(ctx.health, id, { timeoutMs: 3000, alive: () => service.alive() })
+      // 죽은 프로세스는 alive()로 곧바로 걸러지므로, 살아 있는 서버의 답은 첫 확인과 같은 시간만큼 기다린다.
+      // 막 뜬 서버는 다시 붙는 편집자들의 방을 여느라 잠깐 느릴 수 있어, 짧게 끊으면 느린 기기에서 멀쩡한 버전을 되돌린다.
+      healthy = service.alive() !== false && await waitHealthy(ctx.health, id, { timeoutMs: healthTimeoutMs, alive: () => service.alive() })
       if (!healthy) log('새 버전이 첫 건강 확인 뒤 곧 멈췄다')
     }
     const after = dbMigrations(ctx.dbPath)
