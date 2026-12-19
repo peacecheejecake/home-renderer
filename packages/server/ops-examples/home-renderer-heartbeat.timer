@@ -1,0 +1,12 @@
+# home-renderer-heartbeat.service를 10분마다 돌린다(M3-17h). 감시 서비스의 기간은 10분, 유예는 15분 이상으로 둔다.
+[Unit]
+Description=home-renderer 바깥 감시 신호 10분마다
+
+[Timer]
+OnCalendar=*:0/10
+RandomizedDelaySec=30
+# 꺼져 있던 동안 놓친 차례는 다시 돌리지 않는다. 신호가 없던 시간은 감시 서비스가 알린다.
+Persistent=false
+
+[Install]
+WantedBy=timers.target

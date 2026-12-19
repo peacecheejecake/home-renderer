@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  집 컴퓨터(macOS)에서 10분마다 바깥 감시 신호(M3-17h). docs/operations.md 7장, 9장.
+  서버가 살아 있고 알림이 없으면 HOME_RENDERER_HEARTBEAT_URL을, 아니면 그 주소의 /fail을 부른다.
+  USERNAME과 node 경로(`which node`, v24 이상)를 바꿔 ~/Library/LaunchAgents/에 두고
+  launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.heartbeat.plist 로 켠다.
+  감시 주소는 비밀값이다. 여기에 적지 않고 환경 파일(0600)에서 읽는다.
+  기록(heartbeat.log)에는 주소와 응답 본문이 나오지 않는다.
+  컴퓨터가 잠들면 신호가 끊기고 감시 서비스가 알린다(그 동안 바깥에서 서버에 닿지 못하므로 맞는 알림이다).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.home-renderer.heartbeat</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/USERNAME/.nvm/versions/node/v24.22.1/bin/node</string>
+    <string>/Users/USERNAME/home-renderer-run/current/packages/server/scripts/ops.ts</string>
+    <string>heartbeat</string>
+    <string>--env-file</string>
+    <string>/Users/USERNAME/home-renderer-run/shared/home-renderer.env</string>
+  </array>
+  <key>StartInterval</key>
+  <integer>600</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- 077: 만든 파일을 소유자만 읽게 한다 -->
+  <key>Umask</key>
+  <integer>63</integer>
+  <key>StandardOutPath</key>
+  <string>/Users/USERNAME/home-renderer-run/shared/logs/heartbeat.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Users/USERNAME/home-renderer-run/shared/logs/heartbeat.log</string>
+</dict>
+</plist>

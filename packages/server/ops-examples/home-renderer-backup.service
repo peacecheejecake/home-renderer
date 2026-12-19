@@ -2,8 +2,7 @@
 # 비밀값은 여기에 적지 않는다. 열쇠와 대상은 환경 파일(0600)에서 읽는다. 경로는 docs/operations.md 2장의 설치를 따른다.
 [Unit]
 Description=home-renderer 백업
-# 실패를 바깥으로 알릴 단위는 사용자 승인 뒤에 붙인다(docs/operations.md 10장). 지금은 journal과 서버 알림이 받는다.
-# OnFailure=home-renderer-alert@%n.service
+# 실패는 status.json에 남고, 바깥 감시 신호(home-renderer-heartbeat)가 BACKUP_FAILED로 알린다(docs/operations.md 7장).
 
 [Service]
 Type=oneshot

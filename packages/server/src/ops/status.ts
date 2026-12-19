@@ -40,13 +40,15 @@ export function writeBackupStatus(stateDir: string, change: Partial<BackupStatus
 }
 
 /** 운영자에게 알릴 것. 코드는 건강 확인 경로에도 나간다(자세한 문장은 서버 기록에만). */
-export type AlertCode =
-  | 'BACKUP_UNCONFIGURED'
-  | 'BACKUP_NEVER'
-  | 'BACKUP_FAILED'
-  | 'BACKUP_STALE'
-  | 'BACKUP_MISSING_IMAGES'
-  | 'DISK_LOW'
+export const ALERT_CODES = [
+  'BACKUP_UNCONFIGURED',
+  'BACKUP_NEVER',
+  'BACKUP_FAILED',
+  'BACKUP_STALE',
+  'BACKUP_MISSING_IMAGES',
+  'DISK_LOW',
+] as const
+export type AlertCode = typeof ALERT_CODES[number]
 
 export interface Alert {
   code: AlertCode

@@ -15,6 +15,7 @@
 브라우저 ──HTTPS──> Caddy(:443) ─┬─ /api/*, /auth/*, /mcp ──> node 서버(127.0.0.1:5331, HTTP)
                                  └─ 그 밖 ──> 앱 정적 파일(current/packages/app/dist)
 매시간 timer ──> ops.ts backup ──> 암호화한 사본 ──> 백업 대상(지금은 폴더, 나중에 R2)
+10분 timer ──> ops.ts heartbeat ──> 서버·알림 확인 ──HTTPS──> 바깥 감시(Healthchecks 등, 7장)
 ```
 
 서버 폴더(아래에서 `/srv/home-renderer`):
@@ -131,8 +132,7 @@ WantedBy=multi-user.target
 ```ini
 [Unit]
 Description=home-renderer 백업
-# 실패를 알릴 단위를 승인 뒤에 붙인다(8장). 지금은 journal과 서버 알림이 받는다.
-# OnFailure=home-renderer-alert@%n.service
+# 실패는 status.json에 남고, 바깥 감시 신호(heartbeat)가 BACKUP_FAILED로 알린다(7장).
 
 [Service]
 Type=oneshot
@@ -157,6 +157,8 @@ Persistent=true
 WantedBy=timers.target
 ```
 
+바깥 감시 신호(7장). `packages/server/ops-examples/home-renderer-heartbeat.service`와 `home-renderer-heartbeat.timer`를 `/etc/systemd/system/`에 복사한다. 10분마다 `ops.ts heartbeat --env-file …`을 돌린다. 서버가 죽어 있을 때도 돌아야 하므로 서버 단위에 묶지 않는다. 감시 주소(`HOME_RENDERER_HEARTBEAT_URL`)를 환경 파일에 넣은 뒤에 켠다.
+
 배포 사용자(homerenderer)가 서버를 멈추고 켤 수 있게 `/etc/sudoers.d/home-renderer`(visudo로 편집):
 
 ```text
@@ -166,6 +168,8 @@ homerenderer ALL=(root) NOPASSWD: /usr/bin/systemctl start home-renderer, /usr/b
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable home-renderer home-renderer-backup.timer
+# 감시 주소를 넣은 뒤
+sudo systemctl enable --now home-renderer-heartbeat.timer
 ```
 
 ### Caddy
@@ -233,6 +237,7 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 | `HOME_RENDERER_BACKUP_KEEP_HOURS` | | `48` | 모든 매시간 사본을 남기는 시간 |
 | `HOME_RENDERER_BACKUP_KEEP_DAYS` | | `14` | 하루 하나씩 남기는 날 수. 유예(`SPACE_GRACE_DAYS`)보다 짧아야 한다 |
 | `HOME_RENDERER_BACKUP_STALE_MINUTES` | | `120` | 마지막 성공이 이보다 오래되면 `BACKUP_STALE`을 알린다 |
+| `HOME_RENDERER_HEARTBEAT_URL` ★ | 운영 권장 | 없음 | 바깥 감시(죽은 사람 스위치)의 신호 주소(예: Healthchecks의 `https://hc-ping.com/<uuid>`). https만 받는다. 아는 사람 누구나 '괜찮다'는 신호를 보낼 수 있으므로 비밀값으로 다룬다. `ops.ts heartbeat`만 읽고 서버와 다른 운영 명령은 읽지 않는다(7장) |
 
 ### 서버가 아닌 것
 
@@ -370,7 +375,38 @@ rm -rf /tmp/hr-drill
 - 같은 코드가 `GET /api/health`의 `alerts`에도 나온다(`{"ok":true,"release":"…","alerts":[]}`). 이 자세한 상태는 프록시를 거치지 않고 이 기기 안에서 바로 부른 요청(`curl http://127.0.0.1:5331/api/health`, 배포의 건강 확인)에만 보인다. 바깥에서 부르면 `{"ok":true}`만 답한다(release id와 알림을 아무에게나 보이지 않기 위해서다). 자세한 문장은 기록에만 있다.
 - 운영 명령으로도 볼 수 있다: `ops.ts alerts --env-file …`(알림이 있으면 종료 코드 1).
 - 백업 명령은 실패하면 종료 코드 1로 끝나므로 systemd가 실패로 기록한다(`systemctl status home-renderer-backup`).
-- **바깥으로 보내는 수단은 아직 없다.** 코드의 자리(`AlertSink`, 백업 단위의 `OnFailure=`)만 있다. 제안은 10장에 있다.
+
+### 바깥 알림: 죽은 사람 스위치(M3-17h)
+
+서버 기록과 `/api/health`는 운영자가 들여다봐야 보인다. 그래서 바깥 감시 서비스(예: Healthchecks.io)를 **죽은 사람 스위치**로 쓴다. 주기 실행(systemd timer, launchd)이 10분마다 `ops.ts heartbeat --env-file …`을 돌리고, 문제가 없을 때만 '괜찮다'는 신호를 보낸다. 정해진 시간 안에 신호가 오지 않으면 그 서비스가 운영자에게 메일 등으로 알린다. 서버나 기기가 통째로 죽어 아무것도 보내지 못해도 알림이 오는 것이 이 방식의 요점이다.
+
+`heartbeat`가 하는 일:
+
+1. 이 기기 안에서 바로 `/api/health`를 부른다(자세한 상태를 받는다). 답이 없으면 30초 동안 2초 간격으로 다시 묻는다(`--server-wait 초`). 배포·되돌리기가 서버를 몇 초 멈춘 사이에 실패를 보내지 않기 위해서다. 끝내 답이 없으면 `SERVER_DOWN`, 알림 코드가 없는 답(바깥용 `{"ok":true}`)이면 `SERVER_HEALTH_UNREADABLE`로 본다.
+2. 위 표의 알림을 직접 본다(백업 상태 파일과 디스크). 서버는 10분마다 확인하므로 서버의 코드는 늦을 수 있다(예: 방금 성공한 백업에도 `BACKUP_NEVER`가 남아 있다). 이 명령이 볼 수 있는 코드는 직접 본 것을 따르고, 서버에서는 이 명령이 모르는 코드만 더한다.
+3. 문제가 없으면 `HOME_RENDERER_HEARTBEAT_URL`을 부른다(GET, 본문 없음). 종료 코드 0.
+4. 문제가 있으면 그 주소의 **실패 주소 `<주소>/fail`을 부른다**(POST, 본문은 알림 코드만, 한 줄에 하나). 종료 코드 1. 설정 오류(주소가 없거나 https가 아니거나 환경 파일이 틀림)도 신호를 보내지 않고 종료 코드 1로 끝난다. 이때는 `오류:`로 시작하는 줄이 나오고, 신호가 끊기므로 감시 서비스가 결국 알린다.
+5. 바깥 주소에 닿지 못하면(10초 시간 제한, 네트워크 오류, 2xx가 아닌 응답) 종료 코드 4로 끝나고 이유(`timeout`, `network`, `http-<코드>`)만 출력한다. 다시 시도하지 않는다. 다음 차례가 보내고, 계속 닿지 않으면 감시 서비스가 '신호 없음'으로 알린다.
+
+정한 것과 이유:
+
+- **알림이 있으면 실패 주소를 부른다.** 부르지 않기만 해도 감시 서비스는 기간과 유예가 지난 뒤 알린다. 하지만 실패 주소를 부르면 유예를 기다리지 않고 바로 알리고, 다음 성공 신호에 '풀렸다'를 따로 알린다. 백업 오래됨처럼 이미 기다림을 거친 알림을 25분 더 늦출 까닭이 없다. 배포 중 잠깐 멈춘 서버로 헛알림이 가지 않게 1번에서 기다린다.
+- 실패 본문에는 코드만 넣는다. 자세한 문장에는 경로나 오류가 들 수 있어 바깥으로 보내지 않는다. 자세한 것은 서버 기록과 `ops.ts alerts`로 본다.
+- 주소는 https만 받는다(사용자 이름·암호가 든 주소도 거절). 다른 주소로 넘기는 응답은 따르지 않는다. 주소와 응답 본문은 기록과 명령 출력에 나오지 않는다(`test/ops/secrets.test.ts`, `test/ops/heartbeat.test.ts`). 감시 주소를 아는 사람은 거짓 '괜찮다'를 보낼 수 있으므로 백업 열쇠처럼 환경 파일(0600)에만 둔다. 새면 감시 서비스에서 주소를 새로 만든다.
+- 감시 주소는 `heartbeat`만 읽는다. 주소가 틀리거나 바깥이 닿지 않아도 서버, 백업, 배포 같은 다른 운영 명령은 그대로 돈다(`check-env`는 틀린 주소를 알린다). 주기 실행도 백업과 따로 돈다.
+- 자동 시험은 바깥 서비스를 부르지 않는다. 이 기기 안의 가짜 https 감시(시험마다 만든 자체 서명 인증서)와 주입한 fetch로 본다.
+
+예시 파일(저장소의 `packages/server/ops-examples/`):
+
+- Lightsail: `home-renderer-heartbeat.service`, `home-renderer-heartbeat.timer`(10분마다, 2장).
+- 집 컴퓨터: `com.home-renderer.heartbeat.plist`(10분마다, 9장).
+
+사용자가 할 일(바깥 쪽 설정, 10장의 승인 뒤):
+
+1. Healthchecks.io(무료 등급) 계정을 만들고 감시(check)를 하나 만든다. **기간(Period) 10분, 유예(Grace) 15분** 이상으로 둔다. 유예가 짧으면 주기 실행이 30초쯤 늦거나 바깥 한 번 실패한 것도 알림이 된다. 알림을 받을 메일(또는 메신저)을 붙인다.
+2. 그 감시의 ping 주소를 환경 파일의 `HOME_RENDERER_HEARTBEAT_URL`에 넣고 `ops.ts check-env`로 "바깥 감시 설정됨"을 확인한 뒤, 손으로 `ops.ts heartbeat --env-file …`을 한 번 돌려 감시 서비스에 신호가 왔는지 본다. 그다음 주기 실행을 켠다.
+3. **`/api/health` 바깥 감시**를 따로 둔다. 죽은 사람 스위치는 서버 기기 안에서 보내므로, 기기와 서버는 멀쩡한데 바깥에서 닿지 않는 경우(Caddy·터널·DNS·인증서 문제)는 잡지 못한다. UptimeRobot 같은 무료 감시로 `https://<도메인>/api/health`가 200인지 5분마다 보게 한다(바깥에서는 `{"ok":true}`만 답한다).
+4. 감시 서비스에서 한 번 일부러 알림을 받아 본다(예: 주기 실행을 잠깐 끄거나 손으로 `ops.ts heartbeat`를 서버가 꺼진 상태에서 돌린다).
 
 ## 8. 디스크가 부족할 때
 
@@ -430,7 +466,8 @@ rm -rf /tmp/hr-drill
    Cloudflare 대시보드에서 SSL/TLS의 "Always Use HTTPS"와 HSTS를 켠다. Cloudflare는 요청마다 받은 scheme을 `CF-Visitor`에 적어 넘기고(바깥에서 보낸 같은 이름의 머리글은 덮어쓴다), `cloudflare` 모드의 서버는 그것으로 HTTPS를 판단한다.
 
 5. 백업: 저장소의 `packages/server/ops-examples/com.home-renderer.backup.plist`에서 `USERNAME`과 node 경로를 바꿔 `~/Library/LaunchAgents/`에 두고 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.backup.plist`로 켠다. 매시 7분에 `ops.ts backup --env-file …`을 돌리고, 잠들어 놓친 차례는 깨어날 때 돌린다. 기록은 `shared/logs/backup.log`다. 끄기: `launchctl bootout gui/$(id -u)/com.home-renderer.backup`.
-6. 주의: 절전을 끈다. Cloudflare가 조용한 연결을 끊어도 서버가 10초마다 보내는 tick과 앱의 다시 연결이 이어 준다.
+6. 바깥 감시 신호(7장): 환경 파일에 `HOME_RENDERER_HEARTBEAT_URL=<감시 주소>`를 넣고, `packages/server/ops-examples/com.home-renderer.heartbeat.plist`에서 `USERNAME`과 node 경로를 바꿔 `~/Library/LaunchAgents/`에 둔 뒤 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.heartbeat.plist`로 켠다. 10분마다(그리고 켤 때 한 번) 돈다. 기록은 `shared/logs/heartbeat.log`이고 주소는 나오지 않는다. 끄기: `launchctl bootout gui/$(id -u)/com.home-renderer.heartbeat`. 컴퓨터가 잠들거나 꺼지면 신호가 끊겨 감시 서비스가 알린다. 그동안 바깥에서 서버에 닿지 못하므로 맞는 알림이다.
+7. 주의: 절전을 끈다. Cloudflare가 조용한 연결을 끊어도 서버가 10초마다 보내는 tick과 앱의 다시 연결이 이어 준다.
 
 ## 10. 사용자 승인이 필요한 단계
 
@@ -441,11 +478,10 @@ rm -rf /tmp/hr-drill
 3. Google Cloud에서 OAuth 클라이언트 만들기(로그인 동의 화면, 콜백 `https://<도메인>/auth/callback`).
 4. AWS 계정과 결제, Lightsail 서울 1GB 인스턴스(월 $7), 고정 IP, 스냅샷(GB당 월 $0.05).
 5. Cloudflare R2 버킷과 API 토큰, 그리고 S3 호환 대상 구현(`openTarget`의 `s3` 자리). 백업 사본을 외부 사업자로 보내기 시작하는 단계다.
-6. 바깥 알림 수단 고르기(아래 제안).
+6. 바깥 알림: Healthchecks.io(무료 등급) 계정과 감시 만들기, 기간·유예 정하기, ping 주소를 환경 파일에 넣기, 그리고 UptimeRobot 같은 무료 감시로 바깥에서 `/api/health` 보기(7장의 '사용자가 할 일'). 코드(`ops.ts heartbeat`)와 주기 실행 예시는 있다(M3-17h). 감시 주소를 넣고 주기 실행을 켜면 그때부터 10분마다 그 서비스로 신호(알림 코드 포함)가 나간다.
 7. 첫 외부 배포(서버로 코드 복제, `pnpm install`이 npm 저장소에서 내려받음), DNS를 서버로 바꾸기, 지인 초대.
 
-### 알림 수단 제안(main thread 검토용)
+### 알림 수단(정한 것)
 
-- **권장: 죽은 사람 스위치 + 건강 확인 감시.** 백업 명령이 성공할 때마다 외부 감시 서비스(예: Healthchecks.io 무료 등급)의 주소를 한 번 부르고, 정해진 시간 안에 부르지 않으면 그 서비스가 메일을 보낸다. 서버가 통째로 죽어도 알림이 온다. 같은 서비스나 UptimeRobot 같은 무료 감시로 바깥에서 `/api/health`가 200인지(서버가 살아 있는지) 본다. 알림 코드는 바깥에 보이지 않으므로, 서버 안의 timer가 `ops.ts alerts`를 돌려 알림이 없을 때만 감시 주소를 부르게 한다. 추가 비용 없음(추정), 코드 변경은 백업 성공 뒤 주소 하나 부르기와 환경 변수 하나.
-- 메일 직접 발송: 로그인용으로 검토한 Resend(무료 월 3,000통)로 `AlertSink`가 운영자에게 보낸다. 도메인 인증이 필요하다.
-- 메신저: Telegram 봇이나 Slack 웹훅으로 `AlertSink`가 보낸다. 토큰을 환경 파일에 둔다.
+- **죽은 사람 스위치 + 건강 확인 감시**로 정했다(M3-17h, 7장). 서버 안의 timer가 `ops.ts heartbeat`를 돌려 서버가 살아 있고 알림이 없을 때만 감시 주소를 부르고, 알림이 있으면 실패 주소를 부른다. 서버가 통째로 죽어도 알림이 온다. 바깥에서 `/api/health`가 200인지는 따로 감시한다. 추가 비용 없음(추정).
+- 메일 직접 발송(Resend)이나 메신저(Telegram 봇, Slack 웹훅)로 `AlertSink`가 보내는 방식은 쓰지 않는다. 서버가 죽으면 보내지 못하기 때문이다. 자세한 문장까지 받고 싶어지면 그때 `AlertSink`에 붙인다.

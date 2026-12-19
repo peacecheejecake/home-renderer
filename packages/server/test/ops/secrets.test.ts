@@ -5,15 +5,19 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { readEnvFile } from '../../src/ops/env-file.ts'
+import { HAS_OPENSSL, startFakeMonitor, type FakeMonitor } from './fake-monitor.ts'
 import { runOps, startMain, writeEnvFile, type RunningServer } from './remote.ts'
 
 const REPO = join(import.meta.dirname, '..', '..', '..', '..')
 
 let dir = ''
 let server: RunningServer | null = null
+let monitor: FakeMonitor | null = null
 afterEach(async () => {
   await server?.stop()
   server = null
+  await monitor?.close()
+  monitor = null
   if (dir) rmSync(dir, { recursive: true, force: true })
 })
 
@@ -24,6 +28,9 @@ const SECRET_PATTERNS: [string, RegExp][] = [
   ['Google 비밀', /GOOGLE_CLIENT_SECRET\s*=\s*['"]?(?!<)[A-Za-z0-9_-]{10,}/],
   ['백업·이미지 열쇠', /HOME_RENDERER_(BACKUP|IMAGE)_KEY\s*=\s*['"]?(?!<)[A-Za-z0-9_-]{40,}/],
   ['Cloudflare 터널 토큰', /TUNNEL_TOKEN\s*=\s*['"]?(?!<)[A-Za-z0-9_-]{40,}/],
+  // 바깥 감시 주소는 아는 사람 누구나 신호를 보낼 수 있다(M3-17h).
+  ['바깥 감시 주소', /HOME_RENDERER_HEARTBEAT_URL\s*=\s*['"]?https?:\/\/(?!<)/],
+  ['Healthchecks 주소', /hc-ping\.com\/(?!<)[A-Za-z0-9_-]{8,}/],
 ]
 
 describe('비밀값(M3-17 기준 5)', () => {
@@ -67,6 +74,7 @@ describe('비밀값(M3-17 기준 5)', () => {
       HOME_RENDERER_IMAGE_KEY: randomBytes(32).toString('base64url'),
       HOME_RENDERER_BACKUP_KEY: randomBytes(32).toString('base64url'),
     }
+    const extra = { HEARTBEAT_TOKEN: randomBytes(16).toString('hex'), HEARTBEAT_ANSWER: `answer-${randomBytes(12).toString('hex')}` }
     const envFile = join(dir, 'prod.env')
     writeEnvFile(envFile, {
       HOME_RENDERER_ENV: 'production', HOME_RENDERER_HOST: '127.0.0.1', HOME_RENDERER_PORT: '0',
@@ -93,6 +101,23 @@ describe('비밀값(M3-17 기준 5)', () => {
     expect(checked.stdout).toContain('HOME_RENDERER_BACKUP_KEY')
     const alerts = await runOps(['alerts', '--env-file', envFile])
     expect(alerts.stdout).toContain('알림 없음')
+    // 바깥 감시 신호(M3-17h). 주소는 이 기기 안의 가짜 감시이고, 주소와 응답 본문은 출력에 나오지 않아야 한다.
+    let heartbeat = { code: 0 as number | null, stdout: '', stderr: '' }
+    if (HAS_OPENSSL) {
+      monitor = await startFakeMonitor()
+      monitor.respond = { status: 200, body: extra.HEARTBEAT_ANSWER, delayMs: 0 }
+      const heartbeatEnv = join(dir, 'heartbeat.env')
+      writeEnvFile(heartbeatEnv, {
+        ...readEnvFile(envFile), HOME_RENDERER_PORT: String(listening.port),
+        HOME_RENDERER_HEARTBEAT_URL: `${monitor.origin}/${extra.HEARTBEAT_TOKEN}`,
+      })
+      heartbeat = await runOps(['heartbeat', '--env-file', heartbeatEnv], { env: { NODE_EXTRA_CA_CERTS: monitor.caFile } })
+      expect(heartbeat.code, heartbeat.stderr).toBe(0)
+      expect(monitor.requests).toEqual([{ method: 'GET', path: `/${extra.HEARTBEAT_TOKEN}`, body: '' }])
+      const checkedHeartbeat = await runOps(['check-env', '--env-file', heartbeatEnv])
+      expect(checkedHeartbeat.stdout).toContain('바깥 감시 설정됨')
+      heartbeat.stdout += checkedHeartbeat.stdout + checkedHeartbeat.stderr
+    }
     // 열쇠가 틀리면 값 없이 거절한다.
     const badEnv = join(dir, 'bad.env')
     writeEnvFile(badEnv, { ...readEnvFile(envFile), HOME_RENDERER_BACKUP_KEY: `${secrets.HOME_RENDERER_BACKUP_KEY.slice(0, 20)}` })
@@ -103,9 +128,12 @@ describe('비밀값(M3-17 기준 5)', () => {
     server = null
 
     // 서버 기록(systemd라면 journal에 남는 것)과 운영 명령의 출력 모두
-    const log = [...running.output, backup.stdout, backup.stderr, checked.stdout, checked.stderr, alerts.stdout, bad.stdout, bad.stderr].join('\n')
+    const log = [
+      ...running.output, backup.stdout, backup.stderr, checked.stdout, checked.stderr, alerts.stdout, bad.stdout, bad.stderr,
+      heartbeat.stdout, heartbeat.stderr,
+    ].join('\n')
     expect(log).toContain('server.listening')
-    for (const value of Object.values(secrets)) {
+    for (const value of [...Object.values(secrets), ...Object.values(extra)]) {
       expect(log).not.toContain(value)
       expect(log).not.toContain(value.slice(0, 20))
     }

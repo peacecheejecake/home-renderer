@@ -74,10 +74,14 @@ export function startMain(envFile: string, options: { cwd?: string; main?: strin
 }
 
 /** 운영 명령을 실행한다. */
-export function runOps(args: string[], options: { cwd?: string } = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
+export function runOps(
+  args: string[],
+  options: { cwd?: string; env?: Record<string, string> } = {},
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [OPS, ...args], {
-      cwd: options.cwd ?? SERVER_ROOT, stdio: ['ignore', 'pipe', 'pipe'], env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' },
+      cwd: options.cwd ?? SERVER_ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...options.env },
     })
     let stdout = ''
     let stderr = ''

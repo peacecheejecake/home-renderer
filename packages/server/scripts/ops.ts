@@ -10,6 +10,9 @@
  *   snapshots
  *   restore   [--snapshot latest|<id>] [--allow-older-than-grace]
  *   alerts    알림 확인(종료 코드 0: 없음, 1: 있음)
+ *   heartbeat 바깥 감시에 신호(주기 실행이 부른다). 서버가 살아 있고 알림이 없으면 성공, 아니면 실패 신호
+ *             [--server-wait 초(서버가 답하지 않을 때 다시 물을 시간, 기본 30)]
+ *             종료 코드 0: 성공 신호, 1: 알림이 있어 실패 신호(또는 설정 오류로 신호를 보내지 않음. stderr의 '오류:' 줄), 4: 바깥 주소에 닿지 못함
  *   check-env 환경 파일 검사
  *   keygen    백업 열쇠를 만들어 환경 파일 끝에 더한다(화면에는 열쇠 표시만)
  *
@@ -17,8 +20,8 @@
  *       --health-timeout 초(기본 60), --stable-seconds 초(첫 건강 확인 뒤 다시 볼 때까지, 기본 5)
  */
 import { randomBytes } from 'node:crypto'
-import { appendFileSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { appendFileSync, readFileSync, statfsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import { ConfigError, loadConfig } from '../src/config.ts'
 import { loadHistoryConfig } from '../src/history/config.ts'
@@ -30,7 +33,9 @@ import {
   activateRelease, currentRelease, DeployError, healthTargetOf, layoutOf, prepareRelease, processService, readState, rollback,
   systemdService, type DeployContext, type ReleaseSource, type ServiceControl,
 } from '../src/ops/deploy.ts'
+import { DiskGuard } from '../src/ops/disk.ts'
 import { EnvFileError, readEnvFile } from '../src/ops/env-file.ts'
+import { HEARTBEAT_ENV, HEARTBEAT_SERVER_WAIT_MS, loadHeartbeatUrl, readServerHealth, runHeartbeat } from '../src/ops/heartbeat.ts'
 import { restoreBackup } from '../src/ops/restore.ts'
 import { evaluateAlerts } from '../src/ops/status.ts'
 import { openTarget } from '../src/ops/target.ts'
@@ -53,6 +58,7 @@ const { positionals, values } = parseArgs({
     'allow-older-than-grace': { type: 'boolean', default: false },
     'health-timeout': { type: 'string', default: '60' },
     'stable-seconds': { type: 'string', default: '5' },
+    'server-wait': { type: 'string' },
   },
 })
 
@@ -174,6 +180,39 @@ async function main(command: string | undefined) {
       process.exitCode = alerts.length === 0 ? 0 : 1
       return
     }
+    case 'heartbeat': {
+      const env = loadEnv()
+      const url = loadHeartbeatUrl(env) ?? fail(`${HEARTBEAT_ENV}가 없다`)
+      const config = loadConfig(env)
+      const image = loadImageConfig(env, config.env)
+      const ops = loadOpsConfig(env)
+      const wait = values['server-wait'] === undefined ? HEARTBEAT_SERVER_WAIT_MS / 1000 : Number(values['server-wait'])
+      if (!Number.isFinite(wait) || wait < 0 || wait > 300) fail('--server-wait는 0~300초다')
+      const server = await readServerHealth(healthTargetOf(env), { waitMs: wait * 1000 })
+      // 서버의 확인 주기(10분)를 기다리지 않도록 백업 상태와 디스크는 여기서도 직접 본다.
+      // 폴더가 없으면 만들지 않고 재지 않는다(서버 시작이 만든다).
+      const disk = new DiskGuard({
+        paths: [dirname(config.dbPath), image.dir], minFreeBytes: ops.diskMinFreeBytes,
+        free: (path) => {
+          const s = statfsSync(path)
+          return s.bavail * s.bsize
+        },
+      })
+      const localAlerts = evaluateAlerts({
+        stateDir: ops.backupStateDir, staleMs: ops.staleMs, now: Date.now(), production: config.env === 'production', disk: disk.state,
+      })
+      const result = await runHeartbeat({ url, server, localAlerts })
+      // 주소와 응답 본문은 출력하지 않는다.
+      say(result.problems.length === 0 ? '알림 없음' : `알림: ${result.problems.join(', ')}`)
+      if (result.delivered) {
+        say(result.signal === 'success' ? '바깥 감시에 성공 신호를 보냈다' : '바깥 감시에 실패 신호를 보냈다')
+        process.exitCode = result.signal === 'success' ? 0 : 1
+      } else {
+        process.stderr.write(`오류: 바깥 감시에 ${result.signal === 'success' ? '성공' : '실패'} 신호를 보내지 못했다(${result.failure})\n`)
+        process.exitCode = 4
+      }
+      return
+    }
     case 'check-env': {
       const env = loadEnv()
       const config = loadConfig(env)
@@ -181,7 +220,8 @@ async function main(command: string | undefined) {
       loadHistoryConfig(env)
       const ops = loadOpsConfig(env)
       if (ops.backup) openTarget(ops.backup.target)
-      say(`환경 파일 확인: ${config.env}, ${config.publicOrigin}, 로그인 ${config.login.provider}, 프록시 ${String(config.trustProxy)}, 백업 ${ops.backup ? '설정됨' : '없음'}`)
+      const heartbeat = loadHeartbeatUrl(env)
+      say(`환경 파일 확인: ${config.env}, ${config.publicOrigin}, 로그인 ${config.login.provider}, 프록시 ${String(config.trustProxy)}, 백업 ${ops.backup ? '설정됨' : '없음'}, 바깥 감시 ${heartbeat ? '설정됨' : '없음'}`)
       say(`설정된 이름: ${Object.keys(env).sort().join(', ')}`)
       return
     }
@@ -198,7 +238,7 @@ async function main(command: string | undefined) {
       return
     }
     default:
-      fail('명령: deploy, rollback, releases, backup, snapshots, restore, alerts, check-env, keygen', 2)
+      fail('명령: deploy, rollback, releases, backup, snapshots, restore, alerts, heartbeat, check-env, keygen', 2)
   }
 }
 

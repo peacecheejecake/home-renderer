@@ -1,0 +1,17 @@
+# 바깥 감시 신호(M3-17h). /etc/systemd/system/에 두고 home-renderer-heartbeat.timer와 함께 켠다. docs/operations.md 7장.
+# 서버가 살아 있고 알림이 없으면 HOME_RENDERER_HEARTBEAT_URL을, 아니면 그 주소의 /fail을 부른다.
+# 감시 주소는 비밀값이다. 여기에 적지 않고 환경 파일(0600)에서 읽는다.
+# 서버가 죽어 있을 때도 돌아야 하므로 home-renderer.service에 Requires=/BindsTo=를 걸지 않는다.
+[Unit]
+Description=home-renderer 바깥 감시 신호
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=homerenderer
+Group=homerenderer
+UMask=0077
+# 서버를 기다리는 시간(30초)과 바깥 주소의 시간 제한(10초)보다 넉넉하게 끊는다. 다음 차례와 겹치지 않는다.
+TimeoutStartSec=120
+ExecStart=/usr/bin/node /srv/home-renderer/current/packages/server/scripts/ops.ts heartbeat --env-file /srv/home-renderer/shared/home-renderer.env
