@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>photo-analysis 데모</title>
+    <style>
+      body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; color: #222; }
+      .photos { display: flex; flex-wrap: wrap; gap: 16px; }
+      figure { margin: 0; }
+      canvas { display: block; border: 1px solid #ccc; }
+      .swatch { display: inline-block; width: 14px; height: 14px; border: 1px solid #888; vertical-align: middle; margin-right: 4px; }
+      table { border-collapse: collapse; margin-top: 16px; }
+      td, th { border: 1px solid #ddd; padding: 4px 8px; text-align: left; }
+    </style>
+  </head>
+  <body>
+    <h1>공간 사진 대표색</h1>
+    <p>코드로 그린 방 사진에 영역 다각형(파랑: 면, 빨강: 뺄 영역)을 겹쳐 보이고, 면별 대표색을 계산한다.</p>
+    <div class="photos" id="photos"></div>
+    <h2>합친 값</h2>
+    <table id="merged"><thead><tr><th>면</th><th>정답</th><th>합친 값</th><th>신뢰도</th><th>사진 사이 차이</th><th>사진별</th></tr></thead><tbody></tbody></table>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
