@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">우리 집 3D 시제품</string>
+    <string name="title_activity_main">우리 집 3D 시제품</string>
+    <string name="package_name">dev.homerenderer.webviewproto</string>
+    <string name="custom_url_scheme">dev.homerenderer.webviewproto</string>
+</resources>

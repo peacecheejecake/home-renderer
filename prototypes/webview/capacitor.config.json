@@ -1,0 +1,8 @@
+{
+  "appId": "dev.homerenderer.webviewproto",
+  "appName": "우리 집 3D 시제품",
+  "webDir": "www",
+  "server": { "cleartext": true },
+  "ios": { "webContentsDebuggingEnabled": true },
+  "android": { "webContentsDebuggingEnabled": true }
+}

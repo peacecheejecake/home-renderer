@@ -1,0 +1,22 @@
+{
+  "name": "home-renderer-webview-prototype",
+  "private": true,
+  "type": "module",
+  "description": "M5-1b 웹뷰 시제품. pnpm 워크스페이스 밖이다(pnpm install --ignore-workspace).",
+  "scripts": {
+    "web": "node scripts/build-web.ts",
+    "sync": "node scripts/build-web.ts && cap sync",
+    "bridge": "node bridge/main.ts"
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/app": "9.0.2",
+    "@capacitor/browser": "9.0.2",
+    "@capacitor/core": "9.2.0",
+    "@capacitor/ios": "9.2.0",
+    "@capacitor/preferences": "9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.0"
+  }
+}
