@@ -1,4 +1,4 @@
-import type { Change, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
+import type { Change, Emphasis, EmphasisGhost, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
 import { Canvas } from '@react-three/fiber'
 import {
   Component, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
@@ -10,6 +10,8 @@ import { CameraRig, type Probe } from './CameraRig.tsx'
 import { BACKGROUND, SELECTED } from './colors.ts'
 import { CameraController } from './controller.ts'
 import { Elements } from './Elements.tsx'
+import { emphasisItems, ghostItems as emphasisGhostItems, isEmphasisGhost } from './highlight.ts'
+import { Highlights } from './Highlights.tsx'
 import { OVERLAY, attachGestures } from './gestures.ts'
 import { Joystick } from './Joystick.tsx'
 import { Lights } from './Lights.tsx'
@@ -68,8 +70,18 @@ export interface SceneViewProps {
    * 장면은 바뀌지 않으며, 놓을 때의 변경은 onChange로 따로 온다. 다른 사람에게 실시간으로 보여줄 때 쓴다.
    */
   onMoving?: (bodies: MovingBody[]) => void
-  /** 밖에서 받은 임시 위치. 다른 사람이 끄는 중이거나 과거의 자리를 반투명하게 덧그린다. 장면은 바뀌지 않는다. */
-  ghosts?: readonly BodyGhost[]
+  /**
+   * 밖에서 받은 임시 위치. 다른 사람이 끄는 중이거나 과거의 자리를 반투명하게 덧그린다. 장면은 바뀌지 않는다.
+   * 지금 장면에 없는 요소(EmphasisGhost: 지운 것, 옮기기 전 자리)도 같은 목록으로 받아 그 tone의 색으로 그린다.
+   * 지운 것은 진하게 칠하고 실선, 옮기기 전 자리는 옅게 칠하고 점선이다. 벽, 문·창, 경계선, 방, 설비, 배치를 그린다.
+   */
+  ghosts?: readonly (BodyGhost | EmphasisGhost)[]
+  /**
+   * 읽기 전용 강조(비교의 추가·이동·변경, AI 인식의 신뢰도 낮음). 그 요소에 tone의 색으로 윤곽선과 반투명 면을 덧그린다.
+   * 요소의 재질은 바꾸지 않고, 눌러 고르기와 끌기도 그대로다. 신뢰도 낮음(uncertain)은 점선이다.
+   * 층, 사진, 가구 사본은 그림이 없어 무시한다. 장면에 없는 요소도 무시한다.
+   */
+  emphasis?: readonly Emphasis[]
   /**
    * 다른 사람이 고른 요소(M3-9). 그 사람의 색으로 윤곽을 그리고 이름표를 띄운다. 눌리지 않고 장면은 바뀌지 않는다.
    * 다른 사람의 커서는 평면도(editor-2d)에만 그린다.
@@ -83,7 +95,7 @@ export interface SceneViewProps {
 /** 장면을 3D로 보여준다. 부모 요소를 가득 채운다. */
 export function SceneView({
   scene, levelId, mode, viewpoint, onViewpointChange, selection, onSelect, onChange, tool = SELECT, onExitTool, snap,
-  readOnly = false, onMoving, ghosts, marks, ref, className, style,
+  readOnly = false, onMoving, ghosts, emphasis, marks, ref, className, style,
 }: SceneViewProps) {
   const model = useLevelModel(scene, levelId)
   // 그래픽을 다시 시작해도 시점이 남도록 Canvas 밖에 둔다.
@@ -146,9 +158,14 @@ export function SceneView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controller])
   const ghostItems = useMemo(() => (ghosts ?? []).flatMap((ghost) => {
+    if (isEmphasisGhost(ghost)) return []
     const item = ghostItem(scene, levelId, ghost)
     return item ? [{ ghost, item }] : []
   }), [ghosts, scene, levelId])
+  const emphasized = useMemo(() => emphasisItems(model, emphasis ?? []), [model, emphasis])
+  const removed = useMemo(
+    () => emphasisGhostItems(scene, levelId, (ghosts ?? []).filter(isEmphasisGhost)), [ghosts, scene, levelId],
+  )
   const labelNodes = useRef<(HTMLElement | null)[]>([])
   const poses = arranged.poses ?? undefined
   const labels = useMemo((): (LabelAnchor & { text: string; color?: string | undefined })[] => [
@@ -214,6 +231,8 @@ export function SceneView({
               )}
               {arranged.guides.length > 0 && <Guides guides={arranged.guides} elevation={arranged.guideElevation} />}
             </group>
+            {emphasized.length > 0 && <Highlights elevation={model.elevation} highlights={emphasized} poses={poses} />}
+            {removed.length > 0 && <Highlights elevation={model.elevation} highlights={removed} ghost />}
             {marks && marks.length > 0 && <PresenceOutlines model={model} marks={marks} poses={poses} />}
             <LabelTracker anchors={labels} nodes={labelNodes} floor={model.elevation} />
           </Canvas>

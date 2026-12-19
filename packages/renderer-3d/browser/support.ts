@@ -12,8 +12,8 @@ declare global {
   interface Window { gpu: Gpu }
 }
 
-/** 그리기 횟수와 살아 있는 버퍼 수를 센다. 렌더러가 스스로 보고하는 값에 기대지 않는다. */
-export async function open(page: Page) {
+/** 그리기 횟수와 살아 있는 버퍼 수를 센다. 렌더러가 스스로 보고하는 값에 기대지 않는다. path로 데모의 선택(?pair 등)을 준다. */
+export async function open(page: Page, path = '/') {
   const problems: string[] = []
   page.on('pageerror', (e) => problems.push(e.message))
   page.on('console', (m) => { if (m.type() === 'error') problems.push(m.text()) })
@@ -33,7 +33,7 @@ export async function open(page: Page) {
     proto.createBuffer = function () { window.gpu.buffers++; window.gpu.created++; return createBuffer.call(this) }
     proto.deleteBuffer = function (b) { if (b) window.gpu.buffers--; deleteBuffer.call(this, b) }
   })
-  await page.goto('/')
+  await page.goto(path)
   await expect.poll(() => page.evaluate(() => window.gpu.draws)).toBeGreaterThan(0)
   await settle(page)
   return problems

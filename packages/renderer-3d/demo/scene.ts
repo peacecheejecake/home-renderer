@@ -1,4 +1,6 @@
-import { addEntity, applyChanges, boxVersion, placeFurniture, updateEntity, type Scene } from '@home-renderer/scene-core'
+import {
+  addEntity, applyChanges, boxVersion, placeFurniture, updateEntity, type Emphasis, type EmphasisGhost, type Scene,
+} from '@home-renderer/scene-core'
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 
 const colors: Record<string, { floorColor: string; wallColor: string; ceilingColor?: string }> = {
@@ -33,3 +35,27 @@ export const demoScene: Scene = (() => {
   }))
   return scene
 })()
+
+/** 비교 강조 예시: 소파 추가, 침대 이동, 낮은 벽과 주방 수납 변경, 빈 공간 신뢰도 낮음(M4 표시) */
+export const compareEmphasis: Emphasis[] = [
+  { kind: 'placements', id: 'sofa', tone: 'added' },
+  { kind: 'placements', id: 'bed', tone: 'moved' },
+  { kind: 'walls', id: 'wall-low', tone: 'changed' },
+  { kind: 'fixtures', id: 'fixture-counter', tone: 'changed' },
+  { kind: 'placements', id: 'void', tone: 'uncertain' },
+]
+
+/** 비교 강조 예시의 유령: 침대의 옛 자리, 지운 탁자와 방 3을 나누던 벽 */
+export const compareGhosts: EmphasisGhost[] = [
+  { kind: 'placements', tone: 'moved', entity: { ...demoScene.placements.bed!, position: { x: 2300, y: 4600, elevation: 0 } } },
+  {
+    kind: 'placements', tone: 'removed', entity: {
+      id: 'old-table', levelId: 'level-1', name: '탁자', position: { x: 3900, y: 2200, elevation: 0 }, rotation: 0,
+      size: { width: 1200, depth: 700, height: 750 }, item: { type: 'void' },
+    },
+  },
+  {
+    kind: 'walls', tone: 'removed',
+    entity: { id: 'old-wall', levelId: 'level-1', start: { x: 6000, y: 2030 }, end: { x: 6000, y: 3600 }, thickness: 100 },
+  },
+]

@@ -1,12 +1,14 @@
-import { applyChanges, invertChanges, type Change, type Scene, type Selection, type Viewpoint } from '@home-renderer/scene-core'
+import {
+  applyChanges, invertChanges, type Change, type Emphasis, type EmphasisGhost, type Scene, type Selection, type Viewpoint,
+} from '@home-renderer/scene-core'
 import { StrictMode, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-  DEFAULT_EYE_HEIGHT, SceneView, captureLimit, captureScene, releaseCapture,
+  DEFAULT_EYE_HEIGHT, EMPHASIS_COLORS, SceneView, captureLimit, captureScene, releaseCapture,
   type BodyGhost, type EditorSnapSettings, type MovingBody, type PresenceMark, type SceneTool, type SceneViewHandle, type ViewMode,
 } from '../src/index.ts'
 import { demoVersions, furnish } from './furniture.ts'
-import { demoScene } from './scene.ts'
+import { compareEmphasis, compareGhosts, demoScene } from './scene.ts'
 
 const LEVEL = 'level-1'
 
@@ -37,7 +39,13 @@ export interface DemoBridge {
   moving: MovingBody[][]
   setTool: (tool: SceneTool) => void
   setReadOnly: (readOnly: boolean) => void
-  setGhosts: (ghosts: BodyGhost[]) => void
+  setGhosts: (ghosts: (BodyGhost | EmphasisGhost)[]) => void
+  setEmphasis: (emphasis: Emphasis[]) => void
+  /** ?pair: 오른쪽 화면(시점을 함께 쓰는 둘째 SceneView)의 장면과 강조 */
+  setPairScene: (scene: Scene) => void
+  setPairEmphasis: (emphasis: Emphasis[]) => void
+  /** ?pair: 오른쪽 화면이 알린 시점 */
+  pairReports: Viewpoint[]
   /** 다른 사람의 선택(M3-9) */
   setMarks: (marks: PresenceMark[]) => void
   setSnap: (snap: Partial<EditorSnapSettings>) => void
@@ -50,9 +58,14 @@ declare global {
 }
 
 const reports: Viewpoint[] = []
+const pairReports: Viewpoint[] = []
 const edits: DemoBridge['edits'] = []
 const moving: MovingBody[][] = []
 const SELECT: SceneTool = { type: 'select' }
+/** 3D에서는 색과 선 모양으로만 구별하므로 글자 범례를 함께 둔다. */
+const LEGEND = [
+  ['added', '추가'], ['changed', '변경·이동'], ['removed', '삭제'], ['uncertain', '신뢰도 낮음'],
+] as const
 const options = { echo: true }
 
 function Demo() {
@@ -66,7 +79,12 @@ function Demo() {
   const view = useRef<SceneViewHandle>(null)
   const [tool, setTool] = useState<SceneTool>(SELECT)
   const [readOnly, setReadOnly] = useState(false)
-  const [ghosts, setGhosts] = useState<BodyGhost[]>([])
+  const [ghosts, setGhosts] = useState<(BodyGhost | EmphasisGhost)[]>([])
+  const [emphasis, setEmphasis] = useState<Emphasis[]>([])
+  // ?pair: 나란히 비교처럼 두 화면이 시점 하나를 함께 쓴다.
+  const [pair] = useState(() => new URLSearchParams(location.search).has('pair'))
+  const [pairScene, setPairScene] = useState(demoScene)
+  const [pairEmphasis, setPairEmphasis] = useState<Emphasis[]>([])
   const [marks, setMarks] = useState<PresenceMark[]>([])
   const [snap, setSnap] = useState<Partial<EditorSnapSettings>>({})
   const [undo, setUndo] = useState<Change[][]>([])
@@ -75,6 +93,7 @@ function Demo() {
     scene, initialScene: demoScene, setScene, setMode, viewpoint, setViewpoint, selection, setSelection, reports,
     setMounted, captureScene, captureLimit, releaseCapture, furnish: (count) => furnish(demoScene, count),
     edits, moving, setTool, setReadOnly, setGhosts, setMarks, setSnap, versions: demoVersions,
+    setEmphasis, setPairScene, setPairEmphasis, pairReports,
     get view() { return view.current },
     get echo() { return options.echo },
     set echo(value) { options.echo = value },
@@ -145,6 +164,16 @@ function Demo() {
         >
           실행 취소
         </button>
+        <button
+          type="button" aria-pressed={emphasis.length > 0}
+          onClick={() => {
+            const on = emphasis.length === 0
+            setEmphasis(on ? compareEmphasis : [])
+            setGhosts(on ? compareGhosts : [])
+          }}
+        >
+          비교 강조
+        </button>
         <label><input type="checkbox" checked={readOnly} onChange={(e) => setReadOnly(e.target.checked)} /> 읽기 전용</label>
         {image && <a href={image} target="_blank" rel="noreferrer">만든 이미지</a>}
         <output>
@@ -152,11 +181,16 @@ function Demo() {
           {selection && ` 선택: ${selection.id}`}
         </output>
       </div>
+      {emphasis.length > 0 && (
+        <p className="legend">
+          {LEGEND.map(([tone, text]) => <span key={tone}><i style={{ background: EMPHASIS_COLORS[tone] }} />{text}</span>)}
+        </p>
+      )}
       <div className="stage">
         {mounted && (
           <SceneView
             ref={view} scene={scene} levelId={LEVEL} mode={mode} viewpoint={viewpoint} selection={selection}
-            onSelect={setSelection} tool={tool} readOnly={readOnly} ghosts={ghosts} marks={marks} snap={snap}
+            onSelect={setSelection} tool={tool} readOnly={readOnly} ghosts={ghosts} emphasis={emphasis} marks={marks} snap={snap}
             onExitTool={() => setTool(SELECT)}
             onMoving={(bodies) => { moving.push(bodies) }}
             onChange={(changes, info) => {
@@ -168,6 +202,17 @@ function Demo() {
               reports.push(v)
               setLatest(v)
               if (options.echo) setViewpoint(v)
+            }}
+          />
+        )}
+        {mounted && pair && (
+          <SceneView
+            scene={pairScene} levelId={LEVEL} mode={mode} viewpoint={viewpoint} selection={selection} onSelect={setSelection}
+            emphasis={pairEmphasis} readOnly
+            onViewpointChange={(v) => {
+              pairReports.push(v)
+              setLatest(v)
+              setViewpoint(v)
             }}
           />
         )}

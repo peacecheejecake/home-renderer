@@ -9,3 +9,4 @@ export type {
   BodyGhost, EditInfo, EditorSnapSettings, MovingBody, PlaceItem, SceneTool,
 } from './arrange.ts'
 export type { PresenceMark } from './Presence.tsx'
+export { TONES as EMPHASIS_COLORS } from './Highlights.tsx'
