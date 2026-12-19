@@ -1,0 +1,91 @@
+// Claude API와 실제로 주고받는 자리. 시험은 이것을 가짜로 바꾼다(testing.ts).
+// 재시도는 실행 함수(run.ts)가 직접 한다. 그래서 SDK의 재시도는 끈다(maxRetries: 0).
+
+import Anthropic from '@anthropic-ai/sdk'
+
+export type MessageParams = Anthropic.MessageStreamParams
+export type CountTokensParams = Anthropic.MessageCountTokensParams
+
+export interface TransportCallOptions {
+  readonly signal: AbortSignal
+  /** 이 호출의 제한 시간(ms) */
+  readonly timeoutMs: number
+}
+
+/**
+ * 메시지 한 번 보내기와 토큰 세기. 실패하면 SDK의 오류 객체(Anthropic.APIError 계열)를 던진다.
+ * 가짜 구현도 같은 오류 객체를 던져야 실행 함수의 분류가 같게 동작한다.
+ */
+export interface AiTransport {
+  createMessage(params: MessageParams, options: TransportCallOptions): Promise<Anthropic.Message>
+  countTokens(params: CountTokensParams, options: TransportCallOptions): Promise<{ readonly input_tokens: number }>
+}
+
+/**
+ * 응답(200)이 시작된 뒤에 끊긴 호출. 요금이 났을 수 있으므로 실행 함수는 다시 보내지 않고
+ * 비용이 확실하지 않다고 표시한다. partial은 끊기기 전까지 받은 메시지(입력 토큰 등)다.
+ */
+export class ResponseInterruptedError extends Error {
+  readonly partial: Anthropic.Message | null
+  constructor(cause: unknown, partial: Anthropic.Message | null) {
+    super('응답을 받는 도중 끊겼다', { cause })
+    this.name = 'ResponseInterruptedError'
+    this.partial = partial
+  }
+}
+
+export interface AnthropicTransportOptions {
+  /** 서버 환경 파일의 ANTHROPIC_API_KEY. 비었으면 전송을 만들지 않는다 */
+  readonly apiKey: string | null | undefined
+  /** 시험에서 주입한다. 없으면 전역 fetch */
+  readonly fetch?: typeof globalThis.fetch
+  /** 기본 https://api.anthropic.com */
+  readonly baseURL?: string
+}
+
+export const DEFAULT_BASE_URL = 'https://api.anthropic.com'
+
+const silentLogger = { debug() {}, info() {}, warn() {}, error() {} }
+
+/**
+ * 공식 SDK로 만든 전송. 키가 없으면 null을 돌려주고 SDK 객체도 만들지 않는다.
+ * SDK는 키를 주지 않으면 환경 변수나 `ant auth login` 프로필을 찾아 쓰므로, 키를 명시하고
+ * 다른 자격(authToken)과 주소 환경 변수(ANTHROPIC_BASE_URL)를 막는다. 서버에 다른 자격이 있어도
+ * 이 앱의 비용 장부 밖에서 쓰이지 않게 하려는 것이다.
+ */
+export function createAnthropicTransport(options: AnthropicTransportOptions): AiTransport | null {
+  const apiKey = options.apiKey?.trim()
+  if (!apiKey) return null
+  const client = new Anthropic({
+    apiKey,
+    authToken: null,
+    baseURL: options.baseURL ?? DEFAULT_BASE_URL,
+    maxRetries: 0,
+    // SDK 기록에는 요청 내용이 들어갈 수 있다. ANTHROPIC_LOG 환경 변수로도 켜지지 않게 막는다.
+    logLevel: 'off',
+    logger: silentLogger,
+    ...(options.fetch ? { fetch: options.fetch } : {}),
+  })
+  return {
+    async createMessage(params, { signal, timeoutMs }) {
+      // 출력 한도가 크면 SDK가 비스트리밍 요청을 막고, 긴 요청은 연결이 끊기기 쉬워 스트리밍으로 받는다.
+      const stream = client.messages.stream(params, { signal, timeout: timeoutMs, maxRetries: 0 })
+      let connected = false
+      let snapshot: Anthropic.Message | null = null
+      stream.on('connect', () => { connected = true })
+      stream.on('streamEvent', (_event, current) => { snapshot = current })
+      try {
+        return await stream.finalMessage()
+      } catch (e) {
+        // 200 응답을 받은 뒤의 오류(끊긴 스트림, 스트림 중 오류 이벤트)는 이미 요금이 났을 수 있다.
+        // 취소·시간 초과로 끊은 것은 실행 함수가 따로 알아보므로 그대로 둔다.
+        if (connected && !signal.aborted) throw new ResponseInterruptedError(e, snapshot ? structuredClone(snapshot) : null)
+        throw e
+      }
+    },
+    async countTokens(params, { signal, timeoutMs }) {
+      const result = await client.messages.countTokens(params, { signal, timeout: timeoutMs, maxRetries: 0 })
+      return { input_tokens: result.input_tokens }
+    },
+  }
+}
