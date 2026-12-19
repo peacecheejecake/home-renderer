@@ -1,8 +1,8 @@
 import {
-  MIN_OPENING_WIDTH, SceneError, computeTopology, createSceneSuggestions, distance, distanceToSegment, faceContains,
-  reviewSceneSuggestions, roomRegions, underlaySchema, underlayToPlan,
+  MIN_OPENING_WIDTH, SceneError, TOLERANCE, computeTopology, createSceneSuggestions, distance, distanceToSegment, faceContains,
+  freeSpans, reviewSceneSuggestions, roomRegions, underlaySchema, underlayToPlan,
   type Face, type Fixture, type Opening, type Point, type Room, type Scene, type SceneSuggestions, type SuggestionDraft,
-  type Underlay,
+  type Underlay, type Wall,
 } from '@home-renderer/scene-core'
 import { checkChains, type ChainOptions, type ChainResult } from './chains.ts'
 import { displayRoomName, matchRoomName, roomTypeOfFixture } from './rooms.ts'
@@ -66,6 +66,8 @@ export type FloorplanNotice =
   | { readonly code: 'CHAIN_MISMATCH' | 'CHAIN_INCOMPLETE'; readonly chain: string; readonly message: string }
   | { readonly code: 'WALL_DROPPED'; readonly walls: readonly number[]; readonly message: string }
   | { readonly code: 'OPENING_DROPPED'; readonly opening: number; readonly reason: 'NO_WALL' | 'OVERLAP' | 'TOO_NARROW'; readonly message: string }
+  /** 이미 있는 사용자 벽과 같은 자리의 초안 벽에 붙을 문·창을 그 사용자 벽에 붙였다 */
+  | { readonly code: 'OPENING_REATTACHED'; readonly opening: number; readonly wall: string; readonly message: string }
   | { readonly code: 'ROOM_FIXTURE_CONFLICT'; readonly room: number; readonly fixtureTypes: readonly RoomType[]; readonly message: string }
   | { readonly code: 'ROOM_DUPLICATE'; readonly room: number; readonly kept: number; readonly message: string }
   | { readonly code: 'ROOM_NOT_CLOSED'; readonly room: number; readonly message: string }
@@ -86,11 +88,13 @@ export interface FloorplanDraft {
   readonly chains: readonly Omit<ChainResult, 'parts'>[]
   /** 장면 제안(M4-4). 새 벽·문·창·방·설비, 기존 방의 이름·종류, 맞추지 않은 축척 */
   readonly suggestions: SceneSuggestions
-  /** 기존 벽과 같은 자리라 '이미 있음'으로 보일 초안 벽의 항목 id */
+  /** 기존 벽·설비와 같은 자리라 '이미 있음'으로 보일 초안 벽·설비의 항목 id */
   readonly existing: readonly string[]
   /**
-   * 기본으로 고르지 않을 항목 id: existing의 벽, 그 벽에 붙은 문·창, 벽이 닫히지 않은 곳의 새 방.
+   * 기본으로 고르지 않을 항목 id: existing의 벽·설비, 그 벽에 붙은 문·창, 벽이 닫히지 않은 곳의 새 방.
    * 닫히지 않은 방은 적용하면 ROOM_NOT_ENCLOSED 오류가 생기므로 사용자가 직접 고르게 한다.
+   * existing 벽에 붙을 문·창은 그 자리의 사용자 벽에 다시 붙여 고른 상태로 둔다(OPENING_REATTACHED).
+   * 사용자 벽의 다른 문·창과 겹치면 같은 것을 이미 그렸다고 보고 초안 벽에 둔 채 여기에 넣는다.
    */
   readonly unselected: readonly string[]
   /**
@@ -218,6 +222,8 @@ export function draftFloorplan(input: DraftInput): FloorplanDraft {
   const walls = fixed.walls
   const wallKey = (i: number) => `wall-${i}`
   const existing: string[] = []
+  /** existing 초안 벽 번호 → 같은 자리의 사용자 벽 */
+  const sameAs = new Map<number, Wall>()
   const userWalls = Object.values(scene.walls).filter((w) => w.levelId === levelId)
   walls.forEach((w, i) => {
     const key = wallKey(i)
@@ -228,11 +234,15 @@ export function draftFloorplan(input: DraftInput): FloorplanDraft {
       source: 'ai', confidence: w.confidence, evidence: { imageId: current.imageId, region: [reading.start, reading.end] },
     })
     const near = Math.max(w.thickness, options.mergeMm ?? 200) / 2
-    if (userWalls.some((u) => distanceToSegment(w.start, u) <= near && distanceToSegment(w.end, u) <= near)) existing.push(key)
+    const same = userWalls.find((u) => distanceToSegment(w.start, u) <= near && distanceToSegment(w.end, u) <= near)
+    if (same) {
+      existing.push(key)
+      sameAs.set(i, same)
+    }
   })
 
   // 문·창
-  drafts.push(...placeOpenings(response, walls, wallKey, toPlan, mmPerPixel, level.ceilingHeight, options, notices, current.imageId))
+  drafts.push(...placeOpenings(scene, response, walls, wallKey, (i) => sameAs.get(i), toPlan, mmPerPixel, level.ceilingHeight, options, notices, current.imageId))
 
   // 방(RM-4)과 설비
   const faces = computeTopology(walls.map((w, i) => ({ id: wallKey(i), start: w.start, end: w.end, thickness: w.thickness }))).faces
@@ -243,9 +253,15 @@ export function draftFloorplan(input: DraftInput): FloorplanDraft {
     const center = { x: (corner.x + far.x) / 2, y: (corner.y + far.y) / 2 }
     return { reading: f, index: i, center, width: far.x - corner.x, depth: far.y - corner.y, face: faceOf(center) }
   })
+  const userFixtures = Object.values(scene.fixtures).filter((x) => x.levelId === levelId)
   for (const f of fixtures) {
     const spec = FIXTURES[f.reading.kind]
     const key = `fixture-${f.index}`
+    // 같은 종류의 설비가 이미 그 자리(가운데가 이 상자 안)에 있으면 다시 인식한 것으로 보고 고르지 않는다.
+    if (userFixtures.some((x) => x.kind === spec.kind
+      && Math.abs(x.position.x - f.center.x) <= Math.abs(f.width) / 2 && Math.abs(x.position.y - f.center.y) <= Math.abs(f.depth) / 2)) {
+      existing.push(key)
+    }
     drafts.push({
       type: 'add', id: key, kind: 'fixtures', key,
       entity: {
@@ -363,12 +379,14 @@ function combineGuides(chains: readonly ChainResult[], toPlan: (p: Point) => Poi
 }
 
 function placeOpenings(
-  response: FloorplanResponse, walls: readonly DraftWall[], wallKey: (i: number) => string,
+  scene: Scene, response: FloorplanResponse, walls: readonly DraftWall[], wallKey: (i: number) => string,
+  userWallOf: (i: number) => Wall | undefined,
   toPlan: (p: Point) => Point, mmPerPixel: number, ceiling: number, options: DraftOptions,
   notices: FloorplanNotice[], imageId: string,
 ): SuggestionDraft[] {
   const attach = options.attachMm ?? 300
-  const placed: { index: number; wall: number; from: number; to: number; draft: SuggestionDraft; confidence: number }[] = []
+  /** wall: 겹침을 따질 벽(초안 벽 key 또는 사용자 벽 id) */
+  const placed: { index: number; wall: string; from: number; to: number; draft: SuggestionDraft; confidence: number; user?: true }[] = []
   response.openings.forEach((o, index) => {
     const center = toPlan(o.center)
     const nearest = walls
@@ -379,42 +397,62 @@ function placeOpenings(
       notices.push({ code: 'OPENING_DROPPED', opening: index, reason: 'NO_WALL', message: '붙일 벽이 없어 문·창 하나를 버렸습니다.' })
       return
     }
-    const { w } = nearest
-    const length = distance(w.start, w.end)
-    // 반올림한 위치를 벽에 다시 투영해도 벽 끝을 넘지 않도록 양쪽에 1mm씩 남긴다.
-    // 문·창 폭은 10mm 단위로 둔다(도면 표기와 제품 치수가 그렇다).
-    const width = Math.min(Math.round((o.width * mmPerPixel) / 10) * 10, Math.floor(length) - 2)
-    if (width < MIN_OPENING_WIDTH) {
-      notices.push({ code: 'OPENING_DROPPED', opening: index, reason: 'TOO_NARROW', message: '벽이 짧아 문·창 하나를 버렸습니다.' })
-      return
-    }
-    const dx = (w.end.x - w.start.x) / length
-    const dy = (w.end.y - w.start.y) / length
-    const t = (center.x - w.start.x) * dx + (center.y - w.start.y) * dy
-    const middle = Math.min(Math.max(t, Math.ceil(width / 2) + 1), length - Math.floor(width / 2) - 1)
-    const at = roundPoint({ x: w.start.x + dx * middle, y: w.start.y + dy * middle })
     const kind: Opening['kind'] = o.kind
     const window = kind === 'window'
     const sillHeight = window ? Math.min(WINDOW.sill, Math.max(0, ceiling - WINDOW.height)) : 0
     const height = Math.max(1, Math.min(window ? WINDOW.height : DOOR_HEIGHT, ceiling - sillHeight))
-    let swing: Opening['swing']
-    if (kind === 'door' && o.hinge && o.opensToward) {
-      const hinge = toPlan(o.hinge)
-      const toward = toPlan(o.opensToward)
-      const hingeAt = (hinge.x - w.start.x) * dx + (hinge.y - w.start.y) * dy
-      // 화면 좌표(y 아래)에서 벽 방향과의 외적이 양수면 진행 방향의 오른쪽이다(wallOutline과 같은 기준).
-      const cross = dx * (toward.y - at.y) - dy * (toward.x - at.x)
-      swing = { hinge: hingeAt < middle ? 'start' : 'end', side: cross > 0 ? 'right' : 'left' }
+    /** 벽 위의 자리. 벽이 짧아 폭이 들어가지 않으면 null */
+    const fit = (line: Pick<Wall, 'start' | 'end'>) => {
+      const length = distance(line.start, line.end)
+      // 반올림한 위치를 벽에 다시 투영해도 벽 끝을 넘지 않도록 양쪽에 1mm씩 남긴다.
+      // 문·창 폭은 10mm 단위로 둔다(도면 표기와 제품 치수가 그렇다).
+      const width = Math.min(Math.round((o.width * mmPerPixel) / 10) * 10, Math.floor(length) - 2)
+      if (width < MIN_OPENING_WIDTH) return null
+      const dx = (line.end.x - line.start.x) / length
+      const dy = (line.end.y - line.start.y) / length
+      const t = (center.x - line.start.x) * dx + (center.y - line.start.y) * dy
+      const middle = Math.min(Math.max(t, Math.ceil(width / 2) + 1), length - Math.floor(width / 2) - 1)
+      const at = roundPoint({ x: line.start.x + dx * middle, y: line.start.y + dy * middle })
+      let swing: Opening['swing']
+      if (kind === 'door' && o.hinge && o.opensToward) {
+        const hinge = toPlan(o.hinge)
+        const toward = toPlan(o.opensToward)
+        const hingeAt = (hinge.x - line.start.x) * dx + (hinge.y - line.start.y) * dy
+        // 화면 좌표(y 아래)에서 벽 방향과의 외적이 양수면 진행 방향의 오른쪽이다(wallOutline과 같은 기준).
+        const cross = dx * (toward.y - at.y) - dy * (toward.x - at.x)
+        swing = { hinge: hingeAt < middle ? 'start' : 'end', side: cross > 0 ? 'right' : 'left' }
+      }
+      return { width, at, middle, swing, from: middle - Math.ceil(width / 2), to: middle + Math.floor(width / 2) }
     }
     const key = `opening-${index}`
+    const made = { source: 'ai' as const, confidence: o.confidence, evidence: { imageId, region: [o.center] } }
+    // 사용자 벽과 같은 자리의 초안 벽이면 사용자 벽에 붙인다. 그 벽의 다른 문·창과 겹치지 않을 때만이다.
+    const user = userWallOf(nearest.i)
+    const onUser = user && distanceToSegment(center, user) <= Math.max(attach, user.thickness) ? fit(user) : null
+    if (user && onUser && freeSpans(scene, user, { sillHeight, height })
+      .some((span) => span.from - TOLERANCE <= onUser.from && onUser.to <= span.to + TOLERANCE)) {
+      placed.push({
+        index, wall: user.id, user: true, from: onUser.from, to: onUser.to, confidence: o.confidence,
+        draft: {
+          type: 'add', id: key, kind: 'openings', key,
+          entity: { position: { wallId: user.id, ...onUser.at }, kind, width: onUser.width, height, sillHeight, ...(onUser.swing && { swing: onUser.swing }) },
+          ...made,
+        },
+      })
+      return
+    }
+    const onDraft = fit(nearest.w)
+    if (!onDraft) {
+      notices.push({ code: 'OPENING_DROPPED', opening: index, reason: 'TOO_NARROW', message: '벽이 짧아 문·창 하나를 버렸습니다.' })
+      return
+    }
     placed.push({
-      index, wall: nearest.i, from: middle - Math.ceil(width / 2), to: middle + Math.floor(width / 2), confidence: o.confidence,
+      index, wall: wallKey(nearest.i), from: onDraft.from, to: onDraft.to, confidence: o.confidence,
       draft: {
         type: 'add', id: key, kind: 'openings', key,
-        entity: { position: { wallId: '', ...at }, kind, width, height, sillHeight, ...(swing && { swing }) },
+        entity: { position: { wallId: '', ...onDraft.at }, kind, width: onDraft.width, height, sillHeight, ...(onDraft.swing && { swing: onDraft.swing }) },
         refs: { wallId: wallKey(nearest.i) },
-        source: 'ai', confidence: o.confidence,
-        evidence: { imageId, region: [o.center] },
+        ...made,
       },
     })
   })
@@ -426,6 +464,7 @@ function placeOpenings(
       continue
     }
     kept.push(p)
+    if (p.user) notices.push({ code: 'OPENING_REATTACHED', opening: p.index, wall: p.wall, message: '이미 그린 벽에 문·창 하나를 붙였습니다.' })
   }
   return kept.sort((a, b) => a.index - b.index).map((k) => k.draft)
 }

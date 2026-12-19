@@ -563,6 +563,9 @@ importers:
       '@home-renderer/drawing':
         specifier: workspace:*
         version: link:../drawing
+      '@home-renderer/floorplan':
+        specifier: workspace:*
+        version: link:../floorplan
       '@home-renderer/furniture':
         specifier: workspace:*
         version: link:../furniture

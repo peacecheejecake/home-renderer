@@ -1,5 +1,5 @@
 import type { CollabEvent } from '@home-renderer/collab'
-import { findEntity, type Scene, type SuggestionEvidence } from '@home-renderer/scene-core'
+import { distance, findEntity, type Point, type Scene, type SuggestionEvidence } from '@home-renderer/scene-core'
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'react'
 import type { AiEstimate, AiJobInput, AiJobView, AiUsage } from '../state/ai/api.ts'
 import { hasConsent, setConsent } from '../state/ai/consent.ts'
@@ -9,15 +9,17 @@ import {
   aiAvailability, aiErrorText, availabilityText, costLines, estimateProblem, resetText, usd, type AiAvailability, type UsageAnswer,
 } from '../state/ai/status.ts'
 import {
-  applySuggestions, fieldName, isColor, loadSuggestions, rebase, resultText, saveSuggestions, splitChanges, suggestionRows, valueText,
-  type SavedSuggestions, type SuggestionRow,
+  applySuggestions, fieldName, isColor, loadSuggestions, missingRequired, rebase, resultText, saveSuggestions, splitChanges, suggestionRows,
+  valueText, type SavedSuggestions, type SuggestionRow,
 } from '../state/ai/suggestions.ts'
+import { LOW_CONFIDENCE } from '../state/ai/uncertain.ts'
 import type { HomeImages } from '../state/images.ts'
 import { elementName } from '../state/names.ts'
 import { withoutMetadata } from '../state/server/clean-image.ts'
 import type { HomeSession } from '../state/session.ts'
 import { serverMessage } from '../state/server/server-library.ts'
 import { useStore } from '../state/store.ts'
+import { FloorplanReview } from './FloorplanReview.tsx'
 import { Modal } from './Modal.tsx'
 import type { ServerSide } from './Server.tsx'
 import { notify } from './toasts.tsx'
@@ -519,8 +521,18 @@ const STATUS_TEXT: Partial<Record<SuggestionRow['status'], string>> = {
   changed: '그사이 바뀜', gone: '대상 없음', applied: '이미 만듦',
 }
 
+const OPENING_NAMES: Record<string, string> = { door: '여닫이문', 'sliding-door': '미닫이문', window: '창', passage: '개구부' }
+
 function rowTitle(scene: Scene, row: SuggestionRow): string {
   const { item } = row
+  if (item.type === 'add' && item.kind === 'walls') {
+    const { start, end } = item.entity as { start: Point; end: Point }
+    return `새 벽: 길이 ${Math.round(distance(start, end)).toLocaleString('ko-KR')}mm`
+  }
+  if (item.type === 'add' && item.kind === 'openings') {
+    const { kind, width } = item.entity as { kind: string; width: number }
+    return `새 ${OPENING_NAMES[kind] ?? '문·창'}: 폭 ${Math.round(width).toLocaleString('ko-KR')}mm`
+  }
   if (item.type === 'add') {
     const name = typeof item.entity.name === 'string' && item.entity.name ? item.entity.name : elementName(scene, { kind: item.kind, id: '' })
     return `새 ${elementName(scene, { kind: item.kind, id: '' })}: ${name}`
@@ -559,10 +571,10 @@ export function AiSuggestionsDialog({ server, jobId, session, images, readOnly, 
       if (saved) return
       if (job.state !== 'done') throw new Error('아직 끝나지 않은 작업입니다.')
       if (!view) throw new Error('이 앱이 아직 모르는 AI 기능입니다. 앱을 새로 고쳐 주세요.')
-      const next: SavedSuggestions = {
-        jobId, applied: [],
-        suggestions: view.toSuggestions(job.result, { scene: session.getSnapshot().scene, jobId, request: jobs.requestOf(jobId) }),
-      }
+      const context = { scene: session.getSnapshot().scene, jobId, request: jobs.requestOf(jobId) }
+      const next: SavedSuggestions = view.toSuggestionSet
+        ? { jobId, applied: [], ...view.toSuggestionSet(job.result, context) }
+        : { jobId, applied: [], suggestions: view.toSuggestions(job.result, context) }
       saveSuggestions(next)
       setSaved(next)
     } catch (error) {
@@ -575,6 +587,8 @@ export function AiSuggestionsDialog({ server, jobId, session, images, readOnly, 
   const isPicked = (row: SuggestionRow) => row.status === 'ready' && (picked.get(row.item.id) ?? row.selected)
   const chosen = rows.filter(isPicked)
   const ready = rows.filter((row) => row.status === 'ready')
+  const chosenIds = chosen.map((row) => row.item.id)
+  const warnings = saved ? missingRequired(saved, rows, new Set(chosenIds)) : []
 
   const toggle = (id: string, value: boolean) => setPicked(new Map(picked).set(id, value))
   const setAll = (value: boolean) => setPicked(new Map(ready.map((row) => [row.item.id, value])))
@@ -627,6 +641,8 @@ export function AiSuggestionsDialog({ server, jobId, session, images, readOnly, 
       {!saved && !problem && <p className="hint" role="status">결과를 불러오는 중…</p>}
       {saved && rows.length === 0 && <p className="hint" role="status">새로 적용할 제안이 없습니다. 모두 지금 값과 같습니다.</p>}
       {readOnly && <p className="hint">지금은 이 집을 고칠 수 없어 제안을 적용할 수 없습니다.</p>}
+      {saved && <FloorplanReview scene={scene} saved={saved} chosen={chosenIds} images={images} />}
+      {warnings.map((warning) => <p key={warning} className="field-problem" role="alert">{warning}</p>)}
       {ready.length > 1 && (
         <div className="ai-select-all">
           <button type="button" onClick={() => setAll(true)}>모두 고르기</button>
@@ -647,8 +663,13 @@ export function AiSuggestionsDialog({ server, jobId, session, images, readOnly, 
                 </label>
                 <div className="ai-badges">
                   {row.userValue && <span className="badge">직접 정한 값</span>}
+                  {row.note && row.status === 'ready' && <span className="badge" data-kind="note">{row.note}</span>}
                   {badge && <span className="badge" data-kind={row.status}>{badge}</span>}
-                  {row.item.confidence !== undefined && <span className="badge soft">신뢰도 {Math.round(row.item.confidence * 100)}%</span>}
+                  {row.item.confidence !== undefined && (
+                    <span className="badge soft" data-low={row.item.confidence < LOW_CONFIDENCE ? '' : undefined}>
+                      신뢰도 {Math.round(row.item.confidence * 100)}%{row.item.confidence < LOW_CONFIDENCE ? '(낮음)' : ''}
+                    </span>
+                  )}
                 </div>
                 {row.item.type === 'update' ? (
                   <p className="ai-values">
@@ -658,7 +679,10 @@ export function AiSuggestionsDialog({ server, jobId, session, images, readOnly, 
                   </p>
                 ) : row.recreate ? <p className="hint">이 제안으로 만들었다가 지운 것입니다. 고르면 다시 만듭니다.</p> : null}
                 {row.userValue && row.status === 'ready' && <p className="hint">고르면 직접 정한 값을 이 제안으로 바꿉니다.</p>}
-                {row.status === 'changed' && (
+                {row.status === 'changed' && row.item.type === 'add' && (
+                  <p className="hint">이 제안이 기대는 요소가 그사이 바뀌어 적용할 수 없습니다. 다시 인식해 주세요.</p>
+                )}
+                {row.status === 'changed' && row.item.type === 'update' && (
                   <p className="hint">제안을 만든 뒤 값이 바뀌었습니다. <button type="button" className="quiet" onClick={() => rebaseRow(row)}>지금 값으로 다시 보기</button></p>
                 )}
                 {row.status === 'gone' && <p className="hint">대상이 지워졌거나 딸린 요소가 없어 적용할 수 없습니다.</p>}

@@ -1,6 +1,6 @@
 import {
-  applySceneSuggestions, parseSceneSuggestions, sameEntity, rebaseSceneSuggestions, reviewSceneSuggestions,
-  type Change, type ReviewedSuggestion, type SceneSuggestion, type SceneSuggestions, type Scene, type SuggestionResult,
+  applySceneSuggestions, findEntity, kinds, parseSceneSuggestions, sameEntity, rebaseSceneSuggestions, reviewSceneSuggestions,
+  type Change, type Kind, type ReviewedSuggestion, type SceneSuggestion, type SceneSuggestions, type Scene, type SuggestionResult,
   type SuggestionSkip,
 } from '@home-renderer/scene-core'
 import { readLocal, removeLocal, writeLocal } from './local-store.ts'
@@ -14,6 +14,40 @@ export interface SavedSuggestions {
   suggestions: SceneSuggestions
   /** 이 묶음에서 적용한 항목 id. 새 요소를 지운 뒤 다시 보면 '다시 만들기'로 구분한다. */
   applied: string[]
+  /** 기능이 정한 기본 선택 제외, 빼면 안 되는 항목, 기능 화면의 내용(AiSuggestionSet) */
+  unselected?: { id: string; reason: string }[]
+  required?: { id: string; warning: string }[]
+  /** 새 요소가 기대는 기존 요소의 값. 그사이 바뀌면 그 항목은 '그사이 바뀜'이다(SuggestionDependency) */
+  depends?: SuggestionDependency[]
+  details?: unknown
+}
+
+/**
+ * 새 요소 제안 하나(id)가 기존 요소(kind, target)의 fields 값을 기준으로 계산되었다는 기록.
+ * 예: 사용자 벽에 다시 붙인 문·창의 위치는 그 벽의 양 끝으로 계산했다. 벽이 옮겨지면 위치가 벽 밖이 된다.
+ * scene-core의 새 요소 제안은 가리키는 요소가 있는지만 보므로, 값이 바뀐 것은 여기서 본다.
+ */
+export interface SuggestionDependency {
+  id: string
+  kind: Kind
+  target: string
+  fields: Record<string, unknown>
+}
+
+const isDependency = (d: unknown): d is SuggestionDependency => {
+  const v = d as SuggestionDependency
+  return typeof v === 'object' && v !== null && typeof v.id === 'string' && typeof v.target === 'string'
+    && (kinds as readonly string[]).includes(v.kind) && typeof v.fields === 'object' && v.fields !== null
+}
+
+/** 기대는 요소의 값이 그사이 바뀐 항목 id. 기대는 요소가 지워진 것은 scene-core가 '대상 없음'으로 본다. */
+export function staleDependents(scene: Scene, saved: Pick<SavedSuggestions, 'depends'>): Set<string> {
+  const stale = new Set<string>()
+  for (const d of saved.depends ?? []) {
+    const entity = findEntity(scene, d.kind, d.target) as Record<string, unknown> | undefined
+    if (entity && Object.entries(d.fields).some(([field, value]) => !sameEntity(entity[field], value))) stale.add(d.id)
+  }
+  return stale
 }
 
 const PREFIX = 'home-renderer:ai-suggestions:'
@@ -25,7 +59,13 @@ export function loadSuggestions(jobId: string): SavedSuggestions | null {
   const saved = readLocal<SavedSuggestions | null>(PREFIX + jobId, null)
   if (!saved) return null
   try {
-    return { jobId, suggestions: parseSceneSuggestions(saved.suggestions), applied: Array.isArray(saved.applied) ? saved.applied.filter((a) => typeof a === 'string') : [] }
+    return {
+      jobId, suggestions: parseSceneSuggestions(saved.suggestions), applied: Array.isArray(saved.applied) ? saved.applied.filter((a) => typeof a === 'string') : [],
+      ...(Array.isArray(saved.unselected) && { unselected: saved.unselected.filter((u) => typeof u?.id === 'string' && typeof u.reason === 'string') }),
+      ...(Array.isArray(saved.required) && { required: saved.required.filter((r) => typeof r?.id === 'string' && typeof r.warning === 'string') }),
+      ...(Array.isArray(saved.depends) && { depends: saved.depends.filter(isDependency) }),
+      ...(saved.details !== undefined && { details: saved.details }),
+    }
   } catch {
     return null
   }
@@ -45,17 +85,23 @@ export function saveSuggestions(saved: SavedSuggestions) {
  */
 export interface SuggestionRow extends ReviewedSuggestion {
   recreate: boolean
+  /** 기능이 기본으로 고르지 않은 까닭. 예: 이미 있음 */
+  note?: string
 }
 
 export function suggestionRows(scene: Scene, saved: SavedSuggestions): SuggestionRow[] {
   const applied = new Set(saved.applied)
+  const notes = new Map((saved.unselected ?? []).map((u) => [u.id, u.reason]))
+  const stale = staleDependents(scene, saved)
   return reviewSceneSuggestions(scene, saved.suggestions)
     // scene-core는 만든 때와 값이 다르면 먼저 '그사이 바뀜'으로 본다. 지금 값이 이미 제안 값이면(이 묶음을 적용했거나
     // 다른 사람이 같은 값으로 고쳤으면) 고를 것이 없으므로 '이미 같은 값'처럼 숨긴다.
     .filter((row) => row.status !== 'same' && !(row.item.type === 'update' && row.status === 'changed' && sameEntity(row.current, row.item.value)))
+    .map((row): ReviewedSuggestion => (stale.has(row.item.id) && row.status === 'ready' ? { ...row, status: 'changed', selected: false } : row))
     .map((row) => {
       const recreate = row.item.type === 'add' && row.status === 'ready' && applied.has(row.item.id)
-      return { ...row, recreate, selected: row.selected && !recreate }
+      const note = notes.get(row.item.id)
+      return { ...row, recreate, selected: row.selected && !recreate && note === undefined, ...(note !== undefined && { note }) }
     })
 }
 
@@ -69,9 +115,22 @@ export interface AppliedSuggestions {
   saved: SavedSuggestions
 }
 
+/** 다른 것을 고른 채 빼서 경고할 항목(required). 고를 수 없는 상태(그사이 바뀜 등)의 항목은 보지 않는다. */
+export function missingRequired(saved: SavedSuggestions, rows: readonly SuggestionRow[], chosen: ReadonlySet<string>): string[] {
+  if (chosen.size === 0) return []
+  const ready = new Set(rows.filter((r) => r.status === 'ready').map((r) => r.item.id))
+  return (saved.required ?? []).filter((r) => ready.has(r.id) && !chosen.has(r.id)).map((r) => r.warning)
+}
+
 /** 고른 항목을 적용한 변경과, 적용한 항목을 더한 묶음 */
 export function applySuggestions(scene: Scene, saved: SavedSuggestions, selected: Iterable<string>): AppliedSuggestions {
-  const result = applySceneSuggestions(scene, saved.suggestions, selected)
+  // 기대는 요소가 그사이 바뀐 항목은 적용하는 때의 장면으로 다시 보고 건너뛴다.
+  const stale = staleDependents(scene, saved)
+  const chosen = [...selected]
+  const applied = applySceneSuggestions(scene, saved.suggestions, chosen.filter((id) => !stale.has(id)))
+  const result: SuggestionResult = {
+    ...applied, skipped: [...applied.skipped, ...chosen.filter((id) => stale.has(id)).map((item) => ({ item, reason: 'CHANGED' as const }))],
+  }
   return { result, saved: { ...saved, applied: [...new Set([...saved.applied, ...result.applied])] } }
 }
 
@@ -132,6 +191,10 @@ export function valueText(value: unknown): string {
   if (typeof value === 'string') return value === '' ? '(빈 글)' : value
   if (typeof value === 'number') return value.toLocaleString('ko-KR')
   if (typeof value === 'boolean') return value ? '예' : '아니오'
+  // 평면도 그림(underlay)은 축척만 바뀌는 제안이라 축척으로 보인다.
+  if (typeof value === 'object' && value !== null && typeof (value as { mmPerPixel?: unknown }).mmPerPixel === 'number') {
+    return `축척 ${Math.round((value as { mmPerPixel: number }).mmPerPixel * 1000) / 1000}mm/픽셀`
+  }
   const text = JSON.stringify(value)
   return text.length > 80 ? `${text.slice(0, 77)}…` : text
 }

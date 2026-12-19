@@ -31,8 +31,11 @@ export interface AiFeatureSpec<T = unknown, O = unknown> {
   readonly typicalOutputTokens?: number
   readonly effort?: AiEffort
   readonly cacheSystem?: boolean
-  /** 지시문과 이미지 뒤의 글 */
-  prompt(options: O): { readonly system: string; readonly text: string }
+  /**
+   * 지시문과 이미지 뒤의 글. context.images는 보낼 이미지의 크기(서버가 줄인 뒤)다.
+   * 비용 계산 때와 실제로 보낼 때 같은 크기라 지시문 길이가 같다.
+   */
+  prompt(options: O, context: { readonly images: readonly ImageSize[] }): { readonly system: string; readonly text: string }
   /** 범위 검사(보낸 이미지 좌표 기준). 문제 목록. 비면 통과 */
   check?(value: T, context: AiCheckContext & { readonly options: O }): readonly string[]
   /** 저장하고 돌려줄 결과. 좌표를 원래 이미지로 되돌리는 등. 없으면 받은 값 그대로 */

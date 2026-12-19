@@ -261,13 +261,42 @@ describe('방 (RM-4, 기준 5)', () => {
     expect(reviewed.filter((r) => r.item.kind === 'rooms').map((r) => [r.userValue, r.selected])).toEqual([[true, false], [true, false]])
     // 기본으로 고른 것만 적용해도 사용자 방은 그대로다. 기존 벽과 같은 자리의 초안 벽은 고르지 않을 목록에 있다.
     expect(result.existing).toEqual(['wall-0', 'wall-1', 'wall-2', 'wall-3'])
-    // 그 벽에 붙은 문도 고르지 않는다(사용자 벽에 다시 붙이는 것은 M4-7 몫이다).
-    expect(result.unselected).toEqual([...result.existing, 'opening-0'])
+    // 그 벽에 붙을 문은 같은 자리의 사용자 벽(w0)에 다시 붙여 고른 상태로 둔다.
+    expect(result.unselected).toEqual(result.existing)
+    expect(result.suggestions.items.find((i) => i.id === 'opening-0')).toMatchObject({
+      type: 'add', entity: { position: { wallId: 'w0', x: 3000, y: 1000 }, width: 900 },
+    })
+    expect(result.suggestions.items.find((i) => i.id === 'opening-0')).not.toHaveProperty('refs')
+    expect(result.notices).toContainEqual(expect.objectContaining({ code: 'OPENING_REATTACHED', opening: 0, wall: 'w0' }))
     const selected = defaultSelection(scene, result)
-    expect(selected.filter((id) => !id.startsWith('room-'))).toEqual([])
-    const after = applySceneSuggestions(scene, result.suggestions, selected).scene
+    expect(selected.filter((id) => !id.startsWith('room-'))).toEqual(['opening-0'])
+    const applied = applySceneSuggestions(scene, result.suggestions, selected)
+    expect(applied.skipped).toEqual([])
+    const after = applied.scene
     expect(after.rooms.r).toEqual(scene.rooms.r)
     expect(after.walls).toEqual(scene.walls)
+    expect(Object.values(after.openings)).toMatchObject([{ position: { wallId: 'w0' }, width: 900 }])
+    expect(validateScene(after).filter((i) => i.severity === 'error')).toEqual([])
+  })
+
+  it('사용자 벽에 이미 같은 자리의 문이 있으면 다시 붙이지 않고 초안 벽에 둔 채 고르지 않는다', () => {
+    let scene = sceneWith({ mmPerPixel: 10 })
+    const corners = [{ x: 1000, y: 1000 }, { x: 5000, y: 1000 }, { x: 5000, y: 4000 }, { x: 1000, y: 4000 }]
+    corners.forEach((start, i) => {
+      scene = applyChanges(scene, addEntity(scene, 'walls', { id: `w${i}`, levelId: LEVEL, start, end: corners[(i + 1) % 4]!, thickness: 150 }))
+    })
+    scene = applyChanges(scene, addEntity(scene, 'openings', {
+      id: 'd', position: { wallId: 'w0', x: 3200, y: 1000 }, kind: 'door', width: 800, height: 2100, sillHeight: 0,
+    }))
+    const result = draft(scene, room({ openings: [door({ x: 300, y: 100 }, 90), door({ x: 150, y: 100 }, 60, 0.4)] }), { calibrated: true })
+    // 첫 문은 사용자 문과 겹치고, 둘째 문(x 1200~1800mm)은 빈 자리라 사용자 벽에 붙는다.
+    expect(result.unselected).toEqual([...result.existing, 'opening-0'])
+    expect(result.suggestions.items.find((i) => i.id === 'opening-0')).toMatchObject({ refs: { wallId: 'wall-0' } })
+    expect(result.suggestions.items.find((i) => i.id === 'opening-1')).toMatchObject({ entity: { position: { wallId: 'w0' } } })
+    const applied = applySceneSuggestions(scene, result.suggestions, defaultSelection(scene, result))
+    expect(applied.skipped).toEqual([])
+    expect(Object.keys(applied.scene.openings).sort()).toEqual(['d', 's.opening-1'])
+    expect(validateScene(applied.scene).filter((i) => i.severity === 'error')).toEqual([])
   })
 })
 

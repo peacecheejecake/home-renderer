@@ -13,6 +13,7 @@ import { threeViewSize } from '../state/capture.ts'
 import type { HomeLibrary, OpenHome, Workspace } from '../state/desk.ts'
 import { errorMessage } from '../state/errors.ts'
 import { guideSteps, placeUnderlay, type GuideStep } from '../state/guide.ts'
+import { uncertainEmphasis } from '../state/ai/uncertain.ts'
 import { MAX_TITLE } from '../state/homes.ts'
 import type { HomeImages } from '../state/images.ts'
 import { newConflicts, placementsUsing, replaceAll } from '../state/library-sync.ts'
@@ -28,6 +29,7 @@ import { routeOf, viewRouteOf } from '../state/route.ts'
 import { serverMessage } from '../state/server/server-library.ts'
 import { AgentMenu, useAgentLink } from './Agent.tsx'
 import { AiDialogs, AiFinishedNotices, isAiDialog, type AiDialog } from './Ai.tsx'
+import { FloorplanAiAction } from './FloorplanAi.tsx'
 import { undoAction as undoNotice } from './undo-action.ts'
 import { surfaceName, type Surface } from './ColorSection.tsx'
 import { NumberField } from './fields.tsx'
@@ -204,6 +206,8 @@ export function Editor({
   }
   useLive(live, { levelId, selection, show })
   // AI 작업(M4-5). 서버 집은 공간, 이 기기의 집은 집 id로 작업을 나눈다.
+  // 신뢰도 낮음 표시(FP-6). 장면의 출처 기록에서 구하므로 따로 저장하지 않는다(state/ai/uncertain.ts).
+  const uncertain = useMemo(() => uncertainEmphasis(scene, levelId), [scene, levelId])
   const aiHome = useMemo(() => (live ? { kind: 'server' as const, spaceId: live.spaceId } : { kind: 'local' as const, homeId: snapshot.id }), [live, snapshot.id])
   const presence = usePresence(live, levelId)
   const sendMoving = live ? (bodies: readonly { kind: 'fixtures' | 'placements'; id: string; position: { x: number; y: number; elevation: number }; rotation: number; size: { width: number; depth: number; height: number } }[]) => live.client.presence.setLocal({ moving: [...bodies] }) : undefined
@@ -591,7 +595,7 @@ export function Editor({
             <PlanEditor ref={plan} scene={scene} levelId={levelId} selection={selection} onSelect={select}
               tool={tool.type === 'wall' ? { type: 'wall', thickness } : tool} onExitTool={() => setTool({ type: 'select' })} detailsShown={sheet && sheetLayout}
               onChange={(changes, { label }) => onArrange(changes, label)} readOnly={readOnly} onMoving={sendMoving} ghosts={live ? presence.ghosts : undefined}
-              snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity}>
+              snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity} emphasis={uncertain.length > 0 ? uncertain : undefined}>
               {live && <PresenceLayer marks={presence.plan} onCursor={(point) => live.client.presence.setLocal({ cursor: point })} />}
             </PlanEditor>
           )}
@@ -656,6 +660,14 @@ export function Editor({
                 <LevelFields key={levelId} scene={scene} levelId={levelId} apply={apply} />
               </fieldset>
               <p className="hint">벽, 문, 방, 설비를 누르면 여기에서 크기와 이름을 고칠 수 있습니다.</p>
+              {uncertain.length > 0 && (
+                <p className="hint ai-uncertain-hint">자주색 점무늬 {uncertain.length}개는 AI가 확실하지 않다고 본 것입니다. 확인하고 고치면 표시가 사라집니다.</p>
+              )}
+              {underlay && !readOnly && !sealed && (
+                <FloorplanAiAction server={server} home={aiHome} underlay={underlay} readOnly={readOnly}
+                  onStart={(request) => setDialog({ type: 'ai-start', request })} onDrawWalls={() => chooseTool({ type: 'wall' })}
+                  onSignIn={onSignIn ?? (server && (() => server.account.signIn(location)))} />
+              )}
             </>
           )}
           </Guard>

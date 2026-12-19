@@ -18,6 +18,7 @@
     "@home-renderer/ai": "workspace:*",
     "@home-renderer/collab": "workspace:*",
     "@home-renderer/drawing": "workspace:*",
+    "@home-renderer/floorplan": "workspace:*",
     "@home-renderer/furniture": "workspace:*",
     "@home-renderer/history": "workspace:*",
     "@home-renderer/mcp": "workspace:*",

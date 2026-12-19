@@ -1,5 +1,7 @@
 import { createSceneSuggestions, type Scene, type SceneSuggestions, type SuggestionDraft } from '@home-renderer/scene-core'
+import { floorplanFeature } from './floorplan.ts'
 import type { AiRequest } from './jobs.ts'
+import type { SuggestionDependency } from './suggestions.ts'
 
 /**
  * 앱 쪽의 AI 기능 하나. 서버 기능 이름(FLOORPLAN 등)과 같은 이름으로 찾는다.
@@ -12,9 +14,34 @@ export interface AiFeatureView {
   /** 전송 안내에 쓰는 '무엇이' 보내지는지. 예: '평면도 그림', '방 사진' */
   sends: string
   /** 끝난 작업의 결과를 지금 장면의 제안 묶음으로. 묶음 id는 작업 id로 한다(새 요소의 id가 정해진다). */
-  toSuggestions(result: unknown, context: { scene: Scene; jobId: string; request: AiRequest | null }): SceneSuggestions
+  toSuggestions(result: unknown, context: AiResultContext): SceneSuggestions
+  /**
+   * 제안 묶음에 기본 선택과 경고, 기능 화면이 보일 내용을 더할 때 쓴다(평면도, M4-7). 있으면 toSuggestions 대신 부른다.
+   * 결과를 읽을 수 없으면 Error를 던진다. 그 문장이 화면에 그대로 보인다.
+   */
+  toSuggestionSet?(result: unknown, context: AiResultContext): AiSuggestionSet
   /** 시험 기능. 서버가 처리한다고 알릴 때만 보인다(개발 설정의 가짜 AI) */
   test?: boolean
+}
+
+export interface AiResultContext {
+  scene: Scene
+  jobId: string
+  /** 이 브라우저에서 시작한 작업의 요청. 다른 기기에서 시작했으면 null */
+  request: AiRequest | null
+}
+
+/** 제안 묶음과 화면이 함께 보일 것 */
+export interface AiSuggestionSet {
+  suggestions: SceneSuggestions
+  /** 기본으로 고르지 않을 항목과 그 까닭(항목 옆에 배지로 보인다). 예: 이미 있음 */
+  unselected?: { id: string; reason: string }[]
+  /** 빼면 고른 다른 항목이 어긋나는 항목. 다른 것을 고른 채 이 항목을 빼면 warning을 보인다 */
+  required?: { id: string; warning: string }[]
+  /** 새 요소가 기대는 기존 요소의 값(suggestions.ts의 SuggestionDependency) */
+  depends?: SuggestionDependency[]
+  /** 기능 화면(AiFeatureDetails)이 읽는 JSON 값. 이 브라우저에 제안과 함께 저장한다 */
+  details?: unknown
 }
 
 /**
@@ -35,6 +62,7 @@ export const testSuggestFeature: AiFeatureView = {
 
 export const AI_FEATURE_VIEWS: Readonly<Record<string, AiFeatureView>> = {
   [testSuggestFeature.name]: testSuggestFeature,
+  [floorplanFeature.name]: floorplanFeature,
 }
 
 /**

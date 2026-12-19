@@ -1,6 +1,8 @@
 // 시험용 가짜 기능과 전송. 실제 Claude를 부르지 않는다. 뒤 task(M4-7 등)의 서버 시험도 이것을 쓴다.
 import type { AiTransport } from '@home-renderer/ai'
 import { fakeMessage } from '@home-renderer/ai/testing'
+import { floorplanRequestSpec } from '@home-renderer/floorplan/recognition'
+import { syntheticFloorplanResponse } from '@home-renderer/floorplan/testing'
 import { z } from 'zod'
 import { defineAiFeature } from './features.ts'
 
@@ -87,9 +89,18 @@ const waitFor = (ms: number, signal: AbortSignal) => new Promise<void>((resolve,
   signal.addEventListener('abort', stop, { once: true })
 })
 
+/** 평면도 인식(FLOORPLAN) 요청이면 보낸 이미지 크기에 맞춘 가짜 응답. 크기는 지시문 뒤의 글에서 읽는다. */
+function floorplanAnswer(system: unknown, text: string) {
+  const systemText = typeof system === 'string' ? system
+    : Array.isArray(system) ? system.map((b: { text?: unknown }) => (typeof b.text === 'string' ? b.text : '')).join('') : ''
+  if (systemText !== floorplanRequestSpec.system) return null
+  const size = /(\d+)×(\d+) 픽셀/.exec(text)
+  return size ? syntheticFloorplanResponse({ width: Number(size[1]), height: Number(size[2]) }) : null
+}
+
 /**
  * 받은 요청의 마지막 글(지시문 뒤의 글)을 보고 답하는 전송. 바깥으로 요청하지 않는다.
- * TEST_SUGGEST는 옵션을 읽어 items를 그대로 돌려주고, 그 밖의 기능에는 TEST_POINTS의 답을 준다.
+ * TEST_SUGGEST는 옵션을 읽어 items를 그대로 돌려주고, FLOORPLAN에는 시험용 평면도 응답을, 그 밖의 기능에는 TEST_POINTS의 답을 준다.
  */
 export function echoTransport(): AiTransport {
   return {
@@ -97,6 +108,8 @@ export function echoTransport(): AiTransport {
       const content = params.messages.at(-1)?.content
       const last = Array.isArray(content) ? content.filter((b) => b.type === 'text').at(-1) : undefined
       const text = last && 'text' in last ? last.text : ''
+      const floorplan = floorplanAnswer(params.system, text)
+      if (floorplan) return fakeMessage({ body: floorplan, usage: { input_tokens: 1800, output_tokens: 2500 } })
       const parsed = suggestOptions.safeParse((() => {
         try { return JSON.parse(text) as unknown } catch { return null }
       })())

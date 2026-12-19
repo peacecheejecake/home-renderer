@@ -1,4 +1,5 @@
 import type { AnyAiFeature } from './features.ts'
+import { floorplanFeature } from './floorplan.ts'
 import { screenshotFeature } from './screenshot.ts'
 
 /**
@@ -7,5 +8,6 @@ import { screenshotFeature } from './screenshot.ts'
  * 비어 있으면 모든 작업 요청이 UNKNOWN_FEATURE다.
  */
 export const SERVER_AI_FEATURES: readonly AnyAiFeature[] = [
+  floorplanFeature,
   screenshotFeature,
 ]

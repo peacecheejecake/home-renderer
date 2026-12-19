@@ -394,14 +394,12 @@ export class AiService {
       if (new Set(input.source.inputs).size !== input.source.inputs.length) throw new AiRequestError(409, 'INPUT_USED')
     }
 
-    const prompt = spec.prompt(options)
     const format = toOutputFormat(spec.schema)
     const limits = imageLimitsFor(model)
+    const fits = images.map((image) => fitImageSize(image.width, image.height, limits))
+    const prompt = spec.prompt(options, { images: fits })
     let inputTokens = INPUT_OVERHEAD_TOKENS + bytesOf(prompt.system) + bytesOf(prompt.text) + bytesOf(JSON.stringify(format.schema))
-    for (const image of images) {
-      const fit = fitImageSize(image.width, image.height, limits)
-      inputTokens += countImageTokens(fit.width, fit.height) + 10
-    }
+    for (const fit of fits) inputTokens += countImageTokens(fit.width, fit.height) + 10
     const cacheSystem = spec.cacheSystem ?? false
     const maxMicro = this.#runner.maxRunCostMicroUsd({ model, inputTokens, maxOutputTokens: spec.maxOutputTokens, cacheSystem })
     const typicalMicro = spec.typicalOutputTokens === undefined ? null
@@ -635,7 +633,7 @@ export class AiService {
     if (signal.aborted) return { state: 'cancelled', error: ERRORS.cancelled }
 
     const options = request.options
-    const prompt = spec.prompt(options)
+    const prompt = spec.prompt(options, { images: prepared.map((p) => p.sent) })
     this.#q.called.run(row.id)
     const run = await this.#runner.run({
       feature: spec.name,

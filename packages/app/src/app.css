@@ -513,3 +513,22 @@ details.in-app summary, details.trash summary { cursor: pointer; min-height: 36p
 .ai-evidence-image svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .ai-evidence-image polygon { fill: rgb(31 111 235 / .2); stroke: var(--accent); stroke-width: 3; vector-effect: non-scaling-stroke; }
 .ai-select-all { display: flex; gap: 8px; }
+.badge[data-kind=note] { background: var(--fill); color: var(--ink); border: 1px solid var(--line); }
+.badge.soft[data-low] { background: #fae8ff; color: #86198f; }
+.ai-floorplan { display: grid; gap: 10px; }
+.ai-floorplan h3 { margin: 0; }
+.ai-floorplan-scale { display: grid; gap: 4px; }
+.ai-floorplan-scale p { margin: 0; }
+.ai-dimensions { display: grid; gap: 2px; margin: 4px 0 0; font-size: 13.5px; }
+.ai-dimensions li { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.ai-dimensions li[data-status=mismatch] { color: var(--danger); }
+.ai-mismatch { margin: 0; padding-left: 1.2em; list-style: disc; color: var(--danger); font-size: 13.5px; }
+.ai-floorplan-notices ul { margin: 4px 0 0; padding-left: 1.2em; list-style: disc; font-size: 13.5px; }
+.ai-floorplan-preview { display: grid; gap: 4px; }
+.ai-floorplan-preview .hint { margin: 0; }
+.ai-tone { font-weight: 600; }
+.ai-floorplan-view { position: relative; height: min(340px, 45vh); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.ai-floorplan-start { display: grid; gap: 6px; margin-top: 16px; }
+.ai-floorplan-start h3 { margin: 0; }
+.ai-floorplan-start .hint { margin: 0; }
+.ai-uncertain-hint { color: #86198f; }
