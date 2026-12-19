@@ -545,3 +545,41 @@ details.in-app summary, details.trash summary { cursor: pointer; min-height: 36p
 .ai-floorplan-start h3 { margin: 0; }
 .ai-floorplan-start .hint { margin: 0; }
 .ai-uncertain-hint { color: #86198f; }
+
+/* 상품 스크린샷 읽기(M4-10b) */
+.shot-start { display: grid; gap: 6px; margin-bottom: 12px; }
+.shot-start .hint { margin: 0; }
+.shot-list { display: grid; gap: 16px; margin: 0; padding: 0; list-style: none; }
+.shot-item { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.shot-crop { position: relative; display: inline-block; line-height: 0; flex: none; max-width: 100%; }
+.shot-crop img { display: block; max-width: min(100%, 320px); max-height: min(55vh, 520px); width: auto; height: auto; user-select: none; }
+.shot-crop svg { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
+.shot-cut { fill: rgb(0 0 0 / .6); }
+.shot-band { fill: rgb(128 128 128 / .85); stroke: #fff; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+.shot-controls { display: grid; gap: 6px; flex: 1 1 240px; min-width: 0; }
+.shot-controls .hint { margin: 0; }
+.shot-bands { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.shot-bands li { display: flex; flex-wrap: wrap; gap: 6px; align-items: flex-end; }
+.shot-groups, .shot-chosen { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 12px; min-width: 0; }
+/* 쇼핑몰 상품 이름은 흔히 길다. 이름이 칸을 밀어 결과 창이 가로로 넘치지 않게 줄을 바꾸고, fieldset의 기본 min-width(min-content)를 푼다 */
+.shot-groups h3, .shot-chosen h3, .shot-group legend { overflow-wrap: anywhere; }
+.shot-groups h3, .shot-chosen h3, .shot-photos h4 { margin: 0; }
+.shot-group { min-width: 0; max-width: 100%; border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px 10px; }
+.shot-group[data-chosen] { border-color: var(--accent); }
+.shot-thumbs { display: flex; flex-wrap: wrap; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.shot-thumbs li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; width: 150px; min-width: 0; }
+.shot-thumbs img, .shot-box { width: 150px; height: 150px; object-fit: contain; background: var(--fill); border: 1px solid var(--line); border-radius: 6px; }
+.shot-thumbs label:not(.check) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; font-size: 13.5px; min-width: 0; }
+/* select는 가장 긴 option 글에 너비를 맞추므로 칸 너비로 묶는다 */
+.shot-thumbs select { width: 100%; min-width: 0; max-width: 100%; text-overflow: ellipsis; }
+/* WebKit은 너비를 줄인 select도 긴 option 글만큼 스크롤 영역을 늘린다. 칸 밖은 잘라 내되 초점 테두리는 보이게 둔다 */
+.shot-thumbs li { overflow: clip; overflow-clip-margin: 4px; }
+.shot-questions { display: grid; gap: 8px; }
+.shot-question { display: grid; gap: 6px; padding: 8px 10px; border: 1px solid #f0c674; border-radius: 10px; background: #fffbeb; }
+.shot-question[data-answered] { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-color: var(--line); background: none; }
+.shot-question p { margin: 0; }
+.shot-question button[data-unusual] { color: #8a5a00; }
+.shot-manual .hint { margin: 0; }
+.shot-values .ai-value { white-space: pre-wrap; overflow-wrap: anywhere; }
+.shot-photos { display: grid; gap: 6px; }
+.shot-photos .hint { margin: 0; }

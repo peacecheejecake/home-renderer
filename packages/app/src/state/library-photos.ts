@@ -50,6 +50,10 @@ export class LibraryPhotos implements PhotoInput {
     return stored
   }
 
+  /** 앱이 만든 이미지를 그대로 저장한다. 메타데이터는 한 번 더 뺀다. */
+  add = async (blob: Blob, size: { width: number; height: number }): Promise<LibraryPhoto> =>
+    ({ imageId: await this.images.add(await withoutMetadata(blob)), width: size.width, height: size.height })
+
   /** 사진의 일부를 새 사진으로 저장한다. 원본은 그대로 둔다. 상자는 사진 안으로 맞춘다. */
   crop = async (photo: LibraryPhoto, rect: CropRect): Promise<LibraryPhoto> => {
     const blob = await this.assets.get(photo.imageId)

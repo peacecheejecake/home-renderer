@@ -3,6 +3,7 @@ import { createSceneSuggestions, type Scene, type SceneSuggestions, type Suggest
 import { floorplanFeature } from './floorplan.ts'
 import type { AiHomeRef, AiJobs, AiRequest } from './jobs.ts'
 import { photoFeature } from './photo.ts'
+import { screenshotFeature } from './screenshot.ts'
 import type { SuggestionDependency } from './suggestions.ts'
 
 /**
@@ -36,6 +37,11 @@ export interface AiFeatureView {
   jobLabel?(request: AiRequest, scene: Scene): string | null
   /** 시험 기능. 서버가 처리한다고 알릴 때만 보인다(개발 설정의 가짜 AI) */
   test?: boolean
+  /**
+   * 결과를 이 공통 제안 창이 아니라 기능 화면이 직접 보이는 기능(스크린샷 읽기는 가구 등록 양식, M4-10b).
+   * 작업 목록에서 '제안 보기'·'다시 시도' 대신 이 안내를 보이고, 끝남 알림을 띄우지 않는다.
+   */
+  elsewhere?: string
 }
 
 export interface AiResultContext {
@@ -99,6 +105,7 @@ export const AI_FEATURE_VIEWS: Readonly<Record<string, AiFeatureView>> = {
   [testSuggestFeature.name]: testSuggestFeature,
   [floorplanFeature.name]: floorplanFeature,
   [photoFeature.name]: photoFeature,
+  [screenshotFeature.name]: screenshotFeature,
 }
 
 /**

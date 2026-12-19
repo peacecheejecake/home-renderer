@@ -1,11 +1,12 @@
 import { furnitureCategories } from '@home-renderer/scene-core'
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   FurnitureError, LIBRARY_LIMITS, axes, createItem, shapeKinds, sizingModes,
   type Axis, type FurnitureItem, type LibraryPhoto, type ShapeKind, type TrackedField,
 } from '../model.ts'
 import { defaultShape, itemParts } from '../shapes.ts'
 import { isLibraryError, type LibraryStore, type StoredItem } from '../store.ts'
+import type { LibrarySuggestionResult, LibrarySuggestions } from '../suggestions.ts'
 import type { LengthUnit } from '../units.ts'
 import { checkItem, completeSelection, evaluate, optionUsage, valueName, type ItemIssue, type OptionValue } from '../variants.ts'
 import {
@@ -13,6 +14,7 @@ import {
   removeOption, removeOptionValue, replacePhoto, updatedFields, type Draft, type LengthAsk,
 } from './draft.ts'
 import { Badge, LengthInput, UnitSelect, usePhotoUrl, type ColorInput, type PhotoInput } from './fields.tsx'
+import { applyFormSuggestions, blankItem, formItem, withFills, type FormFill } from './form-suggestions.ts'
 import { OptionsEditor, RulesEditor } from './OptionsEditor.tsx'
 import { CropDialog, PhotosEditor } from './PhotosEditor.tsx'
 import { ShapePreview } from './Preview.tsx'
@@ -38,6 +40,24 @@ const isHttp = (text: string) => {
   }
 }
 
+/**
+ * 양식에 AI·문서 제안을 넣는 쪽(M4-10b 스크린샷 읽기 등)에 주는 것. 앱이 assist로 단추와 창을 넣는다.
+ * furniture는 AI 호출을 모르므로 제안 묶음을 받아 양식에 넣는 일만 한다.
+ */
+export interface FormAssist {
+  /** 지금 양식을 항목으로 본 것. 양식에 적은 값은 사용자 값이라 그 필드의 제안은 기본으로 고르지 않는다 */
+  item(): FurnitureItem
+  /**
+   * 고른 제안을 양식에 넣는다. 사용자 값이 아닌 필드는 제안의 출처로 남아 저장해도 '확인 필요'로 보인다.
+   * photos는 함께 넣을 가구 사진이다. 저장해야 라이브러리에 남는다.
+   */
+  apply(suggestions: LibrarySuggestions, chosen: readonly string[], photos?: readonly LibraryPhoto[]): LibrarySuggestionResult
+  /** 더 넣을 수 있는 사진 수 */
+  photoRoom(): number
+  /** 직접 적는 길: 이름 칸으로 간다 */
+  focus(): void
+}
+
 /** 새 가구의 바탕. 종류와 치수 방식은 양식에서 고른 값이다. */
 const newBase = (id: string, draft: Draft) =>
   createItem({ id, name: draft.name.trim() || '새 가구', category: draft.category, sizing: draft.sizing })
@@ -50,7 +70,7 @@ const newBase = (id: string, draft: Draft) =>
  * - 사용자가 손대지 않은 필드는 저장해도 출처가 그대로다. 에이전트가 정한 값은 '확인 필요'로 보이고 확인하면 사용자 값이 된다.
  * - 치수는 적는 단위(mm, cm)를 고르고, 종류에 비해 이상한 값은 되묻는다. 답하기 전에는 저장하지 않는다.
  */
-export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey, onSaved, onCancel }: {
+export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey, assist, onSaved, onCancel }: {
   store: LibraryStore
   /** 고칠 가구. 없으면 새로 등록한다. */
   itemId?: string | undefined
@@ -59,6 +79,8 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
   photos?: PhotoInput | undefined
   colors?: ColorInput | undefined
   reloadKey?: unknown
+  /** 양식 위쪽에 넣을 제안 단추(스크린샷으로 채우기 등). 창은 양식 밖(포털)에 띄워야 Enter가 양식을 저장하지 않는다 */
+  assist?: ((form: FormAssist) => ReactNode) | undefined
   onSaved(stored: StoredItem): void
   onCancel?: (() => void) | undefined
 }) {
@@ -83,16 +105,25 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
   const [cropping, setCropping] = useState<LibraryPhoto | null>(null)
   const cropOpener = useRef<HTMLElement | null>(null)
   const [newVariant, setNewVariant] = useState<{ name: string; selection: Record<string, OptionValue> }>({ name: '', selection: {} })
+  /** 양식에 넣은 AI·문서 제안. 바탕 항목에 그 출처로 얹어, 저장해도 '확인 필요'가 남게 한다(form-suggestions.ts) */
+  const [fills, setFills] = useState<FormFill[]>([])
   const url = usePhotoUrl(photos)
+  const nameInput = useRef<HTMLInputElement>(null)
 
-  const baseItem = useMemo(() => base?.item ?? newBase(id, draft), [base, id, draft.name, draft.category, draft.sizing])
+  const baseItem = useMemo(
+    () => (fills.length > 0 ? withFills(base?.item ?? blankItem(id), fills) : base?.item ?? newBase(id, draft)),
+    [base, id, draft.name, draft.category, draft.sizing, fills],
+  )
+  /** 제안을 얹기 전의 바탕. 충돌을 풀 때 쓴다 */
+  const plainBase = base?.item ?? newBase(id, draft)
   const dirty = base ? isDirty(base.item, draft) : true
-  const live = useRef({ base, draft, dirty, saving })
-  live.current = { base, draft, dirty, saving }
+  const live = useRef({ base, draft, dirty, saving, fills })
+  live.current = { base, draft, dirty, saving, fills }
 
   const adopt = (stored: StoredItem) => {
     setBase(stored)
     setDraft(draftOf(stored.item))
+    setFills([])
     setConflict(null)
     setRebased(null)
   }
@@ -194,8 +225,8 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
     return { size, parts: itemParts(item ?? shapeOf, modules) }
   }, [candidate, draft])
 
-  const changedNow = base ? draftUpdate(base.item, draft) : {}
-  const aiFields = trackedFields(base?.item).filter((f) => !draft.confirmed.includes(f) && !(f in changedNow))
+  const changedNow = base || fills.length > 0 ? draftUpdate(baseItem, draft) : {}
+  const aiFields = trackedFields(base || fills.length > 0 ? baseItem : undefined).filter((f) => !draft.confirmed.includes(f) && !(f in changedNow))
   const aiAxes = axes.filter((a) => draft.size[a].source === 'ai')
   const needsAnswer = questions.length > 0
   const canSave = !saving && !conflict && problems.length === 0 && 'item' in candidate && blocking.length === 0 && !needsAnswer
@@ -240,10 +271,31 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
     setDraft((d) => ({ ...d, ...patch }))
     setSavedNote(null)
   }
+  const assistApi: FormAssist = {
+    item: () => {
+      const now = live.current
+      const plain = now.base?.item ?? blankItem(id)
+      return formItem(now.fills.length > 0 ? withFills(plain, now.fills) : plain, now.draft)
+    },
+    apply: (suggestions, chosen, added = []) => {
+      const now = live.current
+      const plain = now.base?.item ?? blankItem(id)
+      const current = formItem(now.fills.length > 0 ? withFills(plain, now.fills) : plain, now.draft)
+      const next = applyFormSuggestions(current, now.draft, now.fills, suggestions, chosen, added)
+      // 다음 호출이 렌더링 전에 와도 넣은 것을 보도록 바로 적어 둔다.
+      live.current = { ...now, draft: next.draft, fills: next.fills }
+      setDraft(next.draft)
+      setFills(next.fills)
+      setSavedNote(null)
+      return next.result
+    },
+    photoRoom: () => Math.max(0, LIBRARY_LIMITS.photos - live.current.draft.photos.length),
+    focus: () => nameInput.current?.focus(),
+  }
   const confirm = (field: TrackedField) => update({ confirmed: [...draft.confirmed.filter((f) => f !== field), field] })
   const aiMark = (field: TrackedField) => (aiFields.includes(field) ? (
     <span className="hrf-row" style={{ gap: 4, display: 'inline-flex' }}>
-      <Badge tone="check">에이전트가 채움 · 확인 필요</Badge>
+      <Badge tone="check">AI가 채움 · 확인 필요</Badge>
       <button type="button" style={{ minHeight: 32 }} aria-label={`${fieldNames[field]} 확인`} onClick={() => confirm(field)}>확인</button>
     </span>
   ) : null)
@@ -287,7 +339,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
       <h2 id={`${ids}-title`} className="hrf-head">{base ? `${base.item.name} 고치기` : '새 가구 등록'}</h2>
       <div className="hrf-main">
 
-        {conflict && <ConflictNotice conflict={conflict} mine={updatedFields(draftUpdate(baseItem, draft))}
+        {conflict && <ConflictNotice conflict={conflict} mine={updatedFields(draftUpdate(plainBase, draft))}
           onTheirs={() => conflict.kind === 'changed' && adopt(conflict.latest)}
           onMine={() => {
             if (conflict.kind === 'deleted') {
@@ -296,8 +348,10 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
               setRebased([])
               return
             }
-            const result = rebase(baseItem, draft, conflict.latest.item)
+            // 양식에 넣은 제안도 내 수정으로 얹는다. 바뀐 내용 위에서는 제안을 만든 때의 바탕이 아니므로 사용자 값이 된다.
+            const result = rebase(plainBase, draft, conflict.latest.item)
             setBase(conflict.latest)
+            setFills([])
             setDraft(result.draft)
             setConflict(null)
             setRebased(result.both)
@@ -309,9 +363,10 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
             {rebased.length > 0 && <p>양쪽이 모두 고친 항목은 내 값이 됩니다: {rebased.map((f) => fieldNames[f] ?? f).join(', ')}</p>}
           </div>
         )}
+        {assist?.(assistApi)}
         {(aiFields.length > 0 || aiAxes.length > 0) && (
           <div className="hrf-notice" data-tone="warn" data-part="ai-notice">
-            <p>에이전트가 채운 값이 있습니다: {[...aiFields.map((f) => fieldNames[f]), ...aiAxes.map((a) => axisLabel[a])].join(', ')}. 확인해 주세요.</p>
+            <p>AI나 에이전트가 채운 값이 있습니다: {[...aiFields.map((f) => fieldNames[f]), ...aiAxes.map((a) => axisLabel[a])].join(', ')}. 확인해 주세요.</p>
             <div className="hrf-row">
               <button type="button" onClick={() => update({
                 confirmed: [...new Set([...draft.confirmed, ...aiFields])],
@@ -326,7 +381,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
           <div className="hrf-row">
             <div className="hrf-field hrf-grow">
               <label htmlFor={`${ids}-name`}>이름</label>{aiMark('name')}
-              <input id={`${ids}-name`} value={draft.name} maxLength={LIBRARY_LIMITS.text} autoComplete="off" required
+              <input ref={nameInput} id={`${ids}-name`} value={draft.name} maxLength={LIBRARY_LIMITS.text} autoComplete="off" required
                 aria-invalid={draft.name.trim() === ''} placeholder="예: 3인용 소파" onChange={(e) => update({ name: e.target.value })} />
             </div>
             <div className="hrf-field">
@@ -589,7 +644,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
   )
 }
 
-/** 에이전트가 채운 필드(출처 'ai') */
+/** AI나 에이전트가 채운 필드(출처 'ai') */
 function trackedFields(item: FurnitureItem | undefined): TrackedField[] {
   if (!item?.provenance) return []
   return (Object.entries(item.provenance) as [string, { source: string } | undefined][])

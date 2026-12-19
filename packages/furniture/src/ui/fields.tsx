@@ -16,6 +16,11 @@ export interface PhotoInput {
   subscribe?(listener: () => void): () => void
   /** 사진의 일부(픽셀 좌표)를 새 사진으로 저장한다. 원본은 그대로 둔다. 없으면 자르기를 보여주지 않는다. */
   crop?(photo: LibraryPhoto, rect: CropRect): Promise<LibraryPhoto>
+  /**
+   * 앱이 만든 이미지(메타데이터 없는 PNG·JPEG, 긴 변 2048 이하)를 사진으로 저장한다. 스크린샷에서 자른 상품 사진(M4-10b) 등.
+   * 없으면 그런 사진을 넣지 않는다.
+   */
+  add?(blob: Blob, size: { width: number; height: number }): Promise<LibraryPhoto>
 }
 
 export interface CropRect { x: number; y: number; width: number; height: number }

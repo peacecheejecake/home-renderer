@@ -203,10 +203,23 @@ function cut(value: string, max: number): string {
   return points.length <= max ? value : `${points.slice(0, max - 1).join('')}…`
 }
 
-function questionMessage(reason: 'NO_UNIT' | 'UNKNOWN_UNIT' | 'INVALID', what: string, unit: string | undefined): string {
-  if (reason === 'NO_UNIT') return `${what}의 단위가 보이지 않습니다. mm인지 cm인지 골라 주세요`
+/**
+ * 되묻는 문장. 선택지(choices)에 따라 무엇을 하면 되는지 달리 말한다.
+ * 단위가 없는데 mm·cm 어느 쪽으로 읽어도 흔한 범위 밖이면 '골라 주세요'만으로는 맞는 답이 없을 수 있어 직접 넣는 길을 함께 말한다.
+ */
+function questionMessage(
+  reason: 'NO_UNIT' | 'UNKNOWN_UNIT' | 'INVALID', what: string, unit: string | undefined, choices: readonly DimensionChoice[],
+): string {
   if (reason === 'UNKNOWN_UNIT') return `${what}의 단위 '${unit ?? ''}'를 알 수 없습니다. mm로 바꾼 값을 직접 넣어 주세요`
-  return `${what} 값을 mm 정수로 바꿀 수 없습니다. 값을 확인해 주세요`
+  if (reason === 'NO_UNIT') {
+    if (choices.length === 0) return `${what}의 단위가 보이지 않고 읽은 값을 mm로 바꿀 수 없습니다. mm로 바꾼 값을 직접 넣어 주세요`
+    if (choices.every((c) => c.unusual)) {
+      return `${what}의 단위가 보이지 않고, mm로 읽어도 cm로 읽어도 흔한 범위 밖입니다. 맞는 값을 고르거나 mm로 직접 넣어 주세요`
+    }
+    return `${what}의 단위가 보이지 않습니다. mm인지 cm인지 골라 주세요`
+  }
+  if (choices.length === 0) return `${what} 값을 mm 정수로 바꿀 수 없습니다. mm로 바꾼 값을 직접 넣어 주세요`
+  return `${what} 값을 mm 정수로 바꿀 수 없습니다. 반올림한 값을 고르거나 직접 넣어 주세요`
 }
 
 /** 되묻지 않은 값들 중에서 축 하나의 제안 또는 질문 */
@@ -241,11 +254,12 @@ function decideAxis(axis: Axis, reads: readonly Read[], category: FurnitureCateg
   const choices = [...new Set(reads.flatMap((r) => (r.resolved.kind === 'ok' ? [] : r.resolved.choices)))]
   const unknown = reads.find((r) => r.resolved.kind === 'UNKNOWN_UNIT')?.resolved as { unit: string } | undefined
   const reason = reads.some((r) => r.resolved.kind === 'NO_UNIT') ? 'NO_UNIT' : unknown ? 'UNKNOWN_UNIT' : 'INVALID'
+  const options = choicesOf(choices.map((mm) => ({ mm })), axis, category)
   return {
     question: {
       id, target, reason, readings: evidence(reads), confidence: maxConfidence(reads),
-      message: questionMessage(reason, axisNames[axis], unknown?.unit),
-      ...choicesOf(choices.map((mm) => ({ mm })), axis, category),
+      message: questionMessage(reason, axisNames[axis], unknown?.unit, options.choices),
+      ...options,
     },
   }
 }
@@ -407,11 +421,12 @@ function buildProduct(
       return
     }
     const resolved = read.resolved
+    const options = choicesOf(resolved.choices.map((mm) => ({ mm })), undefined, category)
     questions.push({
       id: `reference.${i}`, target: { kind: 'reference', name: refName }, reason: resolved.kind,
       readings: evidence([read]), confidence: read.confidence,
-      message: questionMessage(resolved.kind, `참고 치수 '${refName}'`, resolved.kind === 'UNKNOWN_UNIT' ? resolved.unit : undefined),
-      ...choicesOf(resolved.choices.map((mm) => ({ mm })), undefined, category),
+      message: questionMessage(resolved.kind, `참고 치수 '${refName}'`, resolved.kind === 'UNKNOWN_UNIT' ? resolved.unit : undefined, options.choices),
+      ...options,
     })
   })
   if (references.length > LIBRARY_LIMITS.references) notices.push(`참고 치수가 ${references.length}개라 앞의 ${LIBRARY_LIMITS.references}개만 제안합니다`)

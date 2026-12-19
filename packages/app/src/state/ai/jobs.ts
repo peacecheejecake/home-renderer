@@ -19,6 +19,11 @@ export interface AiRequest {
    * 같은 사진도 대상마다 다시 부르게 된다.
    */
   target?: string
+  /**
+   * 서버 집이어도 공간 이미지가 아니라 분석 입력으로 올린다. images는 그 집에 저장하지 않은 이미지(스크린샷에서 자른 것, M4-10b)를
+   * 이 창에서만 가리킨다. 그래서 창을 닫은 뒤에는 같은 요청으로 다시 시도할 수 없다.
+   */
+  upload?: boolean
 }
 
 interface JobRecord {

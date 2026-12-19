@@ -7,6 +7,7 @@ import { UserError, errorMessage } from '../errors.ts'
 import { Store } from '../store.ts'
 import { cropImage } from '../library-photos.ts'
 import { OfflineError, ServerError, type ServerApi } from './api.ts'
+import { withoutMetadata } from './clean-image.ts'
 
 /** 라이브러리 사진의 긴 변. 서버 한도(LIBRARY_IMAGE_LIMITS)와 이 기기의 라이브러리(LibraryPhotos)와 같다. */
 const PHOTO_SIDE = 2048
@@ -110,6 +111,10 @@ export class ServerLibraryPhotos implements PhotoInput {
     if (stored.length === 0 && first !== null) throw new UserError(serverMessage(first), { cause: first })
     return stored
   }
+
+  /** 앱이 만든 이미지를 서버 라이브러리에 올린다. 메타데이터는 한 번 더 뺀다(서버가 있으면 거절한다). */
+  add = async (blob: Blob, size: { width: number; height: number }): Promise<LibraryPhoto> =>
+    ({ imageId: await this.upload(await withoutMetadata(blob)), width: size.width, height: size.height })
 
   crop = async (photo: LibraryPhoto, rect: CropRect): Promise<LibraryPhoto> => {
     const url = (await this.api.imageUrls(null, [photo.imageId]))[photo.imageId]

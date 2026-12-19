@@ -2,7 +2,7 @@ import { groupScreenshots, parseScreenshotReading } from '@home-renderer/furnitu
 import { afterEach, describe, expect, it } from 'vitest'
 import { SERVER_AI_FEATURES } from '../../src/ai/registry.ts'
 import { screenshotFeature } from '../../src/ai/screenshot.ts'
-import { answeringTransport } from '../../src/ai/testing.ts'
+import { answeringTransport, echoTransport, syntheticScreenshotResponse } from '../../src/ai/testing.ts'
 import { fixture, type Browser } from '../helpers.ts'
 import { bigPng, startAi, type AiHarness } from './helpers.ts'
 
@@ -76,6 +76,30 @@ describe('SCREENSHOT 기능', () => {
     const grouping = groupScreenshots(parsed.value)
     expect(grouping.unassigned).toEqual([1])
     expect(grouping.products[0]!.drafts.find((d) => d.field === 'size.width')!.value).toEqual({ mm: 1200, estimated: false })
+  })
+
+  it('개발 설정의 가짜 전송은 SCREENSHOT에 보낸 장 크기에 맞춘 시험 상품을 답하고, 결과는 앱이 묶을 수 있다', async () => {
+    t = await startAi({ transport: echoTransport(), features: [...SERVER_AI_FEATURES] })
+    const f = await fixture(t.h)
+    const sizes = [{ width: 400, height: 800 }, { width: 400, height: 700 }, { width: 500, height: 600 }]
+    const inputs = []
+    for (const [i, s] of sizes.entries()) inputs.push(await upload(f.owner, bigPng(s.width, s.height, 20 + i)))
+    const created = await f.owner.request('POST', '/api/ai/jobs', { json: { feature: 'SCREENSHOT', source: { kind: 'upload', inputs }, options: {} } })
+    await t.ai.idle()
+    const done = (await f.owner.get(`/api/ai/jobs/${created.data.job.id}`)).data.job
+    expect(done.state).toBe('done')
+    const parsed = parseScreenshotReading(done.result)
+    expect(parsed.ok).toBe(true)
+    if (!parsed.ok) return
+    const expected = syntheticScreenshotResponse(sizes)
+    expect(parsed.value.screenshots).toEqual(expected.screenshots)
+    expect(parsed.value.products).toEqual(expected.products)
+    const grouping = groupScreenshots(parsed.value)
+    expect(grouping.products.map((p) => p.images)).toEqual([[0, 1], [2]])
+    // 소파의 깊이는 단위가 없어, 등받이 높이는 모르는 단위(자)라 되묻는다. 모르는 단위는 선택지 없이 직접 넣는다.
+    expect(grouping.products[0]!.questions.map((q) => [q.id, q.reason, q.manual])).toEqual([
+      ['size.depth', 'NO_UNIT', false], ['reference.1', 'UNKNOWN_UNIT', true],
+    ])
   })
 
   it('옵션을 받지 않고, 스크린샷 수는 한도 안이다', async () => {

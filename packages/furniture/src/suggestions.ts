@@ -80,7 +80,8 @@ export function readLibraryField(item: FurnitureItem, field: LibraryField): { va
   return { userValue: item.provenance?.[field as DimensionKey]?.source === 'user' }
 }
 
-const toUpdate = (field: LibraryField, value: unknown): ItemUpdate => {
+/** 제안 필드 하나를 applyUpdate의 입력으로. 양식이 제안 값을 바탕 항목에 얹을 때도 쓴다(ui/draft.ts). */
+export const libraryFieldUpdate = (field: LibraryField, value: unknown): ItemUpdate => {
   const axis = axisOf(field)
   return axis ? { size: { [axis]: value } } as ItemUpdate : { [field]: JSON.parse(JSON.stringify(value)) as unknown } as ItemUpdate
 }
@@ -119,7 +120,7 @@ export function createLibrarySuggestions(
   item: FurnitureItem, input: { id?: string; items: readonly LibrarySuggestionDraft[] },
 ): LibrarySuggestions {
   const items = input.items.map((draft, index) => {
-    applyUpdate(item, toUpdate(draft.field, draft.value))
+    applyUpdate(item, libraryFieldUpdate(draft.field, draft.value))
     return { ...draft, id: draft.id ?? String(index), before: readLibraryField(item, draft.field) }
   })
   return parseLibrarySuggestions({ id: input.id ?? createId(), itemId: item.id, items })
@@ -180,7 +181,7 @@ export function applyLibrarySuggestions(
     const origin = review.userValue ? { source: 'user' as const }
       : { source: s.source, ...(s.confidence !== undefined && { confidence: s.confidence }) }
     try {
-      const result = applyUpdate(current, toUpdate(s.field, s.value), origin)
+      const result = applyUpdate(current, libraryFieldUpdate(s.field, s.value), origin)
       if (result.skipped.length > 0) {
         skipped.push(...result.skipped.map((k) => ({ item: s.id, reason: k.reason })))
         continue

@@ -18,7 +18,10 @@ import { NumberField } from './fields.tsx'
 import { LibraryChanges } from './LibraryChanges.tsx'
 import { ImageColorPicker } from './Photos.tsx'
 import { Modal } from './Modal.tsx'
+import { ScreenshotAssist } from './ScreenshotAi.tsx'
+import type { ServerSide } from './Server.tsx'
 import { notify, notifyError } from './toasts.tsx'
+import type { AiHomeRef } from '../state/ai/jobs.ts'
 
 /** 가구 창을 무엇으로 열었는지 */
 export type FurnitureTask =
@@ -48,7 +51,7 @@ export type PlaceRequest =
  * 가구 라이브러리 창. 목록·검색, 등록·수정, 변형 고르기, 빈 공간 만들기, 내보내기·불러오기를 한곳에서 한다.
  * 고르면 onPlace로 놓을 것을, 바꾸기면 onReplace로 새 사본을 알린다. 장면은 편집 화면이 바꾼다.
  */
-export function FurnitureDialog({ workspace, library: given, files, task, ceiling, onPlace, onReplace, onClose }: {
+export function FurnitureDialog({ workspace, library: given, files, task, ceiling, ai, onPlace, onReplace, onClose }: {
   workspace: Workspace
   /** 이 집의 라이브러리. 없으면 이 기기의 라이브러리다. 서버 집은 서버 라이브러리를 넘긴다. */
   library?: HomeLibrary | undefined
@@ -56,6 +59,8 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
   task: FurnitureTask
   /** 벽걸이 가구의 높이를 정할 때 쓰는 지금 층의 천장 높이 */
   ceiling: number
+  /** 등록 양식의 AI 단추(스크린샷으로 채우기, M4-10b)가 쓰는 서버와 작업을 시작한 집 */
+  ai?: { server: ServerSide | undefined; home: AiHomeRef; onSignIn?: (() => void) | undefined } | undefined
   onPlace(request: PlaceRequest): void
   /** rotate는 더 돌릴 각도(90도 돌려야 들어갈 때) */
   onReplace(version: FurnitureVersion, rotate: number): void
@@ -199,6 +204,9 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
         {page.type === 'form' && photos && (
           <FurnitureForm key={page.itemId ?? 'new'} store={library.store} itemId={page.itemId} newId={createId} photos={photos} colors={colors}
             reloadKey={reloadKey}
+            assist={ai && ((form) => (
+              <ScreenshotAssist form={form} server={ai.server} home={ai.home} files={files} photos={photos} onSignIn={ai.onSignIn} />
+            ))}
             onSaved={(saved: StoredItem) => {
               library.changed()
               setPage({ type: 'pick', itemId: saved.id })

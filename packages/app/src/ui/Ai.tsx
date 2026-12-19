@@ -145,7 +145,10 @@ function useFocusInside(className: string) {
 }
 
 /** 보낼 이미지를 미리 보인다(M4-5 기준 3). */
-function Previews({ ids, images }: { ids: readonly string[]; images: HomeImages }) {
+/** 보내기 전 확인 창이 쓰는 이미지. 집의 이미지(HomeImages)거나 이 창에서만 쓰는 이미지(자른 스크린샷)다 */
+export type AiImages = Pick<HomeImages, 'get' | 'subscribe' | 'getVersion'>
+
+function Previews({ ids, images }: { ids: readonly string[]; images: AiImages }) {
   useStore({ get: images.getVersion, subscribe: images.subscribe })
   return (
     <ul className="ai-previews" aria-label="보낼 이미지">
@@ -164,7 +167,7 @@ function Previews({ ids, images }: { ids: readonly string[]; images: HomeImages 
 type Prepared = { input: AiJobInput; uploaded: string[] }
 
 /** 이미지 주소. 아직 읽는 중이면 읽을 때까지 기다린다. 없으면 null */
-function imageUrl(images: HomeImages, id: string): Promise<string | null> {
+function imageUrl(images: AiImages, id: string): Promise<string | null> {
   return new Promise((resolve) => {
     const now = images.get(id)
     if (now !== undefined) return resolve(now)
@@ -186,10 +189,13 @@ async function readPixels(images: HomeImages, id: string, maxSide: number): Prom
 
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, i) => id === b[i])
 
-/** 이 기기의 집은 이미지를 메타데이터를 뺀 뒤 분석 입력으로 올린다. 서버 집은 공간의 이미지를 그대로 가리킨다. */
-async function prepare(jobs: AiJobs, request: AiRequest, images: HomeImages): Promise<Prepared> {
+/**
+ * 이 기기의 집은 이미지를 메타데이터를 뺀 뒤 분석 입력으로 올린다. 서버 집은 공간의 이미지를 그대로 가리킨다.
+ * 집에 저장하지 않는 이미지(request.upload, 자른 스크린샷)는 서버 집에서도 분석 입력으로 올린다.
+ */
+async function prepare(jobs: AiJobs, request: AiRequest, images: AiImages): Promise<Prepared> {
   const options = request.options === undefined ? {} : { options: request.options }
-  if (request.home.kind === 'server') {
+  if (request.home.kind === 'server' && !request.upload) {
     return { input: { feature: request.feature, source: { kind: 'space', spaceId: request.home.spaceId, images: request.images }, ...options }, uploaded: [] }
   }
   const uploaded: string[] = []
@@ -217,7 +223,7 @@ const problemText = (error: unknown) => aiErrorText(error) ?? (error instanceof 
 export function AiStartDialog({ server, request, images, onStarted, onClose }: {
   server: ServerSide
   request: AiRequest
-  images: HomeImages
+  images: AiImages
   /** 만든 작업들(perImage가 아니면 하나)과 서버 대기열이 차서 기다리는 수. 모두 기다리면 started가 빈다 */
   onStarted(jobs: AiJobView[], deferred: number): void
   onClose(): void
@@ -312,7 +318,7 @@ export function AiStartDialog({ server, request, images, onStarted, onClose }: {
       {!consented ? (
         <section className="ai-consent">
           <p><b>{view?.sends ?? '이미지'}이(가) {AI_TEXT}</b></p>
-          <p className="hint">위치 같은 사진 속 부가 정보는 빼고 보냅니다. 결과는 제안으로만 보이고, 고른 것만 집에 적용됩니다. 이 기기의 집에서 보낸 이미지는 분석이 끝나면 서버에서 바로 지웁니다.</p>
+          <p className="hint">위치 같은 사진 속 부가 정보는 빼고 보냅니다. 결과는 제안으로만 보이고, 고른 것만 {view?.elsewhere ? '양식에 넣습니다' : '집에 적용됩니다'}. {request.upload ? '이 이미지는 어디에도 저장하지 않고, 분석이 끝나면 서버에서도 바로 지웁니다.' : '이 기기의 집에서 보낸 이미지는 분석이 끝나면 서버에서 바로 지웁니다.'}</p>
           <label className="check"><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /> 이 기능에서 이미지를 보내는 데 동의합니다</label>
         </section>
       ) : (
@@ -448,7 +454,8 @@ export function AiJobsDialog({ server, home, scene, levelId, readOnly, onStart, 
               const title = featureTitle(job.feature)
               const request = jobs?.requestOf(job.id)
               const label = request && featureView(job.feature)?.jobLabel?.(request, scene)
-              const canRetry = (job.state === 'cancelled' || (job.state === 'failed' && job.error?.retryable)) && jobs?.requestOf(job.id)
+              const elsewhere = featureView(job.feature)?.elsewhere
+              const canRetry = !elsewhere && (job.state === 'cancelled' || (job.state === 'failed' && job.error?.retryable)) && jobs?.requestOf(job.id)
               return (
                 <li key={job.id} data-state={job.state}>
                   <div>
@@ -456,10 +463,11 @@ export function AiJobsDialog({ server, home, scene, levelId, readOnly, onStart, 
                     <span>{timeFormat.format(job.createdAt)} · <span role="status">{jobStateText(job)}</span></span>
                     {job.state === 'running' && <span className="hint">취소해도 이미 처리된 호출의 비용은 날 수 있습니다.</span>}
                     {job.state === 'failed' && !job.error?.retryable && <span className="hint">다시 해도 같은 결과일 수 있습니다. 직접 입력해 주세요.</span>}
+                    {elsewhere && <span className="hint">{elsewhere}</span>}
                   </div>
                   <div className="share-actions">
                     {isActive(job) && <button type="button" aria-label={`${title} 취소`} onClick={() => void cancel(job)}>취소</button>}
-                    {job.state === 'done' && <button type="button" className="main" aria-label={`${title} 제안 보기`} onClick={() => onResult(job.id)}>제안 보기</button>}
+                    {job.state === 'done' && !elsewhere && <button type="button" className="main" aria-label={`${title} 제안 보기`} onClick={() => onResult(job.id)}>제안 보기</button>}
                     {canRetry && <button type="button" aria-label={`${title} 다시 시도`} disabled={readOnly} onClick={() => retry(job)}>다시 시도</button>}
                   </div>
                 </li>
@@ -473,7 +481,7 @@ export function AiJobsDialog({ server, home, scene, levelId, readOnly, onStart, 
             <button type="button" onClick={() => jobs?.dropWaiting(home)}>기다리는 것 취소</button>
           </div>
         )}
-        {list.some((job) => (job.state === 'failed' || job.state === 'cancelled') && !jobs?.requestOf(job.id)) && (
+        {list.some((job) => (job.state === 'failed' || job.state === 'cancelled') && !jobs?.requestOf(job.id) && !featureView(job.feature)?.elsewhere) && (
           <p className="hint">다른 기기에서 시작한 작업은 그 기기에서 다시 시도할 수 있습니다.</p>
         )}
       </section>
@@ -519,6 +527,8 @@ function useAiFinished(server: ServerSide | undefined, home: AiHomeRef, onResult
       const title = featureTitle(job.feature)
       // 이미지마다 작업 하나인 기능은 같은 기능의 남은 작업이 모두 끝났을 때 한 번만 알린다.
       const view = featureView(job.feature)
+      // 기능 화면이 직접 결과를 보이는 기능은 그 화면이 알린다.
+      if (view?.elsewhere) continue
       const more = view?.perImage && (mine.some((j) => j.feature === job.feature && isActive(j)) || jobs.waitingFor(home).some((d) => d.request.feature === job.feature))
       if (job.state === 'done' && (more || (view?.perImage && told.has(job.feature)))) continue
       told.add(job.feature)

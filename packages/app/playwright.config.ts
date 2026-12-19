@@ -36,8 +36,8 @@ export default defineConfig({
         HOME_RENDERER_ENV: 'development', HOME_RENDERER_LOGIN: 'fake', HOME_RENDERER_PORT: String(serverPort),
         HOME_RENDERER_PUBLIC_ORIGIN: `http://localhost:${port}`, HOME_RENDERER_APP_ORIGIN: `http://localhost:${port}`,
         HOME_RENDERER_DB: resolve(data, 'server.sqlite'), HOME_RENDERER_IMAGE_DIR: resolve(data, 'images'),
-        // 바깥으로 요청하지 않는 가짜 AI(개발 설정에서만 켜진다)와 그것을 쓸 수 있는 시험 사용자(ai.spec.ts, floorplan-ai.spec.ts, photo-ai.spec.ts)
-        HOME_RENDERER_AI_FAKE: '1', HOME_RENDERER_AI_USERS: 'ai-local,ai-retry,ai-owner,ai-phone,ai-budget,ai-plan,ai-photo', HOME_RENDERER_AI_KRW_PER_USD: '1400',
+        // 바깥으로 요청하지 않는 가짜 AI(개발 설정에서만 켜진다)와 그것을 쓸 수 있는 시험 사용자(ai.spec.ts, floorplan-ai.spec.ts, photo-ai.spec.ts, screenshot-ai.spec.ts)
+        HOME_RENDERER_AI_FAKE: '1', HOME_RENDERER_AI_USERS: 'ai-local,ai-retry,ai-owner,ai-phone,ai-budget,ai-plan,ai-photo,ai-shot,ai-shot-server', HOME_RENDERER_AI_KRW_PER_USD: '1400',
         // 시험들이 한 서버에 1분 안에 여러 번 로그인하므로 가짜 로그인의 한도(기본 분당 30)를 넉넉히 올린다. 운영에는 닿지 않는다.
         HOME_RENDERER_FAKE_LOGIN_RATE: '100000',
       },

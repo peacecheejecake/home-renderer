@@ -698,6 +698,7 @@ export function Editor({
         )}
         {dialog?.type === 'furniture' && (
           <FurnitureDialog workspace={workspace} library={homeLibrary} files={files} task={dialog.task} ceiling={ceiling}
+            ai={{ server, home: aiHome, onSignIn: onSignIn ?? (server && (() => server.account.signIn(location))) }}
             onPlace={(request) => void startPlacing(request)} onReplace={onReplaceChosen} onClose={() => setDialog(null)} />
         )}
         {dialog?.type === 'photo' && findEntity(scene, 'rooms', dialog.roomId) && (

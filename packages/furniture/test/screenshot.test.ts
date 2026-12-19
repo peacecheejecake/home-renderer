@@ -258,6 +258,25 @@ describe('단위와 되묻기(FN-11, M4-10 기준 4)', () => {
         { mm: 200, label: '200mm', unusual: true }, { mm: 2000, label: '2,000mm', unusual: false },
       ] }),
     ])
+    // 모두 범위 밖이면 고르기만 하라고 하지 않고 직접 넣는 길을 함께 말한다(M4-10a 리뷰 사소 지적).
+    const [width, depth] = p.questions
+    expect(width!.message).toBe('너비의 단위가 보이지 않고, mm로 읽어도 cm로 읽어도 흔한 범위 밖입니다. 맞는 값을 고르거나 mm로 직접 넣어 주세요')
+    expect(depth!.message).toBe('깊이의 단위가 보이지 않습니다. mm인지 cm인지 골라 주세요')
+  })
+
+  it('바꿀 수 없는 값의 질문은 선택지가 있으면 고르거나 직접, 없으면 직접 넣으라고 말한다', () => {
+    const value: ScreenshotResponse = {
+      screenshots: [{ image: 0, product: 'p', box }],
+      products: [product({
+        key: 'p', name: '책상', category: 'desk', dimensions: [
+          dim({ axis: 'width', value: 120.55, unit: 'cm' }),
+          dim({ axis: 'depth', value: 0.0001, unit: 'mm' }),
+        ],
+      })],
+    }
+    const [width, depth] = draftsOf(reading(value)).questions
+    expect(width).toMatchObject({ reason: 'INVALID', choices: [{ mm: 1206 }], message: '너비 값을 mm 정수로 바꿀 수 없습니다. 반올림한 값을 고르거나 직접 넣어 주세요' })
+    expect(depth).toMatchObject({ reason: 'INVALID', choices: [], manual: true, message: '깊이 값을 mm 정수로 바꿀 수 없습니다. mm로 바꾼 값을 직접 넣어 주세요' })
   })
 
   it('부분 치수는 참고 치수로만 들어가고 전체 치수가 되지 않는다', () => {
