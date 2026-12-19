@@ -93,6 +93,12 @@ export function createWithdrawals(db: DatabaseSync, options: WithdrawalOptions) 
       'DELETE FROM library_images WHERE user_id = ?',
       'DELETE FROM space_moves WHERE user_id = ?',
       'DELETE FROM sessions WHERE user_id = ?',
+      // AI(M4-3): 작업과 결과, 분석 입력 행은 지운다(입력 파일은 AI 정리가 표에 없는 파일로 지운다).
+      // 비용 장부와 예약은 서버 전체 상한 계산에 남기고 사람과의 연결만 끊는다.
+      'DELETE FROM ai_jobs WHERE user_id = ?',
+      'DELETE FROM ai_inputs WHERE user_id = ?',
+      'UPDATE ai_ledger SET user_id = NULL WHERE user_id = ?',
+      'UPDATE ai_reservations SET user_id = NULL WHERE user_id = ?',
     ].map((sql) => db.prepare(sql)),
     eraseUser: db.prepare(`UPDATE users SET provider = NULL, subject = NULL, email = NULL, name = NULL, deleted_at = ?
       WHERE id = ? AND deleted_at IS NULL`),

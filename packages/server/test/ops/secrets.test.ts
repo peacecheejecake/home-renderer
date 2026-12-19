@@ -31,6 +31,9 @@ const SECRET_PATTERNS: [string, RegExp][] = [
   // 바깥 감시 주소는 아는 사람 누구나 신호를 보낼 수 있다(M3-17h).
   ['바깥 감시 주소', /HOME_RENDERER_HEARTBEAT_URL\s*=\s*['"]?https?:\/\/(?!<)/],
   ['Healthchecks 주소', /hc-ping\.com\/(?!<)[A-Za-z0-9_-]{8,}/],
+  // Claude API 키(M4-3). 서버 환경 파일에만 둔다. 실제 키는 접두어 뒤가 90자 남짓이라 시험의 짧은 가짜 키와 가른다.
+  ['Anthropic 키', /sk-ant-(?!<)[A-Za-z0-9_-]{80,}/],
+  ['Anthropic 키 설정', /ANTHROPIC_API_KEY\s*=\s*['"]?(?!<)[A-Za-z0-9_-]{20,}/],
 ]
 
 describe('비밀값(M3-17 기준 5)', () => {
@@ -73,6 +76,7 @@ describe('비밀값(M3-17 기준 5)', () => {
       GOOGLE_CLIENT_SECRET: `gcs-${randomBytes(12).toString('hex')}`,
       HOME_RENDERER_IMAGE_KEY: randomBytes(32).toString('base64url'),
       HOME_RENDERER_BACKUP_KEY: randomBytes(32).toString('base64url'),
+      ANTHROPIC_API_KEY: `sk-ant-api03-${randomBytes(70).toString('base64url')}`,
     }
     const extra = { HEARTBEAT_TOKEN: randomBytes(16).toString('hex'), HEARTBEAT_ANSWER: `answer-${randomBytes(12).toString('hex')}` }
     const envFile = join(dir, 'prod.env')
@@ -82,6 +86,7 @@ describe('비밀값(M3-17 기준 5)', () => {
       HOME_RENDERER_DB: join(dir, 'data', 'db.sqlite'), HOME_RENDERER_IMAGE_DIR: join(dir, 'data', 'images'),
       HOME_RENDERER_BACKUP_TARGET: join(dir, 'backups'),
       GOOGLE_CLIENT_ID: 'client-id.apps.googleusercontent.com',
+      HOME_RENDERER_AI_USERS: '1234567890',
       ...secrets,
     })
     server = await startMain(envFile)
@@ -94,11 +99,15 @@ describe('비밀값(M3-17 기준 5)', () => {
     expect(login.headers.get('location')).not.toContain(secrets.GOOGLE_CLIENT_SECRET)
     await fetch(`${base}/auth/callback?code=x&state=y`, { redirect: 'manual', headers: { 'x-forwarded-proto': 'https' } })
     await fetch(`${base}/api/spaces`, { method: 'POST', headers: { 'x-forwarded-proto': 'https', origin: 'https://evil.example' } })
+    // AI 경로(M4-3): 키가 있어도 시작할 때 바깥에 요청하지 않고, 로그인하지 않은 요청은 키 없이 거절한다.
+    expect((await fetch(`${base}/api/ai/usage`, { headers: { 'x-forwarded-proto': 'https' } })).status).toBe(401)
+    expect(server.output.find((l) => l.includes('"server.listening"'))).toContain('"ai":"on"')
     const backup = await runOps(['backup', '--env-file', envFile])
     expect(backup.code, backup.stderr).toBe(0)
     const checked = await runOps(['check-env', '--env-file', envFile])
     expect(checked.code, checked.stderr).toBe(0)
     expect(checked.stdout).toContain('HOME_RENDERER_BACKUP_KEY')
+    expect(checked.stdout).toContain('AI 켜짐')
     const alerts = await runOps(['alerts', '--env-file', envFile])
     expect(alerts.stdout).toContain('알림 없음')
     // 바깥 감시 신호(M3-17h). 주소는 이 기기 안의 가짜 감시이고, 주소와 응답 본문은 출력에 나오지 않아야 한다.

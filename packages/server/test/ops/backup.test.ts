@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
+import { createDiskAiInputFiles } from '../../src/ai/inputs.ts'
 import { MIGRATIONS } from '../../src/db/migrations/index.ts'
 import { createDiskImageFiles } from '../../src/images/files.ts'
 import { SPACE_IMAGE_LIMITS } from '../../src/images/format.ts'
@@ -298,6 +299,38 @@ describe('백업과 복구(로컬 폴더 대상)', () => {
     const report = await restoreBackup({ target, key, snapshot: 'latest', dbPath: join(dir, 'r', 'db.sqlite'), imageDir: join(dir, 'r', 'img'), graceMs: 30 * DAY, now: () => now + HOUR })
     expect(report.snapshot).toBe(done.snapshot)
     expect(existsSync(join(dir, 'r', 'db.sqlite'))).toBe(true)
+  })
+})
+
+describe('AI 작업과 백업(M4-3 기준 9)', () => {
+  it('AI 작업·장부는 DB 사본에 들고, 이 기기의 집에서 올린 분석 입력 파일은 올리지 않는다', async () => {
+    fresh()
+    const now = Date.UTC(2026, 11, 18, 3)
+    const dbPath = join(dir, 'data', 'db.sqlite')
+    const imageDir = join(dir, 'data', 'images')
+    const { store, owner } = await seed(dbPath, imageDir, now)
+    const inputs = createDiskAiInputFiles(join(imageDir, 'ai-inputs'))
+    const secretInput = png({ seed: 99 })
+    await inputs.put('input-1', secretInput)
+    store.db.prepare(`INSERT INTO ai_inputs (id, user_id, hash, type, size, width, height, created_at) VALUES ('input-1', ?, ?, 'image/png', 1, 4, 3, ?)`)
+      .run(owner.id, 'b'.repeat(64), now)
+    store.db.prepare(`INSERT INTO ai_jobs (id, user_id, feature, model, reuse_key, request, state, max_micro, cost_micro, result, created_at, finished_at)
+      VALUES ('job-1', ?, 'TEST', 'claude-sonnet-5-5', 'k', '{}', 'done', 10, 5, '{}', ?, ?)`).run(owner.id, now, now)
+    store.db.prepare(`INSERT INTO ai_ledger (job_id, user_id, feature, model, calls, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens,
+      cost_micro, uncertain, price_version, at) VALUES ('job-1', ?, 'TEST', 'claude-sonnet-5-5', 1, 1, 1, 0, 0, 5, 0, 'v', ?)`).run(owner.id, now)
+    const target = createDirTarget(join(dir, 'backups'))
+    const key = randomBytes(32)
+    const result = await runBackup({ dbPath, imageDir, target, key, stateDir: join(dir, 'state'), keepHours: 48, keepDays: 14, now: () => now })
+    expect(result.uploadedImages).toBe(1)
+    await store.close()
+    expect((await target.list('images/')).length).toBe(1)
+    await restoreBackup({ target, key, snapshot: 'latest', dbPath: join(dir, 'r', 'db.sqlite'), imageDir: join(dir, 'r', 'img'), graceMs: 30 * DAY, now: () => now })
+    const db = new DatabaseSync(join(dir, 'r', 'db.sqlite'))
+    expect(db.prepare('SELECT id, cost_micro FROM ai_jobs').all()).toEqual([{ id: 'job-1', cost_micro: 5 }])
+    expect(db.prepare('SELECT SUM(cost_micro) AS n FROM ai_ledger').get()).toEqual({ n: 5 })
+    db.close()
+    // 복구한 이미지 폴더에 분석 입력이 없다. 남은 입력 행은 서버의 AI 정리가 지운다.
+    expect(existsSync(join(dir, 'r', 'img', 'ai-inputs'))).toBe(false)
   })
 })
 

@@ -39,6 +39,8 @@ function sourceUrl({ repository, homepage }: Manifest): string {
   const url = typeof repository === 'string' ? repository : repository?.url
   if (!url) return homepage ?? ''
   if (/^[\w.-]+\/[\w.-]+$/.test(url)) return `https://github.com/${url}`
+  // npm의 줄임 표기(github:소유자/저장소). @anthropic-ai/sdk가 이렇게 적는다.
+  if (/^github:[\w.-]+\/[\w.-]+$/.test(url)) return `https://github.com/${url.slice('github:'.length)}`
   return url.replace(/^git\+/, '').replace(/^git:\/\//, 'https://').replace(/^(ssh:\/\/)?git@github\.com[:/]/, 'https://github.com/').replace(/\.git$/, '')
 }
 

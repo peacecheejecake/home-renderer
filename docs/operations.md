@@ -239,6 +239,26 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 | `HOME_RENDERER_BACKUP_STALE_MINUTES` | | `120` | 마지막 성공이 이보다 오래되면 `BACKUP_STALE`을 알린다 |
 | `HOME_RENDERER_HEARTBEAT_URL` ★ | 운영 권장 | 없음 | 바깥 감시(죽은 사람 스위치)의 신호 주소(예: Healthchecks의 `https://hc-ping.com/<uuid>`). https만 받는다. 아는 사람 누구나 '괜찮다'는 신호를 보낼 수 있으므로 비밀값으로 다룬다. `ops.ts heartbeat`만 읽고 서버와 다른 운영 명령은 읽지 않는다(7장) |
 
+### AI(M4-3)
+
+키가 없으면 AI 경로만 `AI_DISABLED`(503)로 답하고 서버의 다른 기능은 그대로다. 브라우저는 키를 모르고 서버의 `/api/ai/*`만 부른다.
+
+| 이름 | 필수 | 기본 | 뜻 |
+|---|---|---|---|
+| `ANTHROPIC_API_KEY` ★ | AI를 쓰려면 | 없음 | Claude API 키. 서버 환경 파일에만 둔다. 서버 시작 기록에는 켜졌는지(`"ai":"on"`)만 나온다 |
+| `HOME_RENDERER_AI_USERS` | AI를 쓰려면 | 없음(아무도 못 씀) | AI를 쓸 수 있는 사람의 Google 로그인 sub(쉼표로 여럿). 처음에는 운영자 본인만 넣는다. 그 사람이 한 번 로그인한 뒤 `sqlite3 <DB> "SELECT subject FROM users WHERE email = '<메일>'"`로 찾는다. 목록에 없으면 `AI_FORBIDDEN`(403) |
+| `HOME_RENDERER_AI_MONTHLY_USD` | | `5` | 서버 전체의 달마다 상한(달러, 소수 둘째 자리까지). 한국 날짜로 매달 1일 0시에 다시 찬다 |
+| `HOME_RENDERER_AI_USER_MONTHLY_USD` | | `2` | 사람마다의 달마다 상한 |
+| `HOME_RENDERER_AI_MODEL_<기능>` | | `claude-sonnet-5-5` | 기능별 모델. 기능은 `FLOORPLAN`, `PHOTO`, `SCREENSHOT`, `PARTS`, `PAGE`. 가격표에 있는 모델만 받는다 |
+| `HOME_RENDERER_AI_PRICE_FILE` | | ai 패키지의 가격표 | 가격표 JSON 파일(`version`, `source`, `models`). 공식 가격이 바뀌면 이 파일로 바꾼다 |
+| `HOME_RENDERER_AI_KRW_PER_USD` | | 없음 | 원화 참고 표시의 환율. 없으면 원화를 보이지 않는다 |
+
+- 작업을 시작할 때 그 작업의 최대 비용(최대 출력 기준, 형식 재요청 포함)을 예약하고, 끝나면 실제 비용으로 장부(`ai_ledger`)에 넣는다. 상한 확인과 예약이 한 트랜잭션이라 동시에 눌러도 넘지 않는다. 넘으면 `AI_BUDGET`(402)과 남은 금액, 다시 차는 시각을 돌려준다.
+- 호출 중에 끊겨(취소, 시간 초과, 서버 재시작) 실제 비용을 모르면 예약한 최대 비용을 장부에 넣고 '비용 불확실'로 표시한다. 정확한 금액은 Anthropic 콘솔에서 확인한다.
+- 작업은 서버 전체에서 하나씩 돈다(이미지 준비의 메모리). 기다리는 작업이 5개, 한 사람이 3개를 넘으면 `BUSY`(429)다.
+- 보존: 결과 90일, 비용 장부 1년. 이 기기의 집에서 올린 분석 입력은 이미지 폴더의 `ai-inputs`에 두고 작업이 끝나면(성공, 실패, 취소) 바로 지운다. 작업에 쓰지 않은 입력은 한 시간 뒤 지운다. 탈퇴 정리는 작업·결과·입력을 지우고, 장부는 사람과의 연결만 끊어 서버 전체 합계에 남긴다.
+- 기록(`ai.call`, `ai.job`)에는 기능, 모델, 결과 종류, 비용, 요청 id만 남고 키, 지시문, 이미지, 응답 내용은 남지 않는다.
+
 ### 서버가 아닌 것
 
 `HOME_RENDERER_SERVER`(앱 개발 서버의 프록시 대상), `HOME_RENDERER_MCP_PORT`, `HOME_RENDERER_APP_ORIGINS`, `HOME_RENDERER_CONFIG_DIR`(이 컴퓨터의 에이전트 연결 프로그램, [에이전트 연결 안내](agent-setup.md))는 운영 서버 설정이 아니다. 세션 수명(30일)과 로그인 시도 수명(10분)은 코드에 정해져 있다.
@@ -288,6 +308,7 @@ sudo -u homerenderer node /srv/home-renderer/current/packages/server/scripts/ops
 - 암호화는 AES-256-GCM(인증 암호화)이고 대상 안의 이름을 함께 인증한다. 바뀌거나 바꿔치기한 파일은 풀리지 않는다.
 - 목록(manifest)을 마지막에 올린다. 목록이 없는 사본은 끝나지 않은 것으로 보고 복구에 쓰지 않는다.
 - 보존 기간이 지난 사본과, 남은 어느 사본에도 없는 이미지를 지운다.
+- AI 작업·결과·비용 장부는 DB에 있어 함께 백업된다. 이 기기의 집에서 올린 분석 입력(`ai-inputs`)은 작업이 끝나면 지우는 임시 파일이라 백업하지 않는다.
 - 결과를 `backup-state/status.json`에 남긴다. 서버가 이것을 읽어 알린다(7장).
 
 ### 보존 기간(정한 값)
@@ -301,6 +322,7 @@ sudo -u homerenderer node /srv/home-renderer/current/packages/server/scripts/ops
 ### 손실 범위
 
 최대 1시간(백업 간격)의 변경을 잃을 수 있다. 그 사이 열려 있던 편집 화면은 보내지 못한 편집을 파일로 보존한다.
+AI 비용 장부도 그만큼 빠질 수 있어 복구한 달의 사용량이 실제보다 적게 보일 수 있다. Anthropic 콘솔의 사용량과 맞춰 본다. 복구한 서버가 시작하면 끝나지 않은 AI 작업은 '실패, 다시 시도 가능'이 된다.
 
 ### 복구(빈 서버)
 

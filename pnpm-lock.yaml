@@ -517,6 +517,9 @@ importers:
 
   packages/server:
     dependencies:
+      '@home-renderer/ai':
+        specifier: workspace:*
+        version: link:../ai
       '@home-renderer/collab':
         specifier: workspace:*
         version: link:../collab

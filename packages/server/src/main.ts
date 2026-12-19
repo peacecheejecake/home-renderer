@@ -25,17 +25,21 @@ import { spaceNameRoutes } from './routes/space-name.ts'
 import { loadOpsConfig } from './ops/config.ts'
 import { DiskGuard } from './ops/disk.ts'
 import { logAlertSink, OpsMonitor } from './ops/status.ts'
+import { createAnthropicTransport } from '@home-renderer/ai'
+import { AiFeatureRegistry, aiRoutes, AiService, createDiskAiInputFiles, loadAiConfig, SERVER_AI_FEATURES } from './ai/index.ts'
 
 /** 서버 실행: `pnpm --filter @home-renderer/server start`(운영 설정) 또는 `dev`(가짜 로그인). 설정은 환경 변수로만 받는다. */
 let config
 let imageConfig
 let historyConfig
 let opsConfig
+let aiConfig
 try {
   config = loadConfig(process.env)
   imageConfig = loadImageConfig(process.env, config.env)
   historyConfig = loadHistoryConfig(process.env)
   opsConfig = loadOpsConfig(process.env)
+  aiConfig = loadAiConfig(process.env)
 } catch (error) {
   if (!(error instanceof ConfigError)) throw error
   console.error(`설정 오류: ${error.message}`)
@@ -82,6 +86,13 @@ const memos = createMemoService({ db: store.db, accounts: store, branches: histo
 const sharing = new SharingService({ db: store.db })
 // 서버 MCP(M3-16). 에이전트는 /mcp에 토큰으로 붙는다. 편집 계산은 작업자 스레드에서 한다.
 const agents = createAgentService({ db: store.db, accounts: store, rooms, memos, publicOrigin: config.publicOrigin, trustProxy: config.trustProxy, log })
+// 서버 AI 작업(M4-3). 키가 없으면 AI 경로만 AI_DISABLED이고 나머지는 그대로다. 키는 전송 안에만 두고 기록하지 않는다.
+// 이 기기의 집에서 올린 분석 입력은 이미지 폴더 아래 ai-inputs에 잠시 두며 백업하지 않는다.
+const ai = new AiService({
+  db: store.db, accounts: store, images: storage.images, inputs: createDiskAiInputFiles(join(imageConfig.dir, 'ai-inputs')),
+  config: aiConfig, loginProvider: config.login.provider, features: new AiFeatureRegistry(SERVER_AI_FEATURES),
+  transport: createAnthropicTransport({ apiKey: aiConfig.apiKey }), log,
+})
 const app = createServerApp({
   config, store, provider, log, sharing, raw: [agents.endpoint],
   routes: (deps) => [
@@ -92,6 +103,7 @@ const app = createServerApp({
     ...moveRoutes({ db: store.db, rooms, history, images: storage.images, slots: bigBodies, disk })(deps),
     ...agents.routes(deps),
     ...spaceNameRoutes({ db: store.db }),
+    ...aiRoutes({ ai, disk }),
   ],
   live: rooms.handler, liveRoutes: [memos.live], liveMaxPayload: rooms.limits.maxMessageBytes,
   health: () => ({ release, alerts: monitor.codes }),
@@ -118,13 +130,17 @@ const purgeSpaces = () => {
 }
 purgeSpaces()
 setInterval(purgeSpaces, 60 * 60 * 1000).unref()
+// AI 결과 90일, 비용 장부 1년, 남은 분석 입력을 정리한다.
+setInterval(() => {
+  ai.sweep().catch((error: unknown) => log('ai.sweep.error', { message: error instanceof Error ? error.message : String(error) }))
+}, 60 * 60 * 1000).unref()
 const checkOps = () => monitor.check().catch((error: unknown) => log('ops.alert.error', { message: error instanceof Error ? error.message : String(error) }))
 void checkOps()
 setInterval(checkOps, 10 * 60 * 1000).unref()
 const address = await app.listen()
 const warning = proxyWarning(config)
 if (warning) log('config.warning', { message: warning })
-log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release })
+log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release, ai: aiConfig.apiKey ? 'on' : 'off' })
 
 let stopping = false
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -132,6 +148,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     if (stopping) return
     stopping = true
     // 방이 남은 일을 저장한 뒤에 연결과 DB를 닫는다.
-    void agents.close().then(() => rooms.close()).then(() => app.close()).then(() => store.close()).then(() => process.exit(0))
+    void ai.close().then(() => agents.close()).then(() => rooms.close()).then(() => app.close()).then(() => store.close()).then(() => process.exit(0))
   })
 }

@@ -33,7 +33,7 @@ const token = (userId: string) => createAgentTokenStore(h.store.db).create(userI
 /** 정리가 user_id 행을 모두 지워야 하는 표 */
 const USER_TABLES = [
   'members', 'share_joins', 'share_blocks', 'agent_tokens', 'agent_requests', 'library_items', 'library_images',
-  'space_moves', 'sessions', 'user_withdrawals',
+  'space_moves', 'sessions', 'user_withdrawals', 'ai_jobs', 'ai_inputs', 'ai_ledger', 'ai_reservations',
 ]
 
 /** 정리가 지워야 하는 개인 행을 표마다 하나씩 넣는다. sole은 혼자 소유한 공간, shared는 남의 공간이다 */
@@ -52,6 +52,15 @@ function seedPersonalRows(userId: string, sole: string, shared: string) {
     .run(userId)
   db.prepare(`INSERT INTO space_moves (user_id, request_id, space_id, state, created_at) VALUES (?, 'mv', ?, 'pending', 1)`)
     .run(userId, shared)
+  // AI(M4-3): 남의 공간에서 한 작업과 이 기기의 집 작업, 그 입력, 장부와 예약
+  for (const [id, space] of [['job-shared', shared], ['job-local', null]] as const) {
+    db.prepare(`INSERT INTO ai_jobs (id, user_id, space_id, feature, model, reuse_key, request, state, max_micro, result, created_at, finished_at)
+      VALUES (?, ?, ?, 'TEST', 'm', 'k', '{}', 'done', 1, '{"suggestion":"secret-result"}', 1, 1)`).run(id, userId, space)
+  }
+  db.prepare(`INSERT INTO ai_inputs (id, user_id, hash, type, size, width, height, created_at) VALUES ('in-1', ?, ?, 'image/png', 1, 1, 1, 1)`).run(userId, hash)
+  db.prepare(`INSERT INTO ai_ledger (job_id, user_id, feature, model, calls, input_tokens, output_tokens, cache_write_tokens, cache_read_tokens,
+    cost_micro, uncertain, price_version, at) VALUES ('job-shared', ?, 'TEST', 'm', 1, 1, 1, 0, 0, 123, 0, 'v', 1)`).run(userId)
+  db.prepare(`INSERT INTO ai_reservations (job_id, user_id, feature, model, micro, created_at) VALUES ('job-x', ?, 'TEST', 'm', 7, 1)`).run(userId)
 }
 
 /** DB의 모든 표를 문자열로 */
@@ -249,6 +258,10 @@ describe('유예 뒤 정리(A안)', () => {
     for (const table of USER_TABLES) {
       expect(count(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`, ownerId), table).toBe(0)
     }
+    // AI 결과는 지우고, 비용은 서버 전체 합계에 남기되 사람과의 연결만 끊는다.
+    expect(dumpDatabase()).not.toContain('secret-result')
+    expect(count('SELECT COALESCE(SUM(cost_micro), 0) AS n FROM ai_ledger WHERE user_id IS NULL')).toBe(123)
+    expect(count('SELECT COALESCE(SUM(micro), 0) AS n FROM ai_reservations WHERE user_id IS NULL')).toBe(7)
     expect(await h.store.getUser(ownerId)).toMatchObject({ id: ownerId, name: null, email: null })
     expect((await h.store.getUser(ownerId))!.deletedAt).toBe(h.clock.now)
     // DB 어디에도 이메일과 이름, 지운 공간 id가 남지 않는다(메모, 링크, 이미지 연결, 휴지통 행 포함).

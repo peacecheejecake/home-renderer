@@ -15,6 +15,7 @@
     "typecheck": "tsc -p ."
   },
   "dependencies": {
+    "@home-renderer/ai": "workspace:*",
     "@home-renderer/collab": "workspace:*",
     "@home-renderer/drawing": "workspace:*",
     "@home-renderer/furniture": "workspace:*",

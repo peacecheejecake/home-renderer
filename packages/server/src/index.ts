@@ -1,5 +1,6 @@
 export * from './access.ts'
 export * from './agents/index.ts'
+export * from './ai/index.ts'
 export * from './app.ts'
 export * from './auth/fake.ts'
 export * from './auth/google.ts'

@@ -24,6 +24,12 @@ import { createAgentService, type AgentService } from '../src/agents/service.ts'
 import { principalOfToken } from '../src/agents/tokens.ts'
 import { createMemoService } from '../src/memos/routes.ts'
 import { spaceNameRoutes } from '../src/routes/space-name.ts'
+import { AiFeatureRegistry } from '../src/ai/features.ts'
+import { loadAiConfig } from '../src/ai/config.ts'
+import { createMemoryAiInputFiles } from '../src/ai/inputs.ts'
+import { aiRoutes } from '../src/ai/routes.ts'
+import { AiService } from '../src/ai/service.ts'
+import { answeringTransport, testPointsFeature } from '../src/ai/testing.ts'
 
 type Who = 'anonymous' | 'outsider' | 'reader' | 'writer' | 'owner'
 const WHO: Who[] = ['anonymous', 'outsider', 'reader', 'writer', 'owner']
@@ -352,6 +358,45 @@ const TABLE: Record<string, Case> = {
     request: async (s, ids, who) => ({ path: `/api/spaces/${s}/branches/main/agent-batches/${await agentBatch(s, ids, who)}/undo` }),
     expect: writers,
   },
+  // 서버 AI 작업(M4-3). 공간 이미지를 쓰는 작업은 본문의 공간을 처리기가 authorize('edit')로 판정한다.
+  // 작업과 입력은 자기 것만 보인다(다른 사람의 것은 404).
+  'POST /api/ai/inputs': {
+    access: { kind: 'signedIn' }, request: () => ({ path: '/api/ai/inputs', body: png({ seed: ++seed }), contentType: 'image/png' }), expect: signedIn,
+  },
+  'DELETE /api/ai/inputs/:inputId': {
+    access: { kind: 'signedIn' }, request: async (_s, ids, who) => ({ path: `/api/ai/inputs/${await aiInput(ids, who)}` }), expect: signedIn,
+  },
+  'POST /api/ai/estimate': {
+    access: { kind: 'signedIn' },
+    request: async (s) => ({ path: '/api/ai/estimate', json: { feature: 'TEST_POINTS', source: { kind: 'space', spaceId: s, images: [await spaceImage(s)] } } }),
+    expect: { anonymous: 401, outsider: 404, reader: 403, writer: 'ok', owner: 'ok' },
+  },
+  'POST /api/ai/jobs': {
+    access: { kind: 'signedIn' },
+    request: async (s) => ({ path: '/api/ai/jobs', json: { feature: 'TEST_POINTS', source: { kind: 'space', spaceId: s, images: [await spaceImage(s)] } } }),
+    expect: { anonymous: 401, outsider: 404, reader: 403, writer: 'ok', owner: 'ok' },
+  },
+  'GET /api/ai/jobs': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/ai/jobs' }), expect: signedIn },
+  'GET /api/ai/jobs/:jobId': {
+    access: { kind: 'signedIn' }, request: async (_s, ids, who) => ({ path: `/api/ai/jobs/${await aiJob(ids, who)}` }), expect: signedIn,
+  },
+  'DELETE /api/ai/jobs/:jobId': {
+    access: { kind: 'signedIn' }, request: async (_s, ids, who) => ({ path: `/api/ai/jobs/${await aiJob(ids, who)}` }), expect: signedIn,
+  },
+  'GET /api/ai/usage': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/ai/usage' }), expect: signedIn },
+}
+
+/** 그 사람의 분석 입력을 하나 올린다(M4-3). 로그인하지 않은 사람이면 소유자의 것 */
+async function aiInput(ids: Record<string, string>, who: Who): Promise<string> {
+  const userId = ids[who === 'anonymous' ? 'owner' : who]!
+  const bytes = png({ seed: ++seed })
+  return (await ai.saveInput(userId, bytes, { hash: String(seed).padStart(64, '0'), type: 'image/png', size: bytes.length, width: 4, height: 3 })).id
+}
+/** 그 사람의 AI 작업을 하나 만든다. 로그인하지 않은 사람이면 소유자의 것 */
+async function aiJob(ids: Record<string, string>, who: Who): Promise<string> {
+  const userId = ids[who === 'anonymous' ? 'owner' : who]!
+  const input = await aiInput(ids, who)
+  return (await ai.create({ kind: 'user', userId, sessionId: '' }, { feature: 'TEST_POINTS', source: { kind: 'upload', inputs: [input] } })).job.id
 }
 
 
@@ -454,6 +499,7 @@ let history: HistoryService
 let trash: SpaceTrash
 let sharing: SharingService
 let agents: AgentService
+let ai: AiService
 beforeEach(async () => {
   h = await startServer({
     live: (socket) => socket.send('welcome'),
@@ -478,11 +524,20 @@ beforeEach(async () => {
         db: store.db, accounts: store, rooms, memos: createMemoService({ db: store.db, accounts: store, now }), publicOrigin: ORIGIN,
         trustProxy: false, now, runner: inProcessRunner(),
       })
-      return (deps) => [...historyPart(deps), ...share(deps), ...movePart(deps), ...agents.routes(deps), ...spaceNameRoutes({ db: store.db })]
+      ai = new AiService({
+        db: store.db, accounts: store, images: { read: (...a) => h.storage.images.read(...a), get records() { return h.storage.images.records } },
+        inputs: createMemoryAiInputFiles(), config: loadAiConfig({ HOME_RENDERER_AI_USERS: 'owner,writer,reader,outsider' }),
+        loginProvider: 'fake', features: new AiFeatureRegistry([testPointsFeature]), transport: answeringTransport(), now,
+      })
+      const aiPart = aiRoutes({ ai })
+      return (deps) => [
+        ...historyPart(deps), ...share(deps), ...movePart(deps), ...agents.routes(deps), ...spaceNameRoutes({ db: store.db }), ...aiPart,
+      ]
     },
   })
 })
 afterEach(async () => {
+  await ai.close()
   await agents.close()
   await rooms.close()
   await h.close()
