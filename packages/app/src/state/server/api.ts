@@ -1,3 +1,4 @@
+import type { ProductImportResult } from '@home-renderer/furniture'
 import type { Branch, Commit, CommitPage } from '@home-renderer/history/core'
 import type { ShareOptions } from '@home-renderer/sharing'
 
@@ -299,6 +300,19 @@ export class ServerApi {
   /** 에이전트 묶음을 통째로 되돌린다. 그 뒤 사람이 고친 값은 남는다(notes). */
   async undoAgentBatch(spaceId: string, branchId: string, batchId: string): Promise<{ applied: boolean; notes: unknown[] }> {
     return await this.call('POST', `${branch(spaceId, branchId)}/agent-batches/${encodeURIComponent(batchId)}/undo`) as unknown as { applied: boolean; notes: unknown[] }
+  }
+
+  /** 상품 주소 가져오기(M4-12)가 이 서버에서 켜져 있는지. 로그인해야 물을 수 있다 */
+  async productImportEnabled(): Promise<boolean> {
+    return (await this.call('GET', '/api/library/import')).enabled === true
+  }
+
+  /**
+   * 상품 주소 하나를 서버가 가져온다(한 페이지). 받은 사진은 내 서버 라이브러리 이미지로 저장되어 있다.
+   * 가져올 수 없음은 ok:false 결과이고, 꺼짐·주소 형식·제한은 ServerError(IMPORT_DISABLED, INVALID_URL, RATE, BUSY)다.
+   */
+  async importProduct(url: string): Promise<ProductImportResult> {
+    return (await this.call('POST', '/api/library/import', { json: { url } })).result as ProductImportResult
   }
 
   /** 공간(spaceId)이나 내 라이브러리(null)의 이미지 주소. 없는 것은 missing이다. */

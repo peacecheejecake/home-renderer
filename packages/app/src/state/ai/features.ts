@@ -3,6 +3,7 @@ import { createSceneSuggestions, type Scene, type SceneSuggestions, type Suggest
 import { floorplanFeature } from './floorplan.ts'
 import type { AiHomeRef, AiJobs, AiRequest } from './jobs.ts'
 import { partsFeature } from './parts.ts'
+import { pageFeature } from './product-link.ts'
 import { photoFeature } from './photo.ts'
 import { screenshotFeature } from './screenshot.ts'
 import type { SuggestionDependency } from './suggestions.ts'
@@ -108,6 +109,7 @@ export const AI_FEATURE_VIEWS: Readonly<Record<string, AiFeatureView>> = {
   [photoFeature.name]: photoFeature,
   [screenshotFeature.name]: screenshotFeature,
   [partsFeature.name]: partsFeature,
+  [pageFeature.name]: pageFeature,
 }
 
 /**

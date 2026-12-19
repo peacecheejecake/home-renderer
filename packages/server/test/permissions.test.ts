@@ -392,6 +392,8 @@ const TABLE: Record<string, Case> = {
   'POST /api/library/import': {
     access: { kind: 'signedIn' }, request: () => ({ path: '/api/library/import', json: { url: 'http://127.0.0.1/' } }), expect: signedIn,
   },
+  // 켜져 있는지 묻기(M4-12b)
+  'GET /api/library/import': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/library/import' }), expect: signedIn },
 }
 
 /** 그 사람의 분석 입력을 하나 올린다(M4-3). 로그인하지 않은 사람이면 소유자의 것 */

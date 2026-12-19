@@ -24,6 +24,11 @@ export interface AiRequest {
    * 이 창에서만 가리킨다. 그래서 창을 닫은 뒤에는 같은 요청으로 다시 시도할 수 없다.
    */
   upload?: boolean
+  /**
+   * 옵션을 이 브라우저의 작업 기록에 남기지 않는다. 상품 페이지 글(M4-12b)처럼 길고 결과를 양식에서만 보는 기능이 쓴다.
+   * 그런 작업은 작업 목록에서 같은 요청으로 다시 시도하지 않는다(elsewhere).
+   */
+  forgetOptions?: boolean
 }
 
 interface JobRecord {
@@ -262,7 +267,8 @@ export class AiJobs extends Store<AiJobsState> {
   /** 작업을 만든다. 같은 입력의 결과가 있으면 끝난 작업이 바로 온다. 실패하면 서버 오류를 그대로 던진다. */
   async start(request: AiRequest, input: AiJobInput): Promise<AiJobView> {
     const job = await this.api.create(input)
-    const records = { ...this.records(), [job.id]: { request, at: this.now() } }
+    const { options: _options, ...withoutOptions } = request
+    const records = { ...this.records(), [job.id]: { request: request.forgetOptions ? withoutOptions : request, at: this.now() } }
     const kept = Object.entries(records).sort(([, a], [, b]) => b.at - a.at).slice(0, KEEP)
     const key = this.key(KEY)
     if (key) writeLocal(key, Object.fromEntries(kept))

@@ -19,6 +19,7 @@ import { LibraryChanges } from './LibraryChanges.tsx'
 import { ImageColorPicker, type SuggestedColor } from './Photos.tsx'
 import { Modal } from './Modal.tsx'
 import { PartsAssist } from './PartsAi.tsx'
+import { ProductLinkAssist } from './ProductLinkAi.tsx'
 import { ScreenshotAssist } from './ScreenshotAi.tsx'
 import type { ServerSide } from './Server.tsx'
 import { notify, notifyError } from './toasts.tsx'
@@ -62,7 +63,7 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
   task: FurnitureTask
   /** 벽걸이 가구의 높이를 정할 때 쓰는 지금 층의 천장 높이 */
   ceiling: number
-  /** 등록 양식의 AI 단추(스크린샷으로 채우기 M4-10b, 부품 제안 M4-11)가 쓰는 서버와 작업을 시작한 집 */
+  /** 등록 양식의 AI 단추(스크린샷으로 채우기 M4-10b, 부품 제안 M4-11, 링크로 채우기 M4-12b)가 쓰는 서버와 작업을 시작한 집 */
   ai?: { server: ServerSide | undefined; home: AiHomeRef; onSignIn?: (() => void) | undefined } | undefined
   onPlace(request: PlaceRequest): void
   /** rotate는 더 돌릴 각도(90도 돌려야 들어갈 때) */
@@ -80,6 +81,8 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
   const [photos, setPhotos] = useState<PhotoInput | null>(remote ?? null)
   const [colorAsk, setColorAsk] = useState<{ photo: LibraryPhoto | undefined; resolve(color: string | null): void } | null>(null)
   const [busy, setBusy] = useState(false)
+  /** 링크로 채우기에서 '스크린샷으로 채우기'를 누르면 그 단추로 간다 */
+  const shotBox = useRef<HTMLDivElement>(null)
 
   // 불러오기에서 고르는 동안 쥔 사진. 고르다가 편집 화면을 떠나 창이 그냥 사라져도 놓는다.
   const importing = useRef<ImportPlan | null>(null)
@@ -210,7 +213,11 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
             reloadKey={reloadKey}
             assist={ai && ((form) => (
               <>
-                <ScreenshotAssist form={form} server={ai.server} home={ai.home} files={files} photos={photos} onSignIn={ai.onSignIn} />
+                <ProductLinkAssist form={form} server={ai.server} home={ai.home} photos={photos} photosOnServer={remote !== undefined}
+                  onSignIn={ai.onSignIn} onScreenshot={() => focusScreenshot(shotBox.current)} />
+                <div ref={shotBox} className="shot-box-wrap">
+                  <ScreenshotAssist form={form} server={ai.server} home={ai.home} files={files} photos={photos} onSignIn={ai.onSignIn} />
+                </div>
                 <PartsAssist form={form} server={ai.server} home={ai.home} photos={photos} onSignIn={ai.onSignIn} />
               </>
             ))}
@@ -267,6 +274,17 @@ export function FurnitureDialog({ workspace, library: given, files, task, ceilin
       )}
     </Modal>
   )
+}
+
+/**
+ * 링크로 가져올 수 없을 때 스크린샷 단추로 간다. 파일 고르기 창은 사용자가 직접 누른 때에만 열리므로(브라우저 규칙) 누르지 않고 옮겨만 둔다.
+ * 단추를 쓸 수 없으면 그 옆의 까닭과 다른 길(로그인 등)로 간다.
+ */
+function focusScreenshot(box: HTMLElement | null) {
+  if (!box) return
+  const target = [...box.querySelectorAll<HTMLButtonElement>('button')].find((b) => !b.disabled)
+  box.scrollIntoView({ block: 'nearest' })
+  if (target) target.focus()
 }
 
 /**

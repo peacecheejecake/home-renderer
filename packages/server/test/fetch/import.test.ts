@@ -84,6 +84,16 @@ describe('켜고 끄기와 경로', () => {
     expect(shop.requests).toEqual([])
   })
 
+  it('GET은 켜져 있는지 알린다(로그인 필요)', async () => {
+    await setup({ enabled: false })
+    expect((await browser.get('/api/library/import')).data).toEqual({ enabled: false })
+    expect((await new Browser(h).get('/api/library/import')).status).toBe(401)
+    await h.close()
+    await shop.close()
+    await setup()
+    expect((await browser.get('/api/library/import')).data).toEqual({ enabled: true })
+  })
+
   it('로그인하지 않으면 401, 다른 사이트의 요청은 403', async () => {
     await setup()
     expect((await post('http://shop.example/', new Browser(h))).status).toBe(401)
@@ -158,12 +168,23 @@ describe('메타데이터와 양식 제안(기준 3)', () => {
     expect(result.photos).toHaveLength(1)
   })
 
-  it('메타데이터가 없으면 needsText이고 페이지 글은 돌려주지 않는다', async () => {
-    shop.on('shop.example', '/plain', html('<title>그냥 페이지</title><p>가로 120cm 비밀-BODY-MARKER</p>'))
+  it('메타데이터가 없으면 needsText이고, 사람이 읽는 페이지 글만 정리해 돌려준다(기록에는 남기지 않는다)', async () => {
+    shop.on('shop.example', '/plain', html('<title>그냥 페이지</title><script>var s = "SCRIPT-MARKER"</script><p>가로 120cm 비밀-BODY-MARKER</p><p>\u202e뒤집기</p>'))
     const res = await post('http://shop.example/plain')
     expect(res.data.result).toMatchObject({ ok: true, metadata: 'none', needsText: true, photos: [] })
-    expect(res.text).not.toContain('비밀-BODY-MARKER')
+    expect(res.data.result.text).toBe('그냥 페이지\n가로 120cm 비밀-BODY-MARKER\n뒤집기')
+    expect(res.text).not.toContain('SCRIPT-MARKER')
     expect(res.data.result.drafts.find((d: { field: string }) => d.field === 'name')).toMatchObject({ value: '그냥 페이지', confidence: 0.3 })
+    expect(JSON.stringify(logs)).not.toContain('BODY-MARKER')
+    expect(JSON.stringify(h.store.db.prepare('SELECT * FROM product_imports').all())).not.toContain('BODY-MARKER')
+  })
+
+  it('메타데이터가 있으면 페이지 글을 돌려주지 않는다', async () => {
+    shop.on('shop.example', '/item', html(productPage()))
+    const res = await post('http://shop.example/item')
+    expect(res.data.result.needsText).toBe(false)
+    expect(res.data.result.text).toBeUndefined()
+    expect(res.text).not.toContain('비밀-BODY-MARKER')
   })
 
   it('EUC-KR 페이지를 읽는다', async () => {

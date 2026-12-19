@@ -366,7 +366,97 @@ export function readProductPage(html: string, pageUrl: string): ProductMetadata 
   }
 }
 
-/** Claude 없이 양식 제안을 만들 만큼 읽었는지(계획 M4-12 기준 3). 없으면 페이지 글 정리(뒤 task)로 넘긴다. */
+/** 페이지 글 정리(Claude)로 보낼 글의 최대 길이(UTF-16 단위). 상품 정보는 대개 앞쪽에 있고, 비용과 지시문 주입 면을 줄인다 */
+export const PAGE_TEXT_LIMIT = 6000
+
+/** 글로 보지 않는 요소. 안의 글을 통째로 건너뛴다 */
+const SKIPPED = new Set(['script', 'style', 'noscript', 'template', 'svg', 'iframe', 'object', 'canvas', 'head', 'button', 'nav', 'footer'])
+/** 닫는 태그를 생략할 수 있거나 흔히 빠뜨리는 요소. 닫는 태그가 없으면 건너뛰지 않고 안의 글을 읽는다 */
+const OPTIONAL_CLOSE = new Set(['head', 'button', 'nav', 'footer'])
+/** 앞뒤로 줄을 바꾸는 요소 */
+const BLOCKS = new Set([
+  'p', 'div', 'br', 'li', 'ul', 'ol', 'tr', 'td', 'th', 'table', 'dt', 'dd', 'dl', 'section', 'article', 'main', 'aside', 'header',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'form', 'fieldset', 'figure', 'figcaption', 'blockquote', 'pre', 'caption', 'label', 'option',
+])
+
+/** UTF-16 길이로 자르되 써러게이트 짝을 가르지 않는다 */
+function cutUnits(value: string, max: number): string {
+  if (value.length <= max) return value
+  let end = max
+  const code = value.charCodeAt(end - 1)
+  if (code >= 0xd800 && code <= 0xdbff) end--
+  return value.slice(0, end)
+}
+
+/**
+ * 메타데이터가 없는 페이지에서 사람이 읽는 글만 뽑는다(계획 2.8의 3: 본문 글을 정리해 길이를 제한한다).
+ * 스크립트·스타일·머리 부분·숨은 틀은 버리고, 줄마다 cleanLine(제어·방향·숨은 문자 제거, 한 줄 300자)을 거쳐 이어 붙인다.
+ * 제목을 맨 앞에 둔다. 정규식 대신 indexOf로 훑어 큰 페이지에서도 시간이 길이에 비례한다. 글이 없으면 undefined.
+ * 이 글은 사용자가 확인한 뒤에만 Claude로 간다. 판매자가 쓴 자료라 지시문처럼 보여도 값으로만 쓰인다.
+ */
+export function pageText(html: string, max: number = PAGE_TEXT_LIMIT): string | undefined {
+  const lower = html.replace(/[A-Z]+/g, (m) => m.toLowerCase())
+  const parts: string[] = []
+  const title = titleOf(html, lower)
+  if (title) parts.push(title, '\n')
+  let at = 0
+  let size = 0
+  // 이름마다 '이 위치 뒤로는 닫는 태그가 없다'를 기억한다. 닫히지 않은 nav·button이 수만 개인 페이지에서
+  // 만날 때마다 문서 끝까지 다시 찾으면 제곱 시간이 걸려 서버의 이벤트 루프를 막는다(M4-12b 리뷰).
+  const unclosedFrom = new Map<string, number>()
+  while (at < html.length && size <= max * 2) {
+    const open = lower.indexOf('<', at)
+    const chunk = html.slice(at, open < 0 ? html.length : open)
+    if (chunk) {
+      parts.push(chunk)
+      size += chunk.length
+    }
+    if (open < 0) break
+    if (lower.startsWith('<!--', open)) {
+      const close = lower.indexOf('-->', open + 4)
+      if (close < 0) break
+      at = close + 3
+      continue
+    }
+    const end = lower.indexOf('>', open)
+    if (end < 0) break
+    const name = /^<\/?\s*([a-z][a-z0-9-]*)/.exec(lower.slice(open, Math.min(end + 1, open + 40)))?.[1]
+    at = end + 1
+    if (!name) continue
+    const closing = lower[open + 1] === '/'
+    if (!closing && SKIPPED.has(name) && lower[end - 1] !== '/') {
+      // 스크립트 등이 닫히지 않으면 나머지를 모두 버린다(글로 볼 수 없다).
+      const known = unclosedFrom.get(name)
+      const close = known !== undefined && known <= end + 1 ? -1 : lower.indexOf(`</${name}`, end + 1)
+      if (close < 0 && known === undefined) unclosedFrom.set(name, end + 1)
+      if (close < 0 && OPTIONAL_CLOSE.has(name)) {
+        parts.push('\n')
+        continue
+      }
+      if (close < 0) break
+      const after = lower.indexOf('>', close)
+      if (after < 0) break
+      at = after + 1
+      parts.push('\n')
+      continue
+    }
+    if (BLOCKS.has(name)) parts.push('\n')
+    else parts.push(' ')
+  }
+  const lines: string[] = []
+  let length = 0
+  for (const raw of decodeEntities(parts.join('')).split('\n')) {
+    const line = cleanLine(raw, 300)
+    if (!line || line === lines.at(-1)) continue
+    lines.push(line)
+    length += line.length + 1
+    if (length > max) break
+  }
+  const text = cutUnits(lines.join('\n'), max).trimEnd()
+  return text === '' ? undefined : text
+}
+
+/** Claude 없이 양식 제안을 만들 만큼 읽었는지(계획 M4-12 기준 3). 없으면 페이지 글 정리(pageText, AI 작업 PAGE)로 넘긴다. */
 export function hasProductMetadata(meta: ProductMetadata): boolean {
   return (meta.found.jsonLd || meta.found.openGraph) && meta.name !== undefined
 }
@@ -454,7 +544,7 @@ export type ProductImportResult =
     ok: true
     /** 주소의 호스트 이름 */
     domain: string
-    /** 어디서 읽었는지. none이면 메타데이터가 없어 페이지 글 정리(사용자 확인 뒤 Claude, 뒤 task)가 필요하다 */
+    /** 어디서 읽었는지. none이면 메타데이터가 없어 페이지 글 정리(사용자 확인 뒤 Claude)가 필요하다 */
     metadata: 'json-ld' | 'open-graph' | 'none'
     drafts: LibrarySuggestionDraft[]
     photos: ProductImportPhoto[]
@@ -463,15 +553,20 @@ export type ProductImportResult =
     /** 그 가운데 도메인 분당 제한 때문에 받지 않은 수. 잠시 뒤 다시 가져오면 받을 수 있다 */
     skippedByRate: number
     /**
-     * 메타데이터가 부족해 페이지 글 정리가 필요한지. 글 정리(사용자 확인 뒤 Claude)는 뒤 task가 이 자리에 붙인다.
-     * 이 단계의 서버는 페이지 글을 저장하거나 돌려주지 않는다.
+     * 메타데이터가 부족해 페이지 글 정리(사용자 확인 뒤 Claude, AI 작업 PAGE)가 필요한지.
      */
     needsText: boolean
+    /**
+     * needsText일 때 페이지에서 뽑은 글(pageText, PAGE_TEXT_LIMIT 이하). 앱이 사용자에게 보이고, 사용자가 확인하면
+     * AI 작업 PAGE의 옵션으로 보낸다. 가져오기는 이 글을 저장하거나 기록하지 않는다. 정리를 보내면 작업 옵션으로서
+     * 서버의 ai_jobs.request에 결과 보존 기간(90일) 동안 남는다(앱의 작업 기록에는 남기지 않는다). 글이 없으면 없다.
+     */
+    text?: string
   }
   /** hint: SCREENSHOT은 스크린샷 경로 안내, RETRY는 잠시 뒤 다시(도메인 제한) */
   | { ok: false; reason: ProductImportFailure; hint: 'SCREENSHOT' | 'RETRY' }
 
-/** 상품 주소 가져오기(계획 2.2). 서버 집은 서버 경로로, 뒤 task의 앱이 구현한다. */
+/** 상품 주소 가져오기(계획 2.2). 앱은 서버 경로 POST /api/library/import를 부른다(M4-12b). */
 export interface ProductImporter {
   importProduct(url: string, options?: { signal?: AbortSignal }): Promise<ProductImportResult>
 }

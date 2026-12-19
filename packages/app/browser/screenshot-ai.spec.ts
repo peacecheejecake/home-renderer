@@ -55,7 +55,7 @@ test('스크린샷을 잘라 보내고, 상품별 묶음을 옮기고, 되묻기
   const start = form(page).getByRole('button', { name: '스크린샷으로 채우기' })
   await expect(start).toBeDisabled()
   await expect(form(page).getByText(/로그인해야 쓸 수 있습니다\. ‘양식에 직접 입력’으로 직접 할 수 있습니다\./)).toBeVisible()
-  await form(page).getByRole('button', { name: '양식에 직접 입력' }).click()
+  await form(page).locator('.shot-start').first().getByRole('button', { name: '양식에 직접 입력' }).click()
   await expect(form(page).getByLabel('이름', { exact: true })).toBeFocused()
   // 부품 제안(M4-11) 단추도 같은 까닭을 보이므로 스크린샷 단추 쪽의 로그인을 누른다.
   await form(page).locator('.shot-start').first().getByRole('button', { name: '로그인' }).click()

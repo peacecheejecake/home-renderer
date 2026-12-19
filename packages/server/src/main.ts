@@ -100,8 +100,10 @@ const ai = new AiService({
   transport: fakeAi ? fakeAi.echoTransport() : createAnthropicTransport({ apiKey: aiConfig.apiKey }), log,
 })
 // 상품 주소 가져오기(M4-12). 기본은 꺼짐이다. 켜면 서버가 사용자가 준 바깥 주소에 직접 연결한다(SSRF 방어는 fetch/).
+// 개발 설정에서 HOME_RENDERER_PRODUCT_IMPORT_FAKE=1이면 어디에도 연결하지 않는 가짜 쇼핑몰을 쓴다(앱 브라우저 시험, M4-12b).
+const fakeShop = config.env === 'development' && process.env.HOME_RENDERER_PRODUCT_IMPORT_FAKE === '1' ? await import('./fetch/testing.ts') : null
 const imports = new ProductImportService({
-  db: store.db, images: storage.images, fetcher: createSafeFetcher(), enabled: importConfig.enabled, disk, log,
+  db: store.db, images: storage.images, fetcher: fakeShop ? fakeShop.fakeShopFetcher() : createSafeFetcher(), enabled: importConfig.enabled, disk, log,
 })
 // 가짜 로그인에서만 로그인 요청 한도(기본 분당 30)를 바꾼다. 브라우저 시험은 서버 하나에 짧은 사이 여러 번 로그인한다.
 // 가짜 로그인은 운영에서 켤 수 없으므로 운영의 한도는 늘 기본값이다.

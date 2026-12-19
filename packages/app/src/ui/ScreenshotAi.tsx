@@ -1,6 +1,6 @@
 import {
   defaultScreenshotAssignment, groupScreenshots, isUserValue, moveScreenshot, parseScreenshotReading,
-  type DimensionQuestion, type LibraryPhoto, type Reference, type ScreenshotAssignment, type ScreenshotBox, type ScreenshotProduct, type ScreenshotReading,
+  type DimensionQuestion, type LibraryPhoto, type Reference, type ReviewedLibrarySuggestion, type ScreenshotAssignment, type ScreenshotBox, type ScreenshotProduct, type ScreenshotReading,
 } from '@home-renderer/furniture'
 import { axisLabel, categoryNames, fieldNames, type FormAssist, type PhotoInput } from '@home-renderer/furniture/ui'
 import type { FilePicker } from '@home-renderer/platform'
@@ -314,7 +314,7 @@ const NEW = '__new'
 const mmText = (mm: number) => `${mm.toLocaleString('ko-KR')}mm`
 
 /** 제안 값을 화면 글로. 이미지 속 글은 정리된 자료라 글자로만 보인다 */
-function valueText(field: string, value: unknown): string {
+export function valueText(field: string, value: unknown): string {
   if (value === undefined || value === null || (Array.isArray(value) && value.length === 0)) return '(비어 있음)'
   if (field.startsWith('size.')) return mmText((value as { mm: number }).mm)
   if (field === 'category') return categoryNames[value as keyof typeof categoryNames] ?? String(value)
@@ -327,6 +327,47 @@ function valueText(field: string, value: unknown): string {
   }
   if (typeof value === 'string') return value
   return JSON.stringify(value)
+}
+
+/**
+ * 양식 제안 목록(스크린샷 읽기 M4-10b, 링크로 채우기 M4-12b가 함께 쓴다). 항목마다 체크, 지금 값과 제안 값, '직접 정한 값' 표시.
+ * blankName이면 아직 이름을 적지 않은 새 가구라 지금 이름을 비어 있다고 보인다.
+ */
+export function FormSuggestionRows({ rows, blankName, isPicked, onPick }: {
+  rows: readonly ReviewedLibrarySuggestion[]
+  blankName: boolean
+  isPicked(row: ReviewedLibrarySuggestion): boolean
+  onPick(row: ReviewedLibrarySuggestion, picked: boolean): void
+}) {
+  if (rows.length === 0) return <p className="hint" role="status">양식에 새로 넣을 값이 없습니다.</p>
+  return (
+    <ul className="ai-suggestion-list" aria-label="양식 제안">
+      {rows.map((row) => {
+        const field = row.item.field
+        const size = field.startsWith('size.')
+        return (
+          <li key={row.item.id} data-status={row.status}>
+            <label className="check">
+              <input type="checkbox" checked={isPicked(row)} disabled={row.status !== 'ready'}
+                onChange={(e) => onPick(row, e.target.checked)} />
+              <b>{fieldNames[field] ?? field}</b>
+            </label>
+            <div className="ai-badges">
+              {row.userValue && <span className="badge">직접 정한 값</span>}
+              {size && <span className="badge" data-kind="note">넣어도 ‘확인 필요’로 남음</span>}
+              {row.item.confidence !== undefined && <span className="badge soft">신뢰도 {Math.round(row.item.confidence * 100)}%</span>}
+            </div>
+            <p className="ai-values shot-values">
+              <span>지금 <span className="ai-value">{isColor(row.current) && <span className="swatch" style={{ background: row.current }} aria-hidden="true" />}{valueText(field, field === 'name' && blankName ? undefined : row.current)}</span></span>
+              <span aria-hidden="true">→</span>
+              <span>제안 <span className="ai-value">{isColor(row.item.value) && <span className="swatch" style={{ background: row.item.value }} aria-hidden="true" />}{valueText(field, row.item.value)}</span></span>
+            </p>
+            {row.userValue && <p className="hint">양식에 이미 적은 값입니다. 고르면 이 제안으로 바꿉니다.</p>}
+          </li>
+        )
+      })}
+    </ul>
+  )
 }
 
 /** 묶음 결과, 장 옮기기, 되묻기, 양식 제안 고르기 */
@@ -387,7 +428,7 @@ function ReviewStep({ reading, sent, form, photos, onBack, onClose }: {
     setAssignment(moveScreenshot(assignment, image, key))
   }
   const sentUrl = (image: number) => sent[image]?.url
-  const isPicked = (row: { item: { id: string }; selected: boolean; status: string }) =>
+  const isPicked = (row: ReviewedLibrarySuggestion) =>
     row.status === 'ready' && chosen !== null && (picked.get(keyOf(chosen, row.item.id)) ?? row.selected)
   const photoChoices = chosen ? chosen.photos.filter((p) => sent[p.image]) : []
   const room = form.photoRoom()
@@ -470,34 +511,8 @@ function ReviewStep({ reading, sent, form, photos, onBack, onClose }: {
           )}
           {chosen.notices.map((notice) => <p key={notice} className="hint">{notice}</p>)}
           {review.dropped.length > 0 && <p className="hint">양식에 넣을 수 없어 뺀 제안: {review.dropped.map((f) => fieldNames[f] ?? f).join(', ')}</p>}
-          {review.rows.length === 0 ? <p className="hint" role="status">양식에 새로 넣을 값이 없습니다.</p> : (
-            <ul className="ai-suggestion-list" aria-label="양식 제안">
-              {review.rows.map((row) => {
-                const field = row.item.field
-                const size = field.startsWith('size.')
-                return (
-                  <li key={row.item.id} data-status={row.status}>
-                    <label className="check">
-                      <input type="checkbox" checked={isPicked(row)} disabled={row.status !== 'ready'}
-                        onChange={(e) => setPicked(new Map(picked).set(keyOf(chosen, row.item.id), e.target.checked))} />
-                      <b>{fieldNames[field] ?? field}</b>
-                    </label>
-                    <div className="ai-badges">
-                      {row.userValue && <span className="badge">직접 정한 값</span>}
-                      {size && <span className="badge" data-kind="note">넣어도 ‘확인 필요’로 남음</span>}
-                      {row.item.confidence !== undefined && <span className="badge soft">신뢰도 {Math.round(row.item.confidence * 100)}%</span>}
-                    </div>
-                    <p className="ai-values shot-values">
-                      <span>지금 <span className="ai-value">{isColor(row.current) && <span className="swatch" style={{ background: row.current }} aria-hidden="true" />}{valueText(field, field === 'name' && blankName ? undefined : row.current)}</span></span>
-                      <span aria-hidden="true">→</span>
-                      <span>제안 <span className="ai-value">{isColor(row.item.value) && <span className="swatch" style={{ background: row.item.value }} aria-hidden="true" />}{valueText(field, row.item.value)}</span></span>
-                    </p>
-                    {row.userValue && <p className="hint">양식에 이미 적은 값입니다. 고르면 이 제안으로 바꿉니다.</p>}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
+          <FormSuggestionRows rows={review.rows} blankName={blankName} isPicked={isPicked}
+            onPick={(row, value) => setPicked(new Map(picked).set(keyOf(chosen, row.item.id), value))} />
           <ProductPhotos product={chosen} sent={sent} room={room} canAdd={photos.add !== undefined}
             skipped={(image) => skipPhotos.has(keyOf(chosen, String(image)))}
             onToggle={(image, use) => {
@@ -544,7 +559,13 @@ function ShotThumbs({ images, sentUrl, groups, current, nameOf, onMove }: {
 }
 
 /** 되묻기 하나. 선택지를 고르거나, 직접 넣는 칸(manual이거나 사용자가 열면)에 mm로 넣는다 */
-function Question({ question, answer, onAnswer }: { question: DimensionQuestion; answer: number | undefined; onAnswer(mm: number | null): void }) {
+export function Question({ question, answer, onAnswer, readingLabel = (image) => `스크린샷 ${image + 1}` }: {
+  question: DimensionQuestion
+  answer: number | undefined
+  onAnswer(mm: number | null): void
+  /** 근거 글이 어디서 왔는지(기본은 '스크린샷 N') */
+  readingLabel?: (image: number) => string
+}) {
   const ids = useId()
   const [typing, setTyping] = useState(false)
   const label = question.target.kind === 'size' ? axisLabel[question.target.axis] : `참고 치수 ${question.target.name}`
@@ -561,7 +582,7 @@ function Question({ question, answer, onAnswer }: { question: DimensionQuestion;
     <fieldset className="shot-question">
       <legend>{question.message}</legend>
       {question.readings.length > 0 && (
-        <p className="hint">읽은 글: {question.readings.map((r) => `스크린샷 ${r.image + 1} “${r.text}”`).join(', ')}</p>
+        <p className="hint">읽은 글: {question.readings.map((r) => `${readingLabel(r.image)} “${r.text}”`).join(', ')}</p>
       )}
       {question.choices.length > 0 && (
         <div className="row" role="group" aria-label={`${label} 선택지`}>

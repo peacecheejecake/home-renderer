@@ -82,6 +82,8 @@ export interface ScreenshotGroupOptions {
   readonly assignment?: ScreenshotAssignment
   /** 양식에서 정한 가구 종류. 치수가 이상한지 볼 때 쓴다. 없으면 읽은 종류, 그것도 없으면 other */
   readonly category?: FurnitureCategory
+  /** 비고의 '출처:' 줄. 없으면 '스크린샷 N장에서 읽음'이다(상품 페이지 글 정리 M4-12는 그 글에서 읽었다고 적는다) */
+  readonly source?: string
 }
 
 const normalize = (value: string) => value.normalize('NFKC').toLowerCase().replace(/\s+/g, '')
@@ -286,7 +288,7 @@ function mergeOptions(sources: readonly ScreenshotProductReading[]): MergedOptio
 
 function buildProduct(
   key: string, images: readonly number[], sources: readonly ScreenshotProductReading[], reading: ScreenshotReading,
-  categoryOption: FurnitureCategory | undefined,
+  categoryOption: FurnitureCategory | undefined, source: string | undefined,
 ): ScreenshotProduct {
   const notices: string[] = []
   const imageSet = new Set(images)
@@ -440,7 +442,7 @@ function buildProduct(
     price && `가격: ${price}`,
     color && `색상: ${color}`,
     ...[...new Set(optionNotes)].map((l) => `옵션 치수: ${clean(l) ?? ''}`),
-    `출처: 스크린샷 ${images.length}장에서 읽음`,
+    `출처: ${source ?? `스크린샷 ${images.length}장에서 읽음`}`,
   ].filter((l): l is string => typeof l === 'string')
   if (lines.length > 1) add('note', cut(lines.join('\n'), LIBRARY_LIMITS.note), confidence)
 
@@ -485,7 +487,7 @@ export function groupScreenshots(reading: ScreenshotReading, options: Screenshot
     groups.set(key, [...(groups.get(key) ?? []), i])
   }
   const products = [...groups].map(([key, images]) =>
-    buildProduct(key, images, reading.products.filter((p) => canonical(p.key) === key), reading, options.category))
+    buildProduct(key, images, reading.products.filter((p) => canonical(p.key) === key), reading, options.category, options.source))
   return { products, unassigned }
 }
 

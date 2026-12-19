@@ -33,7 +33,8 @@ const jobInput = z.strictObject({
   feature: z.string().regex(/^[A-Z][A-Z0-9_]{0,39}$/),
   source: z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('space'), spaceId: id, images: z.array(z.string().max(200)).min(1).max(20) }),
-    z.strictObject({ kind: z.literal('upload'), inputs: z.array(id).min(1).max(20) }),
+    // 이미지 없이 글만 보내는 기능(상품 페이지 글 PAGE)은 입력이 없다. 이미지 수는 기능마다 다시 본다(IMAGE_COUNT).
+    z.strictObject({ kind: z.literal('upload'), inputs: z.array(id).max(20) }),
   ]),
   options: z.unknown().optional(),
   rerun: z.boolean().optional(),

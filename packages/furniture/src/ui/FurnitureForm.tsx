@@ -228,7 +228,10 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
 
   const changedNow = base || fills.length > 0 ? draftUpdate(baseItem, draft) : {}
   const aiFields = trackedFields(base || fills.length > 0 ? baseItem : undefined).filter((f) => !draft.confirmed.includes(f) && !(f in changedNow))
-  const aiAxes = axes.filter((a) => draft.size[a].source === 'ai')
+  // 치수는 'ai'뿐 아니라 'document'(상품 페이지에서 읽음, 공유받은 사본)도 확인 전까지 '확인 필요'로 보인다(계획 m4.md 1장 5번).
+  // 이 양식에서만의 표시다. 장면과 목록의 불확실 강조 규칙(출처 'ai')은 그대로다.
+  const aiAxes = axes.filter((a) => draft.size[a].source === 'ai' || draft.size[a].source === 'document')
+  const documentAxes = aiAxes.some((a) => draft.size[a].source === 'document')
   const needsAnswer = questions.length > 0
   const canSave = !saving && !conflict && problems.length === 0 && 'item' in candidate && blocking.length === 0 && !needsAnswer
     && (dirty || !base)
@@ -367,7 +370,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
         {assist?.(assistApi)}
         {(aiFields.length > 0 || aiAxes.length > 0) && (
           <div className="hrf-notice" data-tone="warn" data-part="ai-notice">
-            <p>AI나 에이전트가 채운 값이 있습니다: {[...aiFields.map((f) => fieldNames[f]), ...aiAxes.map((a) => axisLabel[a])].join(', ')}. 확인해 주세요.</p>
+            <p>{documentAxes ? 'AI·에이전트가 채우거나 문서에서 읽은 값이 있습니다' : 'AI나 에이전트가 채운 값이 있습니다'}: {[...aiFields.map((f) => fieldNames[f]), ...aiAxes.map((a) => axisLabel[a])].join(', ')}. 확인해 주세요.</p>
             <div className="hrf-row">
               <button type="button" onClick={() => update({
                 confirmed: [...new Set([...draft.confirmed, ...aiFields])],
@@ -428,7 +431,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
             {axes.map((axis) => {
               const d = draft.size[axis]
               return (
-                <div key={axis} className="hrf-field" data-axis={axis} data-estimated={d.estimated || undefined} data-check={d.source === 'ai' || undefined}>
+                <div key={axis} className="hrf-field" data-axis={axis} data-estimated={d.estimated || undefined} data-check={aiAxes.includes(axis) || undefined}>
                   <LengthInput label={axisLabel[axis]} unit={unit} value={d.mm} onChange={(v) => update({
                     size: { ...draft.size, [axis]: { ...d, mm: v, source: v === d.mm ? d.source : 'user' } },
                   })} />
@@ -438,7 +441,7 @@ export function FurnitureForm({ store, itemId, newId, photos, colors, reloadKey,
                     })} />추정<span className="hrf-visually-hidden"> (사진만 보고 짐작)</span>
                   </label>
                   <span className="hrf-row" style={{ gap: 4 }}>
-                    {d.source === 'ai' && (
+                    {aiAxes.includes(axis) && (
                       <>
                         <Badge tone="check">확인 필요</Badge>
                         <button type="button" style={{ minHeight: 32 }} aria-label={`${axisLabel[axis]} 확인`}

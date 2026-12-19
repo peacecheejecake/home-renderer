@@ -491,6 +491,7 @@ details.in-app summary, details.trash summary { cursor: pointer; min-height: 36p
 .ai-action-more { display: flex; flex-wrap: wrap; gap: 8px; }
 .check { display: flex; align-items: center; gap: 8px; min-height: 40px; cursor: pointer; }
 .check input { width: 20px; height: 20px; flex: none; margin: 0; }
+.ai-text-preview { max-height: 220px; overflow: auto; white-space: pre-wrap; word-break: break-word; margin: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--fill); font: inherit; font-size: 0.9em; }
 .ai-previews { display: flex; flex-wrap: wrap; gap: 8px; }
 .ai-previews li { width: 120px; height: 90px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; display: grid; place-items: center; background: var(--fill); }
 .ai-previews img { width: 100%; height: 100%; object-fit: contain; }
@@ -547,8 +548,11 @@ details.in-app summary, details.trash summary { cursor: pointer; min-height: 36p
 .ai-uncertain-hint { color: #86198f; }
 
 /* 상품 스크린샷 읽기(M4-10b) */
-.shot-start { display: grid; gap: 6px; margin-bottom: 12px; }
-.shot-start .hint { margin: 0; }
+.shot-start, .link-start { display: grid; gap: 6px; margin-bottom: 12px; }
+.shot-start .hint, .link-start .hint { margin: 0; }
+.link-tidy { display: grid; gap: 8px; margin-bottom: 12px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--fill); }
+.link-tidy p { margin: 0; }
+.link-flow input[type='url'] { width: 100%; }
 .shot-list { display: grid; gap: 16px; margin: 0; padding: 0; list-style: none; }
 .shot-item { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
 .shot-crop { position: relative; display: inline-block; line-height: 0; flex: none; max-width: 100%; }

@@ -1,5 +1,5 @@
 import {
-  hasProductMetadata, productPageDrafts, readProductPage,
+  hasProductMetadata, pageText, productPageDrafts, readProductPage,
   type ProductImportFailure, type ProductImportPhoto, type ProductImportResult,
 } from '@home-renderer/furniture'
 import type { DatabaseSync } from 'node:sqlite'
@@ -23,7 +23,9 @@ import { ALLOW_ALL, DISALLOW_ALL, parseRobots, type Robots } from './robots.ts'
  * 403·429와 봇 차단 화면은 '가져올 수 없음'과 스크린샷 안내다. 우회하지 않는다.
  * 기록에는 도메인과 결과 코드만 남긴다. 주소 전체, 쿼리, 응답 본문은 기록과 DB에 남기지 않는다.
  *
- * 메타데이터가 없을 때 페이지 글을 사용자 확인 뒤 Claude로 정리하는 것은 뒤 task다. 결과의 needsText가 그 자리다.
+ * 메타데이터가 없으면 페이지에서 사람이 읽는 글(pageText, 길이 제한)을 결과의 text로 함께 돌려준다. 앱이 사용자에게 보이고
+ * 사용자가 확인하면 AI 작업 PAGE로 보낸다(M4-12b). 가져오기는 이 글을 저장하거나 기록하지 않는다.
+ * 다만 사용자가 정리를 보내면 글은 AI 작업의 옵션이므로 다른 작업 옵션처럼 ai_jobs.request에 결과 보존 기간(90일) 동안 남는다.
  */
 
 export interface ProductImportLimits {
@@ -110,6 +112,12 @@ const FAILURE_OF: Record<FetchFailure, ProductImportFailure> = {
 }
 
 class RobotsBlocked extends Error {}
+
+/** 페이지 글. 없으면 빈 객체라 결과에 text가 없다 */
+function textOf(html: string): { text?: string } {
+  const text = pageText(html)
+  return text === undefined ? {} : { text }
+}
 class DomainLimited extends Error {}
 
 /** 시간 한도는 실제 시각으로 잰다(now는 기록 시각이고 시험에서 멈춰 있을 수 있다). */
@@ -323,6 +331,7 @@ export class ProductImportService {
       skippedPhotos,
       skippedByRate,
       needsText: !found,
+      ...(!found && textOf(html)),
     }
   }
 

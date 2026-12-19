@@ -224,10 +224,12 @@ const problemText = (error: unknown) => aiErrorText(error) ?? (error instanceof 
  * 동의하기 전에는 아무것도 올리지 않는다. 창을 닫으면 올려 두고 쓰지 않은 입력을 지운다.
  * 이미지마다 작업 하나인 기능(perImage, 사진 색)은 이미지를 한 장씩 나눠 비용을 묻고 작업을 만든다.
  */
-export function AiStartDialog({ server, request, images, onStarted, onClose }: {
+export function AiStartDialog({ server, request, images, text, onStarted, onClose }: {
   server: ServerSide
   request: AiRequest
   images: AiImages
+  /** 이미지 대신 보낼 글(상품 페이지 글, M4-12b). 있으면 보낼 이미지 대신 이 글을 미리 보인다 */
+  text?: string | undefined
   /** 만든 작업들(perImage가 아니면 하나)과 서버 대기열이 차서 기다리는 수. 모두 기다리면 started가 빈다 */
   onStarted(jobs: AiJobView[], deferred: number): void
   onClose(): void
@@ -314,16 +316,25 @@ export function AiStartDialog({ server, request, images, onStarted, onClose }: {
           : <button type="button" className="main" disabled={!agree} onClick={() => { setConsent(request.feature, true, scope); setConsented(true) }}>동의하고 비용 보기</button>}
       </>
     )}>
+      {text !== undefined ? (
+        <section>
+          <h3>보낼 글 {text.length.toLocaleString('ko-KR')}자</h3>
+          <pre className="ai-text-preview" tabIndex={0} aria-label="보낼 글">{text}</pre>
+        </section>
+      ) : (
       <section>
         <h3>보낼 이미지 {request.images.length}장</h3>
         <Previews ids={request.images} images={images} />
         {view?.perImage && request.images.length > 1 && <p className="hint">한 장씩 따로 분석합니다. 이미 분석한 것은 이전 결과를 비용 없이 다시 씁니다.</p>}
       </section>
+      )}
       {!consented ? (
         <section className="ai-consent">
           <p><b>{view?.sends ?? '이미지'}이(가) {AI_TEXT}</b></p>
-          <p className="hint">위치 같은 사진 속 부가 정보는 빼고 보냅니다. 결과는 제안으로만 보이고, 고른 것만 {view?.elsewhere ? '양식에 넣습니다' : '집에 적용됩니다'}. {request.upload ? '이 이미지는 어디에도 저장하지 않고, 분석이 끝나면 서버에서도 바로 지웁니다.' : '이 기기의 집에서 보낸 이미지는 분석이 끝나면 서버에서 바로 지웁니다.'}</p>
-          <label className="check"><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /> 이 기능에서 이미지를 보내는 데 동의합니다</label>
+          {text !== undefined
+            ? <p className="hint">위의 글만 보냅니다. 글 속 문장은 자료로만 다루고, 결과는 제안으로만 보이며 고른 것만 {view?.elsewhere ? '양식에 넣습니다' : '집에 적용됩니다'}. 보낸 글은 서버의 작업 기록에 90일 남고, 그동안 같은 글을 다시 보내면 이전 결과를 비용 없이 씁니다.</p>
+            : <p className="hint">위치 같은 사진 속 부가 정보는 빼고 보냅니다. 결과는 제안으로만 보이고, 고른 것만 {view?.elsewhere ? '양식에 넣습니다' : '집에 적용됩니다'}. {request.upload ? '이 이미지는 어디에도 저장하지 않고, 분석이 끝나면 서버에서도 바로 지웁니다.' : '이 기기의 집에서 보낸 이미지는 분석이 끝나면 서버에서 바로 지웁니다.'}</p>}
+          <label className="check"><input type="checkbox" checked={agree} onChange={(e) => setAgree(e.target.checked)} /> 이 기능에서 {text !== undefined ? '글을' : '이미지를'} 보내는 데 동의합니다</label>
         </section>
       ) : (
         <section className="ai-cost" aria-live="polite">
