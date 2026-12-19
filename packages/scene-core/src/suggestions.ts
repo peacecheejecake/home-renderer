@@ -3,7 +3,7 @@ import { applyChanges, fieldGroup, isUserOwned, readField, type Change } from '.
 import { SceneError, addEntity, updateEntity, type EditOrigin, type EntityPatch, type NewEntity } from './commands.ts'
 import { createId } from './ids.ts'
 import { entitySchemas, findEntity, kinds, type EntityOf, type Kind, type Scene } from './schema.ts'
-import { sameValue } from './values.ts'
+import { sameEntity } from './diff.ts'
 
 /**
  * AI·문서 인식이 낸 장면 제안(계획 M4 2.5). 장면, 커밋, 실행 취소, 실시간 문서에 들어가지 않는 순수 데이터다.
@@ -140,9 +140,8 @@ export interface SuggestionResult {
 export const suggestedId = (suggestions: Pick<SceneSuggestions, 'id'>, key: string) => `${suggestions.id}.${key}`
 
 /**
- * 제안의 '지금 값'과 '그사이 바뀜'을 정하는 비교. 장면의 한 필드만 본다.
- * M5-2의 diffScenes가 생기면 이 함수만 그것으로 바꾼다.
- * 대상이 없으면 undefined다.
+ * 제안의 '지금 값'. 장면의 한 필드와 그 출처(사용자 값인지)를 함께 읽는다. 대상이 없으면 undefined다.
+ * '그사이 바뀜'과 '이미 같은 값'은 diffScenes와 같은 비교(sameEntity: 필드 순서와 undefined 필드를 보지 않는다)로 정한다.
  */
 export function readSuggestedField(
   scene: Scene, kind: Kind, target: string, field: string,
@@ -154,7 +153,7 @@ export function readSuggestedField(
 }
 
 const isStale = (now: { value?: unknown; userValue: boolean }, before: UpdateSuggestion['before']) =>
-  now.userValue !== before.userValue || !sameValue(now.value, before.value)
+  now.userValue !== before.userValue || !sameEntity(now.value, before.value)
 
 /** 바꿀 수 있는 필드인지. updateEntity가 받는 필드이고, 다른 필드와 묶여 함께 바뀌어야 하는 필드는 뺀다. */
 function checkField(kind: Kind, field: string, value: unknown) {
@@ -266,7 +265,7 @@ function reviewItem(scene: Scene, suggestions: SceneSuggestions, item: SceneSugg
   const now = readSuggestedField(scene, item.kind, item.target, item.field)
   if (!now) return { item, status: 'gone', userValue: false, selected: false }
   const status: SuggestionStatus = isStale(now, item.before) ? 'changed'
-    : sameValue(now.value, item.value) ? 'same' : 'ready'
+    : sameEntity(now.value, item.value) ? 'same' : 'ready'
   return {
     item, status, ...(now.value !== undefined && { current: now.value }), userValue: now.userValue,
     selected: status === 'ready' && !now.userValue,
