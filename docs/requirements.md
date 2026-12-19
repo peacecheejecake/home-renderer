@@ -278,7 +278,8 @@ Claude Code, Codex 등 MCP를 지원하는 도구에서 말로 집을 만들고 
 | `sharing` | 링크, 권한 판정 | 없음 |
 | `mcp` | MCP 도구 정의, 입력 검사, 읽기용 요약, 앱 또는 서버와의 연결 | scene-core |
 | `platform` | 파일 선택, 카메라, 저장소, 공유 시트 | 없음 |
-| `server` | 로그인, 공간·구성원·권한 저장, 실시간 방, 서버 이력, 이미지·가구 저장, 서버 MCP(M3부터) | scene-core, sharing, collab, history, memo, furniture, mcp, drawing |
+| `ai` | Claude 호출, 구조화 출력 검사, 재시도·취소, 비용 계산, 결과 재사용 열쇠. 기능을 모르며 서버에서만 쓴다(M4부터) | 없음(zod, 공식 SDK) |
+| `server` | 로그인, 공간·구성원·권한 저장, 실시간 방, 서버 이력, 이미지·가구 저장, 서버 MCP(M3부터), AI 작업·비용 장부(M4부터) | scene-core, sharing, collab, history, memo, furniture, mcp, drawing, ai, floorplan, photo-analysis |
 | `app` | 화면 조립 | 전체 |
 
 규칙:
