@@ -14,6 +14,7 @@ describe('역할과 동작(요구사항 4.9 권한 범위)', () => {
       commit: [false, true, true],
       createBranch: [false, true, true],
       revert: [false, true, true],
+      merge: [false, true, true],
       manageSharing: [false, false, true],
       deleteBranch: [false, false, true],
       deleteSpace: [false, false, true],

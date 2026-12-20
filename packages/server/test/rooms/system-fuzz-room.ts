@@ -1,10 +1,10 @@
 import type { ServerMessage } from '@home-renderer/collab'
 import type { FuzzPeople, FuzzRecord, FuzzRoom, RoomLink, Rng } from '@home-renderer/collab/testing'
-import { HistoryError, readStoredScene, sameScene, type Author, type Commit } from '@home-renderer/history/core'
+import { HistoryError, chooseAll, readStoredScene, sameScene, type Author, type Commit } from '@home-renderer/history/core'
 import { runEdits, type Change, type Edit, type Scene } from '@home-renderer/scene-core'
 import { allows } from '@home-renderer/sharing'
 import { WebSocket } from 'ws'
-import { HistoryService, historyFirstScene, type CommitResult, type RevertResult } from '../../src/history/service.ts'
+import { HistoryService, historyFirstScene, type CommitResult, type MergeResult, type RevertResult } from '../../src/history/service.ts'
 import { createHistoryStores } from '../../src/history/store.ts'
 import { LiveConnections, type LiveContext } from '../../src/live.ts'
 import { RoomManager } from '../../src/rooms/manager.ts'
@@ -19,6 +19,11 @@ interface CommitRecord {
   requestId: string
   by: string
   result: CommitResult
+}
+
+interface MergeRecord {
+  requestId: string
+  result: Extract<MergeResult, { status: 'done' }>
 }
 
 interface RevertRecord {
@@ -50,6 +55,9 @@ export class SystemFuzzRoom implements FuzzRoom {
   readonly #work = new Set<Promise<unknown>>()
   readonly #commits: CommitRecord[] = []
   readonly #reverts: RevertRecord[] = []
+  readonly #merges: MergeRecord[] = []
+  /** 병합할 곁 브랜치(처음 병합할 때 main의 마지막 커밋에서 만든다) */
+  #side: string | null = null
   readonly #logLimit: number
   #requestNo = 0
   /** 실제 시계 대신 쓰는 시각. 커밋·브랜치의 시각과 순서가 실행마다 같아야 시드로 다시 돌릴 수 있다. */
@@ -248,6 +256,8 @@ export class SystemFuzzRoom implements FuzzRoom {
     },
 
     revert: (browser, rng: Rng) => {
+      // 사람 일 중 일부를 병합으로 바꾼다(M5-6 기준 8). collab의 무작위 시험 틀을 고치지 않으려고 되돌리기 자리를 나눠 쓴다.
+      if (rng.chance(0.4)) return this.#merge(browser, rng)
       if (this.#revoked.has(browser)) return this.#count('revert:forbidden')
       // 난수는 여기서 모두 뽑는다(일이 끝나는 순서와 관계없이 같은 시드는 같은 순서로 난수를 쓴다).
       const pickCommit = rng.next()
@@ -305,6 +315,53 @@ export class SystemFuzzRoom implements FuzzRoom {
     verify: (record) => this.#verify(record),
   }
 
+  /**
+   * 곁 브랜치에서 벽 하나의 두께를 바꿔 커밋하고 main에 병합한다. 충돌은 모두 한쪽으로 고른다.
+   * 미리보기와 병합 사이에 다른 사람의 편집·커밋·되돌리기가 끼면 conflict(다시 확인)나 CONFLICT가 정상 결과다.
+   */
+  #merge(browser: number, rng: Rng) {
+    if (this.#revoked.has(browser)) return this.#count('merge:forbidden')
+    const [pick, value, side, again] = [rng.next(), rng.next(), rng.chance(0.5) ? 'ours' as const : 'theirs' as const, rng.chance(0.15)]
+    // 절반은 병합하는 사람이 main에서 같은 벽을 다른 두께로 바꿔 둔다(필드 충돌을 만든다).
+    const clash = rng.chance(0.5)
+    const n = ++this.#requestNo
+    const requestId = again && this.#merges.length > 0 ? this.#merges.at(-1)!.requestId : `merge-${n}`
+    const history = this.#history
+    const manager = this.#manager
+    const author = this.#author(browser)
+    this.#track((async () => {
+      const store = history.stores.forSpace(SPACE)
+      const head = store.branchNow(MAIN)?.head ?? null
+      if (head === null) return this.#count('merge:nothing')
+      if (this.#side === null || !store.branchNow(this.#side)) {
+        this.#side = (await history.createBranch(SPACE, { name: `곁 ${n}`, from: head, requestId: `side-${n}` }, author)).id
+      }
+      const sideId = this.#side
+      const thicken = (branchId: string, thickness: number) => manager.open(SPACE, branchId).then((room) => room?.serverSubmit({
+        userId: author.userId, clientId: 'fuzz:merge', actor: { type: 'user' }, label: '병합 전 편집',
+        build: (scene) => {
+          const walls = Object.keys(scene.walls).sort()
+          if (walls.length === 0) return []
+          return [{ type: 'patch', kind: 'walls', id: walls[Math.floor(pick * walls.length)]!, set: { thickness }, unset: [] }]
+        },
+      }))
+      await thicken(sideId, 50 + Math.floor(value * 300))
+      await history.commit(SPACE, sideId, { message: '곁 커밋', requestId: `side-commit-${n}`, author })
+      if (clash) await thicken(MAIN, 400 + Math.floor(value * 300))
+      const preview = await history.previewMerge(SPACE, MAIN, { source: { branchId: sideId } })
+      if (preview.status !== 'ready') return this.#count(`merge:${preview.status}`)
+      const result = await history.merge(SPACE, MAIN, {
+        source: { branchId: sideId }, sourceHead: preview.sourceHead, expectedHead: preview.branch.head,
+        choices: chooseAll(preview, side), requestId, author,
+      })
+      if (result.status === 'done') {
+        this.#merges.push({ requestId, result })
+        this.#count(result.recalled ? 'merge:recalled' : result.replaced ? 'merge:replaced' : 'merge:done')
+        if (preview.conflicts.length > 0) this.#count('merge:withConflicts')
+      } else this.#count(`merge:${result.status === 'conflict' ? `conflict:${result.reason}` : result.status}`)
+    })())
+  }
+
   #sceneOf(commitId: string): Scene | undefined {
     const reading = readStoredScene(this.#history.stores.forSpace(SPACE).sceneNow(commitId))
     return reading.status === 'ok' ? reading.scene : undefined
@@ -348,7 +405,22 @@ export class SystemFuzzRoom implements FuzzRoom {
       if (!kept || !sameScene(kept, before)) problems.push(`되돌리기(세대 ${result.epoch}) 직전에 확정된 장면이 어느 커밋에도 남지 않음`)
       else this.#count('verify:revert')
     }
+    // 병합 커밋의 장면은 그 번호까지 확정된 장면이다(교체 경로면 그 세대를 연 reset의 장면). 같은 requestId는 커밋 하나다.
+    const firstMerge = new Map<string, string>()
+    for (const { requestId, result } of this.#merges) {
+      const known = firstMerge.get(requestId)
+      if (known !== undefined && known !== result.commit.id) problems.push(`같은 병합 요청 ${requestId}로 커밋이 둘 생김`)
+      firstMerge.set(requestId, result.commit.id)
+      if (result.recalled || result.seq === undefined || result.epoch === undefined) continue
+      const seen = result.replaced ? record.first(result.epoch) : record.at(result.epoch, result.seq)
+      if (!seen) { this.#count('verify:merge:unseen'); continue }
+      const stored = this.#sceneOf(result.commit.id)
+      if (!stored || !sameScene(stored, seen)) problems.push(`병합 커밋 ${result.commit.id}의 장면이 세대 ${result.epoch} 번호 ${result.seq}의 확정 장면과 다름`)
+      else this.#count('verify:merge')
+      if (result.commit.kind !== 'merge' || result.commit.parents.length !== 2) problems.push(`병합 커밋 ${result.commit.id}의 종류나 부모가 틀림`)
+    }
     const store = this.#history.stores.forSpace(SPACE)
+    for (const id of new Set(firstMerge.values())) if (store.sceneNow(id) === undefined) problems.push(`병합 커밋 ${id}가 사라짐`)
     for (const id of new Set(firstCommit.values())) if (store.sceneNow(id) === undefined) problems.push(`커밋 ${id}가 사라짐`)
     for (const r of this.#reverts) for (const c of r.result.commits) if (store.sceneNow(c.id) === undefined) problems.push(`되돌리기 커밋 ${c.id}가 사라짐`)
     return problems

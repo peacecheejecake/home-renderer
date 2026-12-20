@@ -36,8 +36,8 @@ export interface RoomOptions {
   names?: (userId: string) => Promise<string | null>
 }
 
-/** 서버 안에서 만든 묶음(에이전트, 정리 작업). 서버가 정한 사용자로 기록한다. */
-export interface ServerSubmit {
+/** 서버 안에서 만든 묶음(에이전트, 정리 작업, 병합). 서버가 정한 사용자로 기록한다. */
+export interface ServerSubmit<W = never> {
   /** 기록할 사용자. 에이전트면 토큰 주인이다. */
   userId: string
   /** 확정 메시지의 clientId. 탭의 id와 겹치지 않게 'agent:<이름>'처럼 쓴다. opNo는 0이다. */
@@ -52,6 +52,12 @@ export interface ServerSubmit {
    * 오래 걸리는 계산(영역 계산이 있는 runEdits)은 이 안에서 주 스레드로 돌리지 말고 작업자 스레드에 맡긴다(limits.ts).
    */
   build(scene: Scene): WireChange[] | ServerBuilt | Promise<WireChange[] | ServerBuilt>
+  /**
+   * 확정과 같은 트랜잭션 안에서, 확정을 모두 쓴 뒤 부른다(병합 커밋, M5-6). after는 그 확정 뒤의 장면과 번호다.
+   * 바뀐 것이 없어 확정이 없으면 방의 차례 안에서 따로 한 트랜잭션으로 부르고 after는 지금 장면이다.
+   * 던지면 확정도 남지 않고 serverSubmit이 그 오류로 실패한다. 방은 계속 쓴다. 거절된 묶음이면 부르지 않는다.
+   */
+  within?(after: RoomView): W
 }
 
 /** build가 변경과 함께 이름과 실행자를 정할 때(M3-16: 에이전트 묶음의 이름은 장면을 보고 만든 뒤에야 안다) */
@@ -61,8 +67,8 @@ export interface ServerBuilt {
   actor?: Actor
 }
 
-export type ServerSubmitResult =
-  | { ok: true; confirm: Confirm | null }
+export type ServerSubmitResult<W = never> =
+  | { ok: true; confirm: Confirm | null; /** within이 돌려준 값. within이 없으면 없다 */ written?: W }
   | { ok: false; rejection: Rejection }
 
 /** Room.replace의 준비 결과. skip이면 바꾸지 않고 그 값을 돌려준다. */
@@ -219,8 +225,8 @@ export class Room {
   }
 
   /** 서버 안의 묶음을 다른 묶음과 같은 순서로 검사·저장·확정한다(M3-16 에이전트, M3-6 정리 작업). */
-  serverSubmit(input: ServerSubmit): Promise<ServerSubmitResult> {
-    return this.#enqueue(async () => {
+  serverSubmit<W = never>(input: ServerSubmit<W>): Promise<ServerSubmitResult<W>> {
+    return this.#enqueue(async (): Promise<ServerSubmitResult<W>> => {
       const built = await input.build(this.#state.scene)
       const { changes, label = input.label, actor = input.actor } = Array.isArray(built) ? { changes: built } : built
       const batchId = input.batchId ?? randomUUID()
@@ -228,12 +234,18 @@ export class Room {
       await this.#spendBudget()
       const outcome = this.#check(changes, kind)
       if (!outcome.ok) return { ok: false, rejection: outcome.rejection }
-      if (outcome.changes.length === 0) return { ok: true, confirm: null }
+      const within = input.within
+      if (outcome.changes.length === 0) {
+        if (!within) return { ok: true, confirm: null }
+        const view = this.view
+        return { ok: true, confirm: null, written: await this.#store.transact(() => within.call(input, view)) }
+      }
+      let written: W | undefined
       const confirm = await this.#confirm({
         clientId: input.clientId, opNo: 0, batchId, userId: input.userId, actor, kind, label,
         changes: outcome.changes, notes: outcome.notes, conflicts: [],
-      }, outcome.scene)
-      return { ok: true, confirm }
+      }, outcome.scene, within && ((after) => { written = within.call(input, after) }))
+      return { ok: true, confirm, ...(within && { written: written as W }) }
     })
   }
 
@@ -530,14 +542,16 @@ export class Room {
     for (const peer of this.#peers) if (peer.ready && peer.clientId === submit.clientId) peer.sendRaw(data)
   }
 
-  async #confirm(fields: Omit<Confirm, 'type' | 'seq'>, scene: Scene): Promise<Confirm> {
+  /** within은 확정과 같은 트랜잭션 안에서 확정 뒤의 장면으로 부른다(ServerSubmit.within). */
+  async #confirm(fields: Omit<Confirm, 'type' | 'seq'>, scene: Scene, within?: (after: RoomView) => void): Promise<Confirm> {
     const before = this.#state.scene
     const confirm: Confirm = { type: 'confirm', seq: this.#state.seq + 1, ...fields }
     const keys = touchedKeys(confirm.changes)
+    const epoch = this.#state.epoch
     await this.#store.confirm(this.branchId, {
       scene,
-      entry: { epoch: this.#state.epoch, confirm, before: pickEntities(before, keys), at: this.#now() },
-    })
+      entry: { epoch, confirm, before: pickEntities(before, keys), at: this.#now() },
+    }, within && (() => within({ scene, seq: confirm.seq, epoch })))
     this.#state.scene = scene
     this.#state.seq = confirm.seq
     if (confirm.opNo > 0) this.#state.lastOpNo[confirm.clientId] = confirm.opNo

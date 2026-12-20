@@ -242,6 +242,23 @@ const TABLE: Record<string, Case> = {
     },
     expect: writers,
   },
+  // 병합(M5-6). 받는 쪽 작업본을 보므로 미리보기도 쓰기 권한자만 한다. 읽기 링크와 회수된 사람은 sharing/links.test.ts, history/merge.test.ts.
+  'POST /api/spaces/:spaceId/branches/:branchId/merge/preview': {
+    access: { kind: 'space', action: 'merge' },
+    request: async (s, ids) => ({ path: `/api/spaces/${s}/branches/main/merge/preview`, json: { source: { branchId: (await mergeSource(s, ids)).branchId } } }),
+    expect: writers,
+  },
+  'POST /api/spaces/:spaceId/branches/:branchId/merge': {
+    access: { kind: 'space', action: 'merge' },
+    async request(s, ids) {
+      const source = await mergeSource(s, ids)
+      return {
+        path: `/api/spaces/${s}/branches/main/merge`,
+        json: { source: { branchId: source.branchId }, sourceHead: source.head, expectedHead: source.expectedHead, choices: [], requestId: `request-${++seed}` },
+      }
+    },
+    expect: writers,
+  },
   'DELETE /api/spaces/:spaceId': {
     access: { kind: 'space', action: 'deleteSpace' }, request: (s) => ({ path: `/api/spaces/${s}` }), expect: owners,
   },
@@ -450,6 +467,26 @@ async function headCommit(spaceId: string, ids: Record<string, string>): Promise
   const result = await history.commit(spaceId, 'main', { message: '처음', requestId: `request-${++seed}`, author: { userId: ids.owner!, name: 'owner' } })
   if (result.status !== 'created') throw new Error('커밋을 만들지 못했다')
   return result.commit.id
+}
+
+/**
+ * 병합할 브랜치를 하나 만든다. main의 마지막 커밋에서 갈라 층 하나를 더하고 커밋한다.
+ * 없는 공간이면 아무 id
+ */
+async function mergeSource(spaceId: string, ids: Record<string, string>): Promise<{ branchId: string; head: string; expectedHead: string }> {
+  if (spaceId === MISSING_SPACE) return { branchId: 'no-such-branch', head: 'no-such-commit', expectedHead: 'no-such-commit' }
+  const owner = { userId: ids.owner!, name: 'owner' }
+  const from = await headCommit(spaceId, ids)
+  const branch = await history.createBranch(spaceId, { name: `병합할 안 ${++seed}`, from, requestId: `request-${++seed}` }, owner)
+  const room = (await history.rooms.open(spaceId, branch.id))!
+  const level = `level-merge-${++seed}`
+  await room.serverSubmit({
+    userId: ids.owner!, clientId: 'test', actor: { type: 'user' }, label: '층',
+    build: () => [{ type: 'put', kind: 'levels', entity: { id: level, name: '병합 층', elevation: 0, ceilingHeight: 2300 } }],
+  })
+  const result = await history.commit(spaceId, branch.id, { message: '층', requestId: `request-${++seed}`, author: owner })
+  if (result.status !== 'created') throw new Error('브랜치 커밋을 만들지 못했다')
+  return { branchId: branch.id, head: result.commit.id, expectedHead: from }
 }
 
 /** 링크를 하나 만든다. 없는 공간이면 아무 id */

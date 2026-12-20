@@ -1,6 +1,9 @@
 import type { Branch, Commit } from '@home-renderer/history/core'
 import type { Scene } from '@home-renderer/scene-core'
+import type { MergeRunner } from '../../src/history/merge-runner.ts'
+import type { BodySlots } from '../../src/http/io.ts'
 import { historyRoutes } from '../../src/history/routes.ts'
+import type { RoomLimits } from '../../src/rooms/limits.ts'
 import { HistoryService, historyFirstScene } from '../../src/history/service.ts'
 import { createHistoryStores } from '../../src/history/store.ts'
 import { SpaceTrash } from '../../src/history/trash.ts'
@@ -28,7 +31,9 @@ let requestNo = 0
 export const newRequestId = () => `req-${Date.now().toString(36)}-${++requestNo}`
 
 /** 이력과 실시간 방을 붙인 시험 서버. main의 첫 작업본은 smallScene이다. */
-export async function startHistory(options: { noticeMs?: number; graceMs?: number } = {}): Promise<HistoryHarness> {
+export async function startHistory(options: {
+  noticeMs?: number; graceMs?: number; roomLimits?: Partial<RoomLimits>; merges?: MergeRunner; mergeSlots?: BodySlots
+} = {}): Promise<HistoryHarness> {
   let manager!: RoomManager
   let history!: HistoryService
   let trash!: SpaceTrash
@@ -36,10 +41,14 @@ export async function startHistory(options: { noticeMs?: number; graceMs?: numbe
     live: (socket, ctx) => manager.handler(socket, ctx),
     withRoutes: (store, now) => {
       const stores = createHistoryStores(store.db, { now })
-      manager = new RoomManager({ db: store.db, now, firstScene: historyFirstScene(stores, smallScene) })
-      history = new HistoryService({ db: store.db, rooms: manager, stores, now, noticeMs: options.noticeMs ?? 0 })
+      manager = new RoomManager({
+        db: store.db, now, firstScene: historyFirstScene(stores, smallScene), ...(options.roomLimits && { limits: options.roomLimits }),
+      })
+      history = new HistoryService({
+        db: store.db, rooms: manager, stores, now, noticeMs: options.noticeMs ?? 0, ...(options.merges && { merges: options.merges }),
+      })
       trash = new SpaceTrash({ db: store.db, now, ...(options.graceMs !== undefined && { graceMs: options.graceMs }) })
-      return historyRoutes({ history, trash, rooms: manager })
+      return historyRoutes({ history, trash, rooms: manager, ...(options.mergeSlots && { mergeSlots: options.mergeSlots }) })
     },
   })
   const f = await fixture(h)
@@ -67,6 +76,7 @@ export async function startHistory(options: { noticeMs?: number; graceMs?: numbe
       return res.data.commits
     },
     async close() {
+      await history.close()
       await manager.close()
       await h.close()
     },

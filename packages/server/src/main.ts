@@ -12,6 +12,7 @@ import { loadHistoryConfig } from './history/config.ts'
 import { historyRoutes } from './history/routes.ts'
 import { moveRoutes } from './moves/routes.ts'
 import { BIG_BODY_SLOTS, BodySlots } from './http/io.ts'
+import { MergeWorkers } from './history/merge-runner.ts'
 import { HistoryService, historyFirstScene } from './history/service.ts'
 import { createHistoryStores } from './history/store.ts'
 import { SpaceTrash } from './history/trash.ts'
@@ -76,7 +77,8 @@ const provider = config.login.provider === 'google'
   : createFakeLoginProvider({ publicOrigin: config.publicOrigin })
 const historyStores = createHistoryStores(store.db)
 const rooms = new RoomManager({ db: store.db, log, firstScene: historyFirstScene(historyStores), names: async (userId) => (await store.displayNames([userId])).get(userId) ?? null })
-const history = new HistoryService({ db: store.db, rooms, stores: historyStores, noticeMs: historyConfig.noticeMs, log })
+// 병합 계산(계획과 검사)은 큰 집에서 수 초가 걸릴 수 있어 작업자 스레드에서 한다(M5-6 기준 7).
+const history = new HistoryService({ db: store.db, rooms, stores: historyStores, noticeMs: historyConfig.noticeMs, log, merges: new MergeWorkers() })
 const trash = new SpaceTrash({ db: store.db, graceMs: historyConfig.spaceGraceMs })
 const storage = createStorage({
   db: store.db, files: createDiskImageFiles(imageConfig.dir), signingKey: imageConfig.signingKey, disk,
@@ -175,6 +177,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     if (stopping) return
     stopping = true
     // 방이 남은 일을 저장한 뒤에 연결과 DB를 닫는다.
-    void ai.close().then(() => agents.close()).then(() => rooms.close()).then(() => app.close()).then(() => store.close()).then(() => process.exit(0))
+    void ai.close().then(() => agents.close()).then(() => history.close()).then(() => rooms.close()).then(() => app.close()).then(() => store.close()).then(() => process.exit(0))
   })
 }

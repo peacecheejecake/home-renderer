@@ -34,6 +34,11 @@ export const ACTIONS = [
   'createBranch',
   /** 과거 커밋으로 되돌리기, 다른 브랜치의 커밋으로 main 바꾸기(main 포함) */
   'revert',
+  /**
+   * 다른 브랜치(또는 그 커밋)를 이 브랜치에 병합하기와 그 미리보기(M5-6). 미리보기는 받는 쪽 작업본을 보므로
+   * 읽기 권한자와 읽기 링크는 할 수 없다(계획 2.4 권한).
+   */
+  'merge',
   /** 링크 만들기·폐기, 구성원 권한 회수 */
   'manageSharing',
   /** 브랜치 지우기 */
@@ -57,6 +62,7 @@ export const REQUIRED_ROLE: Readonly<Record<Action, Role>> = {
   commit: 'writer',
   createBranch: 'writer',
   revert: 'writer',
+  merge: 'writer',
   manageSharing: 'owner',
   deleteBranch: 'owner',
   purgeImage: 'owner',

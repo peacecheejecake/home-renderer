@@ -213,6 +213,11 @@ describe('읽기 링크로 할 수 없는 것(M3-11 기준 3)', () => {
     for (const b of [anonymous, outsider]) {
       expect((await b.get(t.api())).status).toBe(200)
       expect((await b.request('POST', t.api('/branches/main/commits'), { json: { message: 'x', requestId: 'request-xyz-1' } })).status).toBe(403)
+      // 병합과 그 미리보기(M5-6)는 받는 쪽 작업본을 보므로 읽기 링크로 할 수 없다.
+      expect((await b.request('POST', t.api('/branches/main/merge/preview'), { json: { source: { branchId: 'main' } } })).status).toBe(403)
+      expect((await b.request('POST', t.api('/branches/main/merge'), {
+        json: { source: { branchId: 'main' }, sourceHead: 'x', expectedHead: null, choices: [], requestId: 'request-xyz-2' },
+      })).status).toBe(403)
       expect((await b.get(t.api('/members'))).status).toBe(403)
       expect((await b.get(t.api('/links'))).status).toBe(403)
       expect((await b.get(t.api('', other))).status).toBe(404)

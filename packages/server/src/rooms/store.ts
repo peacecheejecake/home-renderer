@@ -11,6 +11,13 @@ import { transaction } from '../db/sqlite.ts'
 export interface SpaceRoomStore extends RoomStore {
   readonly spaceId: string
   /**
+   * 확정을 저장한다(RoomStore.confirm). within은 같은 트랜잭션 안에서 확정을 모두 쓴 뒤에 부른다(병합 커밋, M5-6).
+   * 던지면 확정도 남지 않는다.
+   */
+  confirm(branchId: string, input: Parameters<RoomStore['confirm']>[1], within?: () => void): Promise<void>
+  /** fn을 한 트랜잭션으로 부른다. 확정 없이 이력만 쓸 때(바뀐 것이 없는 병합) 방의 차례 안에서 쓴다. */
+  transact<T>(fn: () => T): Promise<T>
+  /**
    * 작업본을 처음 만든다(seq 0, epoch 1). 이미 있으면 아무것도 바꾸지 않고 false.
    * 동시에 여러 번 불러도 하나만 만들어진다.
    */
@@ -163,7 +170,7 @@ export function createRoomStores(db: DatabaseSync, options: { now?: () => number
         })
       },
 
-      async confirm(branchId, { scene, entry }) {
+      async confirm(branchId, { scene, entry }, within) {
         const { confirm } = entry
         transaction(db, () => {
           const row = mustBranch(branchId)
@@ -181,7 +188,12 @@ export function createRoomStores(db: DatabaseSync, options: { now?: () => number
             q.insertClient.run(spaceId, branchId, confirm.clientId, confirm.userId, now())
             q.setLastOpNo.run(confirm.opNo, now(), spaceId, branchId, confirm.clientId)
           }
+          within?.()
         })
+      },
+
+      async transact(fn) {
+        return transaction(db, fn)
       },
 
       async reject(branchId, epoch, reject) {
