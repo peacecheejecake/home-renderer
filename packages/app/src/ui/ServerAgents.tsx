@@ -196,8 +196,10 @@ function short(value: unknown): string {
  * 에이전트가 바꾼 것(M3-16 기준 6): 에이전트 이름, 바꾼 요소, 이전 값과 새 값을 보고 묶음째 되돌린다.
  * 되돌려도 그 뒤 사람이 고친 값은 남는다. 토큰 주인과 소유자만 되돌린다.
  */
-export function AgentBatchesDialog({ api, spaceId, branchId, me, role, onClose }: {
+export function AgentBatchesDialog({ api, spaceId, branchId, me, role, frozen = false, onClose }: {
   api: ServerApi
+  /** 과거 시점이나 비교를 보는 중이라 작업본을 고치는 되돌리기를 막는다. */
+  frozen?: boolean
   spaceId: string
   branchId: string
   me: string | null
@@ -234,6 +236,7 @@ export function AgentBatchesDialog({ api, spaceId, branchId, me, role, onClose }
       {problem && <p role="alert">{problem}</p>}
       {!batches && !problem && <p role="status">읽는 중…</p>}
       {batches?.length === 0 && <p className="hint">이 브랜치에서 에이전트가 바꾼 것이 없습니다.</p>}
+      {frozen && <p className="hint">과거 시점이나 비교를 보는 동안에는 되돌릴 수 없습니다. 닫은 뒤에 되돌려 주세요.</p>}
       <ol className="agent-batches">
         {batches?.map((b) => {
           const mayUndo = b.undoable && (b.userId === me || role === 'owner')
@@ -250,7 +253,7 @@ export function AgentBatchesDialog({ api, spaceId, branchId, me, role, onClose }
                   </li>
                 ))}
               </ul>
-              {mayUndo && <button type="button" disabled={busy !== null} onClick={() => void undo(b)}>{busy === b.batchId ? '되돌리는 중…' : '묶음째 되돌리기'}</button>}
+              {mayUndo && <button type="button" disabled={busy !== null || frozen} onClick={() => void undo(b)}>{busy === b.batchId ? '되돌리는 중…' : '묶음째 되돌리기'}</button>}
               {b.undoable && !mayUndo && <p className="hint">토큰 주인이나 소유자만 되돌릴 수 있습니다.</p>}
             </li>
           )

@@ -96,6 +96,45 @@ test.describe('열린 집', () => {
     await startConnected(context)
   })
 
+  test('비교 중에는 에이전트 기록의 되돌리기 단추가 없고, 닫으면 다시 보인다(M5-7 기준 3)', async ({ page }) => {
+    const problems = watch(page)
+    await startExample(page)
+    // 비교할 사본을 먼저 만든다.
+    await button(page, '메뉴').click()
+    await page.getByRole('group', { name: '메뉴' }).getByRole('button', { name: '사본 만들기' }).click()
+    await expect(page.getByText(/사본\)’을\(를\) 만들었습니다/)).toBeVisible()
+    // 이름을 먼저 바꾸고 묶음을 하나 더 하면 두 단추('이전 이름으로', '이 묶음 되돌리기')가 모두 보인다.
+    await call(page, 'rename_home', { request_id: 'rename-for-compare', home_id: homeId(page), name: '에이전트가 바꾼 이름' })
+    await expect(page.getByLabel('집 이름')).toHaveValue('에이전트가 바꾼 이름')
+    const reply = await edit(page, homeId(page), '벽장 추가', [
+      { action: 'add_fixture', kind: 'built-in-storage', name: '새 벽장', center: { x: 4000, y: 1500 }, size: { width: 900, depth: 500, height: 2000 } },
+    ])
+    expect(reply.body).toMatchObject({ applied: true })
+    await saved(page)
+    const list = page.locator('.agent-changes')
+    await agentMenu(page).click()
+    await expect(list.getByRole('button', { name: '이 묶음 되돌리기' })).toBeVisible()
+    await expect(list.getByRole('button', { name: '이전 이름으로' })).toBeVisible()
+    await page.keyboard.press('Escape')
+
+    await button(page, '메뉴').click()
+    await page.getByRole('group', { name: '메뉴' }).getByRole('button', { name: '비교: 이 집과 사본' }).click()
+    await page.getByRole('dialog').getByLabel('비교할 집').selectOption({ index: 1 })
+    await page.getByRole('dialog').getByRole('button', { name: '비교', exact: true }).click()
+    await expect(page.getByText('비교 중 (읽기 전용)')).toBeVisible()
+    await agentMenu(page).click()
+    await expect(list).toContainText('벽장 추가')
+    await expect(list.getByRole('button', { name: '이 묶음 되돌리기' })).toHaveCount(0)
+    await expect(list.getByRole('button', { name: '이전 이름으로' })).toHaveCount(0)
+    await page.keyboard.press('Escape')
+
+    await button(page, '비교 닫기').click()
+    await agentMenu(page).click()
+    await expect(list.getByRole('button', { name: '이 묶음 되돌리기' })).toBeVisible()
+    await expect(list.getByRole('button', { name: '이전 이름으로' })).toBeVisible()
+    expect(problems).toEqual([])
+  })
+
   test('바뀐 것이 바로 보이고, 목록에서 누르면 선택되고, 한 번에 되돌아간다', async ({ page }) => {
     const problems = watch(page)
     await startExample(page)

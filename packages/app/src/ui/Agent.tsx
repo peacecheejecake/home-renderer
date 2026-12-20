@@ -51,21 +51,24 @@ function LinkDialog({ link }: { link: AgentLinkSwitch }) {
 }
 
 /** 편집 화면 위쪽의 버튼. 연결을 켰거나 에이전트가 이 집을 바꾼 적이 있을 때만 보인다. */
-export function AgentMenu({ session, snapshot, onShow }: {
+export function AgentMenu({ session, snapshot, onShow, readOnly = false }: {
   session: HomeSession
   snapshot: SessionSnapshot
   /** 바뀐 요소를 고르고 화면에 보여준다. */
   onShow(target: ElementRef): void
+  /** 비교 중이라 되돌리기와 이름 되돌리기를 막는다. */
+  readOnly?: boolean
 }) {
   const link = useAgentLink()
-  return link && <LinkMenu link={link} session={session} snapshot={snapshot} onShow={onShow} />
+  return link && <LinkMenu link={link} session={session} snapshot={snapshot} onShow={onShow} readOnly={readOnly} />
 }
 
-function LinkMenu({ link, session, snapshot, onShow }: {
+function LinkMenu({ link, session, snapshot, onShow, readOnly }: {
   link: AgentLinkSwitch
   session: HomeSession
   snapshot: SessionSnapshot
   onShow(target: ElementRef): void
+  readOnly: boolean
 }) {
   const status = useStore(link.status)
   if (status.type === 'off' && snapshot.agentLog.length === 0) return null
@@ -74,7 +77,7 @@ function LinkMenu({ link, session, snapshot, onShow }: {
     <Menu label={`에이전트: ${text}`} className="agent" button={<span data-state={needs ? 'needs' : status.type}><Icon name="agent" size={20} /><i /></span>}>
       {(close) => (
         <LazyPart what="에이전트가 바꾼 내용" waiting="불러오는 중입니다…">
-          <Changes session={session} snapshot={snapshot} status={text} needs={needs}
+          <Changes session={session} snapshot={snapshot} status={text} needs={needs} readOnly={readOnly}
             onShow={(target) => { close(); onShow(target) }} onSettings={() => { close(); link.dialog.set(true) }} />
         </LazyPart>
       )}

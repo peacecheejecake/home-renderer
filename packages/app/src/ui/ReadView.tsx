@@ -1,9 +1,10 @@
 import { PlanEditor } from '@home-renderer/editor-2d'
 import { CommitList, MAIN_BRANCH, formatCommitTime, useCommitPages, type Branch, type Commit } from '@home-renderer/history'
 import { MemoBoard } from '@home-renderer/memo'
-import { findEntity, type Scene, type Selection } from '@home-renderer/scene-core'
+import { findEntity, type ElementRef, type Scene, type SceneDiffEntry, type Selection } from '@home-renderer/scene-core'
 import type { ShareOptions } from '@home-renderer/sharing'
 import { useEffect, useMemo, useState } from 'react'
+import { levelOfEntity, sceneOfEntry, type CompareView } from '../state/compare.ts'
 import { UserError } from '../state/errors.ts'
 import type { HomeImages } from '../state/images.ts'
 import { READ_ONLY_MEMOS, sceneResolver, sharedMemoStore } from '../state/memos.ts'
@@ -13,6 +14,7 @@ import { commitSource } from '../state/server/history.ts'
 import { ServerImages } from '../state/server/server-images.ts'
 import { serverMessage } from '../state/server/server-library.ts'
 import { Store } from '../state/store.ts'
+import { CompareBanner, ComparePanel, CompareSetup, type CompareChoice } from './Compare.tsx'
 import { BranchSelect, loadCommitScene } from './History.tsx'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { Modal } from './Modal.tsx'
@@ -48,7 +50,7 @@ class LinkImages implements HomeImages {
   close = async () => {}
 }
 
-interface Shown { commit: Commit; scene: Scene; branchName: string }
+interface Shown { commit: Commit; scene: Scene; branchId: string; branchName: string }
 interface Info { name: string; link: boolean; options: ShareOptions | null }
 
 /**
@@ -63,7 +65,13 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
   const [problem, setProblem] = useState<string | null>(null)
   const [empty, setEmpty] = useState(false)
   const [view, setView] = useState<'plan' | '3d'>('plan')
-  const [dialog, setDialog] = useState<'history' | 'memos' | null>(null)
+  const [dialog, setDialog] = useState<'history' | 'memos' | 'compare' | null>(null)
+  /** 커밋끼리의 비교(M5-7). 읽기 링크면 서버가 사진 등을 뺀 커밋 장면끼리 견준다. 작업본은 고를 수 없다. */
+  const [compare, setCompare] = useState<CompareView | null>(null)
+  const [compareChoice, setCompareChoice] = useState<CompareChoice | null>(null)
+  const [compareFocus, setCompareFocus] = useState<ElementRef | null>(null)
+  const [beforeCompare, setBeforeCompare] = useState<{ level: string | null; view: 'plan' | '3d' } | null>(null)
+  const [sheet, setSheet] = useState(false)
   const [selection, setSelection] = useState<Selection>(null)
   const [chosenLevel, setChosenLevel] = useState<string | null>(null)
   const [three] = useState(() => new Store<ThreeState>({ mode: 'orbit', viewpoint: null }))
@@ -72,11 +80,11 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
   const images: HomeImages = info?.link ? linkImages : memberImages
   const getImage = useImages(images)
 
-  const show = async (commitId: string, branchName: string) => {
+  const show = async (commitId: string, branchId: string, branchName: string) => {
     try {
       const loaded = await loadCommitScene(api, spaceId, commitId)
       if (loaded.images) linkImages.set(loaded.images)
-      setShown({ commit: loaded.commit, scene: loaded.scene, branchName })
+      setShown({ commit: loaded.commit, scene: loaded.scene, branchId, branchName })
       setInfo((old) => old && { ...old, link: loaded.options !== undefined, options: loaded.options ?? null })
       setSelection(null)
     } catch (error) {
@@ -96,7 +104,7 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
         document.title = `${space.name} - 우리 집 3D`
         const main = list.find((b) => b.id === MAIN_BRANCH)
         if (!main?.head) return setEmpty(true)
-        await show(main.head, main.name)
+        await show(main.head, main.id, main.name)
       } catch (error) {
         if (alive) setProblem(serverMessage(error))
       }
@@ -122,14 +130,41 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
   }
   if (!shown || !info) return <p className="part-message" role="status">집을 받는 중입니다…</p>
 
-  const { scene } = shown
+  const scene = compare?.after ?? shown.scene
   const levels = Object.values(scene.levels)
   const levelId = chosenLevel && findEntity(scene, 'levels', chosenLevel) ? chosenLevel : levels[0]!.id
   const memos = info.options?.memos === true
   const name = selection && findEntity(scene, selection.kind, selection.id) ? elementName(scene, selection) : null
+  const pick = (next: Selection) => {
+    setSelection(next)
+    setCompareFocus(null)
+  }
+  const closeCompare = () => {
+    setCompare(null)
+    setCompareFocus(null)
+    setSelection(null)
+    setSheet(false)
+    if (beforeCompare) {
+      setChosenLevel(beforeCompare.level)
+      setView(beforeCompare.view)
+    }
+    setBeforeCompare(null)
+  }
+  const goToEntry = (entry: SceneDiffEntry) => {
+    if (!compare) return
+    const at = sceneOfEntry(compare, entry)
+    const target = { kind: entry.kind, id: entry.id } as ElementRef
+    const level = levelOfEntity(at, target)
+    if (level && findEntity(compare.after, 'levels', level)) setChosenLevel(level)
+    const selectable = entry.type !== 'removed' && entry.kind !== 'levels' && entry.kind !== 'furnitureVersions' && findEntity(compare.after, entry.kind, entry.id)
+    setSelection(selectable ? target : null)
+    setCompareFocus(selectable ? null : target)
+    setView('plan')
+    setSheet(false)
+  }
 
   return (
-    <div className="editor read-view" data-view={view}>
+    <div className="editor read-view" data-view={view} data-compare={compare ? true : undefined} data-sheet={(compare && sheet) || undefined}>
       <header className="top">
         <button type="button" onClick={onLeave}>첫 화면</button>
         <h1 className="title">{info.name}</h1>
@@ -137,10 +172,12 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
           <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>평면도</button>
           <button type="button" aria-pressed={view === '3d'} onClick={() => setView('3d')}>3D</button>
         </div>
-        <button type="button" onClick={() => setDialog('history')}>이력</button>
+        <button type="button" onClick={() => setDialog('history')} disabled={compare !== null}>이력</button>
+        <button type="button" onClick={() => setDialog('compare')}>비교</button>
         {memos && <button type="button" onClick={() => setDialog('memos')}>메모</button>}
       </header>
-      <div className="notice past" role="status">
+      <div className="editor-notices">
+      {compare ? <CompareBanner view={compare} onChange={() => setDialog('compare')} onClose={closeCompare} /> : <div className="notice past" role="status">
         <p><b>보기 전용</b> {shown.branchName} · ‘{shown.commit.message}’ · {formatCommitTime(shown.commit.createdAt)}. {info.link ? '공유 링크로 보는 화면입니다. ' : ''}커밋한 내용만 보입니다.{name ? ` 고른 것: ${name}` : ''}</p>
         {levels.length > 1 && (
           <div>
@@ -150,25 +187,57 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
             </select>
           </div>
         )}
+      </div>}
+      {compare && levels.length > 1 && (
+        <div className="notice past compare-level">
+          <label htmlFor="compare-level">층</label>
+          <select id="compare-level" value={levelId} onChange={(e) => { pick(null); setChosenLevel(e.target.value) }}>
+            {levels.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+          </select>
+        </div>
+      )}
       </div>
       <div className="stage">
         <div className="pane plan" hidden={view === '3d'}>
-          <PlanEditor scene={scene} levelId={levelId} selection={selection} onSelect={setSelection} tool={{ type: 'select' }}
-            onExitTool={() => {}} onChange={() => {}} readOnly snap={{ enabled: false }} underlayUrl={getImage} underlayOpacity={0.5} />
+          <PlanEditor key={compare ? 'compare' : 'shown'} scene={scene} levelId={levelId} selection={selection} onSelect={pick} tool={{ type: 'select' }}
+            onExitTool={() => {}} onChange={() => {}} readOnly snap={{ enabled: false }} underlayUrl={getImage} underlayOpacity={0.5}
+            emphasis={compare?.emphasis} ghosts={compare?.ghosts} />
         </div>
         {view === '3d' && (
           <div className="pane">
             <LazyPart what="3D 화면" waiting="3D 화면을 준비하는 중입니다…">
-              <ThreePane scene={scene} levelId={levelId} selection={selection} onSelect={setSelection} view={three}
+              <ThreePane scene={scene} levelId={levelId} selection={selection} onSelect={pick} view={three}
                 onMode={(mode) => three.set({ ...three.get(), mode })} onEmpty={() => {}} tool={{ type: 'select' }} snap={false}
-                onChange={() => {}} onExitTool={() => {}} readOnly />
+                onChange={() => {}} onExitTool={() => {}} readOnly emphasis={compare?.emphasis} ghosts={compare?.ghosts} />
             </LazyPart>
           </div>
         )}
       </div>
+      {compare && (
+        <aside className="side" aria-label="비교 목록">
+          <button type="button" className="sheet-toggle" aria-expanded={sheet} onClick={() => setSheet(!sheet)}>
+            <b>비교 목록</b><span>{sheet ? '닫기' : `달라진 것 ${compare.entries.length}개`}</span>
+          </button>
+          <div className="side-body">
+            <ComparePanel view={compare} selected={compareFocus ?? selection} onSelect={goToEntry} />
+          </div>
+        </aside>
+      )}
+      {dialog === 'compare' && (
+        <CompareSetup api={api} spaceId={spaceId} work={null}
+          initial={compareChoice ?? { before: { type: 'commit', branchId: MAIN_BRANCH, commitId: null }, after: { type: 'commit', branchId: shown.branchId, commitId: shown.commit.id } }}
+          onCompare={(next, choice) => {
+            if (!compare) setBeforeCompare({ level: chosenLevel, view })
+            setCompareChoice(choice)
+            setCompare(next)
+            setSelection(null)
+            setCompareFocus(null)
+            setDialog(null)
+          }} onClose={() => setDialog(null)} />
+      )}
       {dialog === 'history' && (
         <ReadHistory api={api} spaceId={spaceId} branches={branches} viewing={shown.commit.id}
-          onPick={(commit, branch) => { setDialog(null); void show(commit.id, branch.name) }} onClose={() => setDialog(null)} />
+          onPick={(commit, branch) => { setDialog(null); void show(commit.id, branch.id, branch.name) }} onClose={() => setDialog(null)} />
       )}
       {dialog === 'memos' && (
         <Modal title={`‘${info.name}’ 메모`} className="panel memos" onClose={() => setDialog(null)} actions={<button type="button" onClick={() => setDialog(null)}>닫기</button>}>

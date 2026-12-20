@@ -9,8 +9,10 @@ import { formatTime } from './time.ts'
 const SHOWN = 6
 
 /** 에이전트가 이 집에서 바꾼 것. 새것이 위에 온다. 이름과 설명은 에이전트가 정한 글이라 글자로만 보여준다. */
-export default function AgentChanges({ session, snapshot, status, needs, onShow, onSettings }: {
+export default function AgentChanges({ session, snapshot, status, needs, onShow, onSettings, readOnly = false }: {
   session: HomeSession
+  /** 비교 중에는 이 집을 고치는 단추를 감춘다. */
+  readOnly?: boolean
   snapshot: SessionSnapshot
   status: string
   needs: boolean
@@ -38,6 +40,7 @@ export default function AgentChanges({ session, snapshot, status, needs, onShow,
             <Change change={change} scene={scene} onShow={onShow} />
             {unsaved.has(change.id) && <p className="agent-unsaved">아직 저장하지 못했습니다</p>}
             {change.undone ? <p className="agent-undone">{change.undoneBy === undefined ? '내가 되돌렸습니다' : <><bdi>{plainText(change.undoneBy)}</bdi>: 되돌렸습니다</>}</p>
+              : readOnly ? null
               : change.id === agentLast?.id ? <button type="button" className="agent-undo" onClick={session.undo}>이 묶음 되돌리기</button>
               : change.title && change.title.to === title && <button type="button" className="agent-undo" onClick={() => session.rename(change.title!.from)}>이전 이름으로</button>}
           </li>

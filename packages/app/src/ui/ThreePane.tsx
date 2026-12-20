@@ -2,7 +2,7 @@ import { Minimap } from '@home-renderer/editor-2d'
 import {
   DEFAULT_EYE_HEIGHT, SceneView, type BodyGhost, type MovingBody, type PresenceMark, type SceneTool, type SceneViewHandle, type ViewMode,
 } from '@home-renderer/renderer-3d'
-import type { Change, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
+import type { Change, Emphasis, EmphasisGhost, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
 import { useRef, useState } from 'react'
 import { useStore, type Store } from '../state/store.ts'
 
@@ -16,15 +16,17 @@ export interface ThreeState {
  * 화면을 닫았다 열어도 보던 곳에서 이어진다.
  */
 export default function ThreePane({
-  scene, levelId, selection, onSelect, view, onMode, onEmpty, tool, snap, onChange, onExitTool, readOnly = false, onMoving, ghosts, marks,
+  scene, levelId, selection, onSelect, view, onMode, onEmpty, tool, snap, onChange, onExitTool, readOnly = false, onMoving, ghosts, marks, emphasis,
 }: {
   scene: Scene
   /** 보기만 한다(서버 집에서 고칠 수 없게 되었을 때). */
   readOnly?: boolean
   /** 끄는 동안의 자리(다른 사람에게 보낸다) */
   onMoving?: ((bodies: MovingBody[]) => void) | undefined
-  /** 다른 사람이 끄는 중인 물체 */
-  ghosts?: readonly BodyGhost[] | undefined
+  /** 다른 사람이 끄는 중인 물체, 비교의 지운 것과 옮기기 전 자리 */
+  ghosts?: readonly (BodyGhost | EmphasisGhost)[] | undefined
+  /** 비교 색(M5-7). 재질은 바꾸지 않고 덧그린다. */
+  emphasis?: readonly Emphasis[] | undefined
   /** 다른 사람의 선택 */
   marks?: readonly PresenceMark[] | undefined
   /** 놓기 도구. 평면도와 같은 것을 넘긴다. */
@@ -49,7 +51,7 @@ export default function ThreePane({
     <div className="three">
       <SceneView ref={handle} scene={scene} levelId={levelId} mode={mode} viewpoint={viewpoint} selection={selection} onSelect={onSelect}
         tool={tool} snap={{ enabled: snap }} onChange={(changes, { label }) => onChange(changes, label)} onExitTool={onExitTool}
-        readOnly={readOnly} {...(onMoving && { onMoving })} {...(ghosts && { ghosts })} {...(marks && { marks })}
+        readOnly={readOnly} {...(onMoving && { onMoving })} {...(ghosts && { ghosts })} {...(marks && { marks })} {...(emphasis && { emphasis })}
         // 받은 값을 고치지 않고 돌려준다. 달라지면 새 시점으로 보고 다시 움직인다.
         onViewpointChange={(next) => view.set({ ...view.get(), viewpoint: next })} />
       <div className="three-bar" role="group" aria-label="3D 보기 방법">

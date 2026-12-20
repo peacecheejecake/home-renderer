@@ -117,6 +117,17 @@ export async function listHomes(documents: DocumentStore): Promise<HomeSummary[]
   return homes.filter((home) => home !== null)
 }
 
+/**
+ * 지금 장면을 새 집(사본)으로 저장하고 그 id를 돌려준다(M5-7). 요소 id를 그대로 두므로 두 집을 비교할 수 있다.
+ * 이미지는 같은 저장소의 것을 함께 쓴다(정리는 모든 문서의 참조를 보고 한다). 에이전트 기록은 원래 집의 것이라 옮기지 않는다.
+ */
+export async function saveCopy(documents: DocumentStore, home: Pick<Home, 'title' | 'scene'>): Promise<{ id: string; title: string }> {
+  const id = createId()
+  const title = copyTitle(home.title)
+  await documents.save(documentName(id), toDocument({ title, scene: home.scene }), null)
+  return { id, title }
+}
+
 /** 열지 않은 집의 이름을 바꾼다. 읽고 저장하는 사이에 에이전트가 같은 집을 고치면 그 변경을 덮어쓰므로 차례를 지킨다. */
 export const renameHome = (documents: DocumentStore, id: string, title: string): Promise<void> => inTurn(async () => {
   const stored = await documents.load(documentName(id))

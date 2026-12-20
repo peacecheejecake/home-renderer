@@ -478,6 +478,25 @@ details.in-app summary, details.trash summary { cursor: pointer; min-height: 36p
 .memos-page h1 { font-size: 24px; }
 .read-view { grid-template-columns: 0 minmax(0, 1fr) 0; }
 .read-view .notice.past select { width: auto; }
+.read-view[data-compare] { grid-template-columns: 0 minmax(0, 1fr) 320px; }
+.compare-level { gap: 8px; }
+.compare-level label { font-size: 13.5px; }
+
+/* 비교(M5-7) */
+.compare-setup .compare-points { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; align-items: start; }
+.compare-point { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0; min-width: 0; }
+.compare-point legend { font-weight: 600; padding: 0 4px; }
+.compare-setup .hint, .compare-setup p { margin-bottom: 10px; }
+.compare-panel { display: grid; gap: 10px; }
+.compare-panel > h2 { font-size: 18px; }
+.compare-sides { font-size: 13.5px; line-height: 1.6; overflow-wrap: anywhere; }
+.compare-sides span { display: inline-block; min-width: 2.5em; color: var(--soft); }
+.compare-unrelated { color: var(--danger); }
+.compare-legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; font-size: 13px; }
+.compare-legend li::before { content: ''; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+.compare-legend [data-tone='added']::before { background: #15803d; }
+.compare-legend [data-tone='moved']::before { background: #c2410c; }
+.compare-legend [data-tone='removed']::before { background: #b91c1c; opacity: 0.6; }
 @media (max-width: 800px) and (min-height: 481px), (max-width: 560px) {
   .editor-notices, .live-notices { order: 1; }
   .modal.panel { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); }

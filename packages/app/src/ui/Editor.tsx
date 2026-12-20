@@ -3,7 +3,7 @@ import type { FilePicker } from '@home-renderer/platform'
 import { itemFromVersion, LibraryError } from '@home-renderer/furniture'
 import { useLibrary } from '@home-renderer/furniture/ui'
 import {
-  createId, findEntity, updateEntity, validateScene, type Change, type ElementRef, type FurnitureVersion, type Selection,
+  createId, findEntity, updateEntity, validateScene, type Change, type ElementRef, type FurnitureVersion, type Scene, type SceneDiffEntry, type Selection,
 } from '@home-renderer/scene-core'
 import { placeOf } from '@home-renderer/mcp'
 import type { MemoNavigation, MemoStore } from '@home-renderer/memo/core'
@@ -14,7 +14,8 @@ import type { HomeLibrary, OpenHome, Workspace } from '../state/desk.ts'
 import { errorMessage } from '../state/errors.ts'
 import { guideSteps, placeUnderlay, type GuideStep } from '../state/guide.ts'
 import { uncertainEmphasis } from '../state/ai/uncertain.ts'
-import { MAX_TITLE } from '../state/homes.ts'
+import { MAX_TITLE, saveCopy } from '../state/homes.ts'
+import { levelOfEntity, sceneOfEntry, type CompareView } from '../state/compare.ts'
 import type { HomeImages } from '../state/images.ts'
 import { newConflicts, placementsUsing, replaceAll } from '../state/library-sync.ts'
 import { elementName, isFurnitureIssue, issueText, type IssueText } from '../state/names.ts'
@@ -33,7 +34,7 @@ import { AgentMenu, useAgentLink } from './Agent.tsx'
 import { AiDialogs, AiFinishedNotices, isAiDialog, type AiDialog } from './Ai.tsx'
 import { FloorplanAiAction } from './FloorplanAi.tsx'
 import { PhotoColorAiAction } from './PhotoColorAi.tsx'
-import { undoAction as undoNotice } from './undo-action.ts'
+import { editLocks, undoAction as undoNotice } from './undo-action.ts'
 import { surfaceName, type Surface } from './ColorSection.tsx'
 import { NumberField } from './fields.tsx'
 import { DialogGuard } from './DialogGuard.tsx'
@@ -41,6 +42,7 @@ import { FurnitureDialog, type FurnitureTask, type PlaceRequest } from './Furnit
 import { Guard } from './Guard.tsx'
 import { Guide, type GuideActions } from './Guide.tsx'
 import { HistoryDialog, PastBanner, type PastView } from './History.tsx'
+import { CompareBanner, ComparePanel, CompareSetup, LocalCompareSetup, type CompareChoice } from './Compare.tsx'
 import { Icon } from './icons.tsx'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { LicensesDialog } from './Licenses.tsx'
@@ -72,7 +74,7 @@ type Dialog =
   | { type: 'licenses' }
   | { type: 'furniture'; task: FurnitureTask }
   | { type: 'capture'; screen: { width: number; height: number } }
-  | { type: 'history' | 'share' | 'memos' | 'tokens' | 'batches' | 'trash' }
+  | { type: 'history' | 'share' | 'memos' | 'tokens' | 'batches' | 'trash' | 'compare' }
   | AiDialog
   | null
 
@@ -133,11 +135,28 @@ export function Editor({
    * 과거 시점에서 고른 것은 지금 장면의 선택과 따로 둔다. 지금 장면에 없는 요소일 수 있다.
    */
   const [past, setPast] = useState<PastView | null>(null)
+  /**
+   * 비교(VC-5, M5-7). 연 때의 두 장면을 쥐고 이후 장면을 그리며 달라진 곳을 색으로 보인다.
+   * 과거 시점처럼 지금 장면의 선택과 따로 고르고, 닫으면 열기 전의 시점(층, 보기, 과거 시점)으로 돌아간다.
+   */
+  const [compare, setCompare] = useState<CompareView | null>(null)
+  /** 비교 고르기 창에서 지난번에 고른 것. 다시 열면 그대로 보인다. */
+  const [compareChoice, setCompareChoice] = useState<CompareChoice | null>(null)
   const [pastSelection, setPastSelection] = useState<Selection>(null)
-  const scene = past?.scene ?? snapshot.scene
-  const selection = past ? (pastSelection && findEntity(past.scene, pastSelection.kind, pastSelection.id) ? pastSelection : null) : snapshot.selection
-  /** 끊겼거나 권한이 없거나(M3-14) 과거 시점이면 고칠 수 없다. 속성 창, 단축키, 도구를 모두 막는다. */
-  const readOnly = (liveState !== undefined && !liveState.canEdit) || past !== null
+  /** 비교 목록에서 고른 지운 요소. 이후 장면에 없어 선택할 수 없으므로 목록에서만 눌린 상태로 보인다. */
+  const [compareFocus, setCompareFocus] = useState<ElementRef | null>(null)
+  const frozenScene: Scene | null = compare?.after ?? past?.scene ?? null
+  const scene = frozenScene ?? snapshot.scene
+  const selection = frozenScene ? (pastSelection && findEntity(frozenScene, pastSelection.kind, pastSelection.id) ? pastSelection : null) : snapshot.selection
+  /** 끊겼거나 권한이 없거나(M3-14) 과거 시점이거나 비교 중이면 고칠 수 없다. 속성 창, 단축키, 도구를 모두 막는다. */
+  const readOnly = (liveState !== undefined && !liveState.canEdit) || frozenScene !== null
+  // 잠그기 전에 뜬 알림의 '실행 취소'도 잠긴 동안에는 통하지 않게 한다.
+  const frozenNow = useRef(false)
+  frozenNow.current = frozenScene !== null
+  useEffect(() => {
+    editLocks.set(session, () => frozenNow.current)
+    return () => { editLocks.delete(session) }
+  }, [session])
   // 이 기기의 집은 로그인 상태와 관계없다. 로그인 확인이 끝날 때 편집 화면을 다시 그리지 않게 서버 집에서만 구독한다.
   const account = useStore((live && server?.account) || NO_ACCOUNT)
   const userId = account.status === 'signedIn' ? account.user.id : null
@@ -175,6 +194,7 @@ export function Editor({
   const [dialog, setDialog] = useState<Dialog>(null)
   // 권한이 회수되면 열려 있던 창(이미지·PDF 저장, 가구, 사진 등)도 닫는다. 라이선스 창만 장면과 무관하다.
   if (sealed && dialog && dialog.type !== 'licenses') setDialog(null)
+  if (sealed && compare) setCompare(null)
   const [skipped, setSkipped] = useState<readonly GuideStep[]>([])
   const [photoProgress, setPhotoProgress] = useState<string | null>(null)
   const plan = useRef<PlanEditorHandle>(null)
@@ -193,7 +213,8 @@ export function Editor({
     return null
   }
   const select = (next: Selection) => {
-    if (past) setPastSelection(next)
+    setCompareFocus(null)
+    if (frozenScene) setPastSelection(next)
     else session.select(next)
     if (!next) setSheet(false)
   }
@@ -206,6 +227,62 @@ export function Editor({
     select(target)
     // 확대해 둔 화면 밖에 있으면 선택해도 보이지 않는다.
     plan.current?.fitAll()
+  }
+  // ── 비교 ──
+  /** 비교를 열기 전의 시점. 닫으면 여기로 돌아간다(M5-7 기준 3). */
+  const beforeCompare = useRef<{ past: PastView | null; pastSelection: Selection; level: string; view: View } | null>(null)
+  const openCompare = (next: CompareView) => {
+    if (!compare) beforeCompare.current = { past, pastSelection, level: chosenLevel, view: chosenView }
+    setCompare(next)
+    setPastSelection(null)
+    setCompareFocus(null)
+    setTool({ type: 'select' })
+    setDialog(null)
+    setSheet(false)
+    requestAnimationFrame(() => plan.current?.fitAll())
+  }
+  const closeCompare = () => {
+    const back = beforeCompare.current
+    beforeCompare.current = null
+    setCompare(null)
+    setCompareFocus(null)
+    setPast(back?.past ?? null)
+    setPastSelection(back?.pastSelection ?? null)
+    if (back) {
+      setChosenLevel(back.level)
+      setView(back.view)
+    }
+    setSheet(false)
+    requestAnimationFrame(() => plan.current?.fitAll())
+  }
+  /** 비교 목록에서 누른 항목으로 간다: 그 요소의 층을 열고 2D에서 고른다. 지운 것은 옛 자리의 유령이 있는 층으로 간다. */
+  const goToEntry = (entry: SceneDiffEntry) => {
+    if (!compare) return
+    const at = sceneOfEntry(compare, entry)
+    const target = { kind: entry.kind, id: entry.id } as ElementRef
+    const level = levelOfEntity(at, target)
+    if (level && findEntity(compare.after, 'levels', level)) setChosenLevel(level)
+    setTool({ type: 'select' })
+    if (entry.type === 'removed' || !findEntity(compare.after, entry.kind, entry.id) || entry.kind === 'levels' || entry.kind === 'furnitureVersions') {
+      setPastSelection(null)
+      setCompareFocus(target)
+    } else {
+      setPastSelection(target)
+      setCompareFocus(null)
+    }
+    if (chosenView === '3d') setView('plan')
+    setSheet(false)
+    requestAnimationFrame(() => plan.current?.fitAll())
+  }
+  /** 이 기기의 집의 지금 상태를 사본으로 남긴다. 요소 id가 같아 나중에 이 집과 비교할 수 있다. 이 집은 계속 연다. */
+  const makeCopy = async () => {
+    try {
+      const { scene: now, title: name } = session.getSnapshot()
+      const copy = await saveCopy(workspace.platform.documents, { title: name, scene: now })
+      notify(`‘${copy.title}’을(를) 만들었습니다. 메뉴의 ‘비교’로 이 집과 견줄 수 있습니다.`, { action: { label: '사본 열기', run: () => { location.hash = routeOf(copy.id) } } })
+    } catch (error) {
+      notifyError(error)
+    }
   }
   useLive(live, { levelId, selection, show, lifecycle: workspace.platform.lifecycle })
   // AI 작업(M4-5). 서버 집은 공간, 이 기기의 집은 집 id로 작업을 나눈다.
@@ -418,6 +495,7 @@ export function Editor({
   const goToMemo = (navigation: MemoNavigation) => {
     setDialog(null)
     setPast(null)
+    setCompare(null)
     const now = session.getSnapshot().scene
     const { target } = navigation.memo
     const found = target.kind === 'home' ? null : placeOf(now, target)
@@ -509,7 +587,7 @@ export function Editor({
       <header className="top">
         <button type="button" className="icon" aria-label="내 집 목록으로" title="내 집 목록으로" onClick={onLeave}><Icon name="back" /></button>
         <TitleInput title={title} onRename={session.rename} readOnly={readOnly}
-          hint={past ? '과거 시점에서는 이름을 바꿀 수 없습니다' : readOnly ? '지금은 이 집을 고칠 수 없어 이름도 바꿀 수 없습니다' : undefined} />
+          hint={compare ? '비교하는 동안에는 이름을 바꿀 수 없습니다' : past ? '과거 시점에서는 이름을 바꿀 수 없습니다' : readOnly ? '지금은 이 집을 고칠 수 없어 이름도 바꿀 수 없습니다' : undefined} />
         {!sealed && <div className="segments views" role="group" aria-label="보기">
           <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>평면도</button>
           {wide && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
@@ -547,7 +625,7 @@ export function Editor({
         {!sealed && <button type="button" className="furniture-open" aria-label="가구" title="가구를 등록하고 골라 놓습니다" disabled={readOnly} onClick={() => openFurniture({ type: 'place' })}>
           <Icon name="furniture" /><span>가구</span>
         </button>}
-        {!live && <AgentMenu session={session} snapshot={snapshot} onShow={show} />}
+        {!live && <AgentMenu session={session} snapshot={snapshot} onShow={show} readOnly={frozenScene !== null} />}
         {!sealed && <>
         <button type="button" className="icon undo" aria-label="실행 취소" title={undo ? `실행 취소: ${undo}` : '실행 취소'} disabled={!undo || readOnly} onClick={session.undo}><Icon name="undo" /></button>
         <button type="button" className="icon" aria-label="다시 실행" title={redo ? `다시 실행: ${redo}` : '다시 실행'} disabled={!redo || readOnly} onClick={session.redo}><Icon name="redo" /></button>
@@ -556,6 +634,8 @@ export function Editor({
           {(close) => (
             <>
               {live && server && !sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'history' }) }}>이력: 커밋, 브랜치, 되돌리기</button>}
+              {!sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'compare' }) }}>{live ? '비교: 두 시점의 차이' : '비교: 이 집과 사본'}</button>}
+              {!live && <button type="button" onClick={() => { close(); void makeCopy() }}>사본 만들기</button>}
               {live && server && role === 'owner' && !sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'share' }) }}>공유: 링크와 구성원</button>}
               {!sealed && (!live || role !== 'reader') && <button type="button" onClick={() => { close(); setDialog({ type: 'memos' }) }}>메모</button>}
               {live && server && !sealed && role !== 'reader' && <button type="button" onClick={() => { close(); setDialog({ type: 'batches' }) }}>에이전트가 바꾼 것</button>}
@@ -584,7 +664,8 @@ export function Editor({
         <LiveNotices live={liveState} controls={live} title={title} saver={workspace.platform.saver} onLeave={onLeave} onSignIn={onSignIn}
           onOpenBranch={onOpenBranch && ((branchId) => onOpenBranch(live.spaceId, branchId))} />
       )}
-      {past && <PastBanner past={past} onClose={() => { setPast(null); setPastSelection(null) }} onHistory={() => setDialog({ type: 'history' })} />}
+      {compare ? <CompareBanner view={compare} onChange={() => setDialog({ type: 'compare' })} onClose={closeCompare} />
+        : past && <PastBanner past={past} onClose={() => { setPast(null); setPastSelection(null) }} onHistory={() => setDialog({ type: 'history' })} />}
       </div>
 
       {live && liveState?.status === 'forbidden' ? (
@@ -597,9 +678,10 @@ export function Editor({
           {underlay && underlayUrl === undefined ? <p className="part-message" role="status">평면도를 불러오는 중입니다…</p> : (
             <PlanEditor ref={plan} scene={scene} levelId={levelId} selection={selection} onSelect={select}
               tool={tool.type === 'wall' ? { type: 'wall', thickness } : tool} onExitTool={() => setTool({ type: 'select' })} detailsShown={sheet && sheetLayout}
-              onChange={(changes, { label }) => onArrange(changes, label)} readOnly={readOnly} onMoving={sendMoving} ghosts={live ? presence.ghosts : undefined}
-              snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity} emphasis={uncertain.length > 0 ? uncertain : undefined}>
-              {live && <PresenceLayer marks={presence.plan} onCursor={(point) => live.client.presence.setLocal({ cursor: point })} />}
+              onChange={(changes, { label }) => onArrange(changes, label)} readOnly={readOnly} onMoving={sendMoving} ghosts={compare ? compare.ghosts : live ? presence.ghosts : undefined}
+              snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity}
+              emphasis={compare ? compare.emphasis : uncertain.length > 0 ? uncertain : undefined}>
+              {live && !compare && <PresenceLayer marks={presence.plan} onCursor={(point) => live.client.presence.setLocal({ cursor: point })} />}
             </PlanEditor>
           )}
           {underlay && underlayUrl === null && (
@@ -615,7 +697,8 @@ export function Editor({
               <ThreePane scene={scene} levelId={levelId} selection={selection} onSelect={select} view={three} onMode={setMode}
                 onEmpty={() => chooseTool({ type: 'wall' })} tool={tool.type === 'place' ? tool : { type: 'select' }} snap={snap}
                 onChange={onArrange} onExitTool={() => setTool({ type: 'select' })}
-                readOnly={readOnly} onMoving={sendMoving} ghosts={live ? presence.ghosts : undefined} marks={live ? presence.three : undefined} />
+                readOnly={readOnly} onMoving={sendMoving} ghosts={compare ? compare.ghosts : live ? presence.ghosts : undefined}
+                marks={live && !compare ? presence.three : undefined} emphasis={compare?.emphasis} />
             </LazyPart>
           </div>
         )}
@@ -632,15 +715,18 @@ export function Editor({
       <aside className="side" aria-label="속성과 안내">
         {/* 좁은 화면에서는 이 줄만 보이고, 누르면 아래에서 펼쳐진다. */}
         <button type="button" className="sheet-toggle" aria-expanded={sheet} onClick={() => setSheet(!sheet)}>
-          <b>{name ?? '층 설정'}</b><span>{sheet ? '닫기' : name ? '이름·크기·색 고치기' : '천장 높이'}</span>
+          {compare ? <><b>비교 목록</b><span>{sheet ? '닫기' : `달라진 것 ${compare.entries.length}개`}</span></>
+            : <><b>{name ?? '층 설정'}</b><span>{sheet ? '닫기' : name ? '이름·크기·색 고치기' : '천장 높이'}</span></>}
         </button>
         {guideCard}
         {wallOptions && <div className="wall-options">{wallOptions}</div>}
         {/* 고칠 수 없으면 속성을 보기만 한다(M3-14에서 넘어온 것: 브랜치가 지워졌거나 새 버전이 필요할 때도). 층 고르기와 사진 보기는 된다. */}
         <div className="side-body">
           {/* 다른 것을 고르면 새로 그린다. */}
-          <Guard key={selection ? `${selection.kind}:${selection.id}` : levelId} what="속성">
-          {selection ? (
+          <Guard key={compare ? 'compare' : selection ? `${selection.kind}:${selection.id}` : levelId} what={compare ? '비교 목록' : '속성'}>
+          {compare ? (
+            <ComparePanel view={compare} selected={compareFocus ?? selection} onSelect={goToEntry} />
+          ) : selection ? (
             <>
               <h2>{name}</h2>
               <Properties furniture={furniture} scene={scene} levelId={levelId} selection={selection} apply={apply} images={images} photoProgress={photoProgress}
@@ -718,8 +804,13 @@ export function Editor({
             }} />
         )}
         {dialog?.type === 'history' && live && liveState && server && (
-          <HistoryDialog api={server.api} live={live} liveState={liveState} role={role} viewing={past?.commit.id ?? null}
+          <HistoryDialog api={server.api} live={live} liveState={liveState} role={role} viewing={past?.commit.id ?? null} comparing={compare !== null}
             onView={(next) => {
+              // 과거 시점을 열면 비교는 닫는다. 비교를 닫을 때 돌아갈 곳도 그 과거 시점이 된다.
+              if (next) {
+                setCompare(null)
+                beforeCompare.current = null
+              }
               setPast(next)
               setPastSelection(null)
               setTool({ type: 'select' })
@@ -731,16 +822,25 @@ export function Editor({
               onOpenBranch?.(live.spaceId, branchId)
             }} onClose={() => setDialog(null)} />
         )}
+        {dialog?.type === 'compare' && (live && server ? (
+          <CompareSetup api={server.api} spaceId={live.spaceId} initial={compareChoice}
+            // 작업본은 편집할 수 있는 사람만 고른다(계획 2.4). 고르는 때의 장면을 쥐므로 그 뒤의 편집은 비교에 들지 않는다.
+            work={role !== 'reader' ? { branchId: live.branchId, scene: () => session.getSnapshot().scene } : null}
+            onCompare={(view, choice) => { setCompareChoice(choice); openCompare(view) }} onClose={() => setDialog(null)} />
+        ) : !live && (
+          <LocalCompareSetup documents={workspace.platform.documents} homeId={snapshot.id} title={title} scene={() => session.getSnapshot().scene}
+            onCompare={openCompare} onClose={() => setDialog(null)} />
+        ))}
         {dialog?.type === 'share' && live && server && (
           <ShareDialog api={server.api} spaceId={live.spaceId} title={title} me={userId} onClose={() => setDialog(null)} />
         )}
         {dialog?.type === 'memos' && (
-          <MemoDialog store={memoStore} homeId={live ? live.spaceId : snapshot.id} title={title} scene={scene} selection={past ? null : selection}
-            permissions={live ? memoPermissions(userId, role) : undefined} canWrite={!past && (!live || (role !== 'reader' && liveState?.status !== 'forbidden'))}
+          <MemoDialog store={memoStore} homeId={live ? live.spaceId : snapshot.id} title={title} scene={scene} selection={frozenScene ? null : selection}
+            permissions={live ? memoPermissions(userId, role) : undefined} canWrite={!frozenScene && (!live || (role !== 'reader' && liveState?.status !== 'forbidden'))}
             onNavigate={goToMemo} onClose={() => setDialog(null)} />
         )}
         {dialog?.type === 'batches' && live && server && (
-          <AgentBatchesDialog api={server.api} spaceId={live.spaceId} branchId={live.branchId} me={userId} role={role} onClose={() => setDialog(null)} />
+          <AgentBatchesDialog api={server.api} spaceId={live.spaceId} branchId={live.branchId} me={userId} role={role} frozen={frozenScene !== null} onClose={() => setDialog(null)} />
         )}
         {dialog?.type === 'tokens' && live && server && (
           <AgentTokensDialog api={server.api} homes={{ [live.spaceId]: title }} currentSpaceId={live.spaceId} onClose={() => setDialog(null)} />
