@@ -78,6 +78,12 @@ describe('병합 미리보기와 적용(M5-6 기준 1, 2)', () => {
       outcome: { removedWithParent: [], dropped: [], replace: false, check: { structural: [], review: [] } },
     })
     expect(seen.data.outcome.diff).toEqual([{ kind: 'walls', id: 'b1', type: 'added', fields: [], provenanceOnly: [] }])
+    // 화면이 그릴 장면(M5-8): 받는 쪽 작업본(커밋하지 않은 m1 포함), 보내는 커밋, 결과
+    const wallsOf = (scene: Scene) => Object.keys(scene.walls).sort()
+    expect(wallsOf(seen.data.scenes.ours)).toEqual(['m1', 'w1'])
+    expect(sameScene(seen.data.scenes.ours, await t.working())).toBe(true)
+    expect(sameScene(seen.data.scenes.theirs, await storedScene(branchHead.id))).toBe(true)
+    expect(wallsOf(seen.data.scenes.result)).toEqual(['b1', 'm1', 'w1'])
     // 보내는 쪽의 커밋하지 않은 편집은 병합에 들지 않고 수만 보인다.
     await edit(branchTab, [putWall('b2', 9000)])
     expect((await preview(t.f.writer, { source: { branchId } })).data).toMatchObject({ sourceUncommitted: 1 })

@@ -87,6 +87,8 @@ function Demo() {
   const [merged, setMerged] = useState<Scene | null>(null)
   // 시험용: 앱이 지난 결과를 잠깐 넘기는 경우를 흉내 낸다(고를 것이 남아도 마지막 결과를 그대로 준다).
   const [sticky, setSticky] = useState(false)
+  /** 서버가 시간 안에 검사하지 못한 것처럼(check: null) 결과를 준다(M5-8) */
+  const [unchecked, setUnchecked] = useState(false)
   const [lastOutcome, setLastOutcome] = useState<Ready['outcome']>(null)
   useEffect(() => { if (preview?.outcome) setLastOutcome(preview.outcome) }, [preview])
 
@@ -131,6 +133,8 @@ function Demo() {
     stickyOutcome: () => setSticky(true),
     /** 삭제 충돌의 지정을 뺀다. 병합 창이 기본(살리기)을 채워 보내는지 본다 */
     dropDeleteChoices: () => setChoices((list) => list.filter((c) => !c.key.startsWith('delete:'))),
+    /** 검사하지 못한 결과와 큰 병합 알림을 준다(M5-8) */
+    uncheckedOutcome: () => setUnchecked(true),
   }
 
   const sourceName = '거실 안'
@@ -157,9 +161,17 @@ function Demo() {
           {open && preview && !merged && (
             <MergePanel key={`${scenario}`} targetName={MAIN_BRANCH} sourceName={sourceName} ours={working} theirs={preview.theirs}
               conflicts={preview.plan.conflicts} choices={choices} onChoicesChange={setChoices}
-              outcome={sticky ? preview.outcome ?? lastOutcome : pending ? null : preview.outcome} pending={sticky ? false : pending}
+              outcome={(() => {
+                const shown = sticky ? preview.outcome ?? lastOutcome : pending ? null : preview.outcome
+                return shown && unchecked ? { ...shown, check: null } : shown
+              })()} pending={sticky ? false : pending}
+              notices={unchecked ? ['바뀌는 것이 많아 main 작업본을 통째로 바꿉니다.'] : []}
               sourceUncommitted={uncommitted} onCommitSource={() => { setUncommitted(0); setNotice(`${sourceName}을(를) 커밋했다고 칩니다`) }}
               onSelectEntity={select}
+              // 항목이 하나면 그 요소를 고르고(onSelectEntity와 같다), 여럿이면 넘겨받은 항목을 모두 적는다.
+              onShowConflict={(c) => c.items.length === 1
+                ? select({ kind: c.items[0]!.kind, id: c.items[0]!.id })
+                : setNotice(`자리: ${c.items.length}곳 (${c.items.map((i) => `${i.kind}:${i.id}`).join(', ')})`)}
               onSelectIssue={(issue) => {
                 const target = issue.targets[0]
                 if (target) setSelected(target)

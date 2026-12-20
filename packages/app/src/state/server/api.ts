@@ -1,5 +1,6 @@
 import type { ProductImportResult } from '@home-renderer/furniture'
-import type { Branch, Commit, CommitPage } from '@home-renderer/history/core'
+import type { Branch, Commit, CommitPage, MergeCheck, MergeChoice, MergeConflict, MergeNote } from '@home-renderer/history/core'
+import type { Kind, Scene, SceneDiffEntry } from '@home-renderer/scene-core'
 import type { ShareOptions } from '@home-renderer/sharing'
 
 /**
@@ -205,6 +206,21 @@ export class ServerApi {
     return await this.call('POST', `${branch(spaceId, branchId)}/revert`, { json: { target, expectedHead, requestId } }) as unknown as RevertResult
   }
 
+  // ---- 병합(M5-6, M5-8). target이 받는 브랜치다.
+
+  /** 병합 미리보기. 이미 병합되었으면 merged, 공통 조상이 없으면 unrelated */
+  async previewMerge(spaceId: string, target: string, input: { source: { branchId: string; commitId?: string }; choices?: readonly MergeChoice[] }): Promise<MergePreview> {
+    return await this.call('POST', `${branch(spaceId, target)}/merge/preview`, { json: input }) as unknown as MergePreview
+  }
+
+  /**
+   * 병합한다. 확인한 뒤 받는 브랜치가 바뀌었거나 지정이 지금 계산과 맞지 않으면 ServerError(409 CONFLICT,
+   * data.reason은 'head' | 'choices', data.preview에 새 미리보기). 계산이 밀리면 503(BUSY, TIMEOUT), 본문 자리가 없으면 429다.
+   */
+  async merge(spaceId: string, target: string, input: MergeInput): Promise<MergeResult> {
+    return await this.call('POST', `${branch(spaceId, target)}/merge`, { json: input }) as unknown as MergeResult
+  }
+
   // ---- 공유(M3-11)
 
   async links(spaceId: string): Promise<ShareLinkInfo[]> {
@@ -366,6 +382,54 @@ export type CommitWorkResult =
   | { status: 'created'; commit: Commit; branch: Branch; recalled: true }
 
 export interface RevertTarget { commitId: string; branchId: string }
+
+/** 서버 병합 미리보기(server history/service.ts의 MergePreview와 같은 모양) */
+export type MergePreview =
+  | { status: 'merged'; branch: Branch; sourceHead: string }
+  | { status: 'unrelated'; branch: Branch; sourceHead: string }
+  | MergePreviewReady
+
+export interface MergePreviewReady {
+  status: 'ready'
+  /** 받는 브랜치. 적용할 때 head를 expectedHead로 보낸다 */
+  branch: Branch
+  source: Pick<Branch, 'id' | 'name'>
+  /** 병합할 커밋. 적용할 때 그대로 보낸다 */
+  sourceHead: string
+  bases: string[]
+  virtualBase: boolean
+  conflicts: MergeConflict[]
+  notes: MergeNote[]
+  stale: string[]
+  missing: string[]
+  outcome: null | {
+    diff: SceneDiffEntry[]
+    removedWithParent: { kind: Kind; id: string }[]
+    dropped: { kind: Kind; id: string }[]
+    /** 시간 안에 검사하지 못했으면 null */
+    check: MergeCheck | null
+    /** 작업본을 통째로 바꾼다. 다른 사람의 아직 확정되지 않은 편집이 '보낼 수 없음'이 될 수 있다 */
+    replace: boolean
+  }
+  /** 보내는 브랜치의 커밋하지 않은 편집이 닿은 요소 수. 마지막 커밋을 병합하는 게 아니면 null */
+  sourceUncommitted: number | null
+  seq: number
+  epoch: number
+  scenes: { ours: Scene; theirs: Scene; result: Scene | null }
+}
+
+export interface MergeInput {
+  source: { branchId: string }
+  sourceHead: string
+  expectedHead: string | null
+  choices: readonly MergeChoice[]
+  message?: string
+  requestId: string
+}
+
+export type MergeResult =
+  | { status: 'merged'; branch: Branch }
+  | { status: 'done'; branch: Branch; commit: Commit; replaced?: boolean; seq?: number; epoch?: number; recalled?: true }
 
 export interface RevertPreview {
   branch: Branch

@@ -4,7 +4,7 @@ import { applyChanges, findEntity, removeEntity, splitLine, updateEntity, type S
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ServerApi } from '../src/state/server/api.ts'
-import { ServerHomeSession } from '../src/state/server/live-session.ts'
+import { ServerHomeSession, type ServerSessionOptions } from '../src/state/server/live-session.ts'
 import { conflictTarget, describeEvent, statusLabel, upcomingText, type LiveNotice } from '../src/state/server/live-text.ts'
 import { forgetSpaceScenes, liveTransport, CLOSE_FORBIDDEN } from '../src/state/server/open-server.ts'
 import { routeKey, serverRoute, serverRouteOf } from '../src/state/route.ts'
@@ -37,7 +37,7 @@ function world(scene: Scene = homeScene) {
   const sessions: ServerHomeSession[] = []
 
   /** 한 사람의 브라우저 하나에서 연다. */
-  const open = async (userId: string) => {
+  const open = async (userId: string, extra: Partial<ServerSessionOptions> = {}) => {
     const store = new MemoryPendingStore()
     const hub = new MemoryTabHub()
     const endpoints: Endpoint[] = []
@@ -57,7 +57,7 @@ function world(scene: Scene = homeScene) {
       client, spaceId: 'space', branchId: 'main', title: '우리 집', role: 'writer',
       images: new ServerImages(new ServerApi({ fetch: async () => Response.json({ images: {} }) }), 'space'),
       openBranch: connect, attach: async (ids) => [...ids], checkSignedIn: async () => true, now: () => clock.now(), moveWaitMs: 2000,
-      forgetScenes: () => forgetSpaceScenes(store, 'space'),
+      forgetScenes: () => forgetSpaceScenes(store, 'space'), ...extra,
     })
     session.live.onNotice((n) => notices.push(n))
     sessions.push(session)
@@ -347,5 +347,57 @@ describe('서버 집 주소와 연결', () => {
     handlers!.message({ type: 'closed', reason: 'FORBIDDEN' })
     handlers!.close({ code: CLOSE_FORBIDDEN })
     expect(again).toEqual([{ type: 'closed', reason: 'FORBIDDEN' }, { code: CLOSE_FORBIDDEN }])
+  })
+})
+
+describe('다른 사람의 병합 알림 (M5-8 기준 2)', () => {
+  const merged = (scene: Scene, name: string) => updateEntity(scene, 'rooms', 'room-living', { name })
+
+  it('병합 확정이 오면 화면이 바로 바뀌고, 병합 커밋을 읽어 누가 어느 브랜치를 병합했는지 조사 없이 알린다', async () => {
+    const w = make()
+    const a = await w.open('ann', { latestMerge: async () => ({ commitId: 'c9', by: '밥', from: '거실 안' }) })
+    w.room().runMerge('bob', '병합: 거실 안', merged(w.room().scene, '병합한 거실'))
+    await until(() => a.notices.some((n) => n.text.includes('병합')))
+    expect(roomName(a.session)).toBe('병합한 거실')
+    expect(a.notices.at(-1)).toEqual({ text: '‘거실 안’ 브랜치가 이 브랜치에 병합되었습니다. 화면을 병합한 내용으로 바꿨습니다. 병합한 사람: 밥.' })
+    // 사람 이름 바로 뒤에 받침에 따라 갈리는 조사를 붙이지 않는다.
+    expect(a.notices.at(-1)!.text).not.toMatch(/밥(이|가|은|는|을|를|님)/)
+  })
+
+  it('병합 커밋을 읽지 못하면 확정의 이름으로 알리고, 이 탭이 보낸 병합이면 알리지 않는다', async () => {
+    const w = make()
+    const a = await w.open('ann', { latestMerge: async () => { throw new Error('끊김') } })
+    let mine = true
+    const b = await w.open('bob', { latestMerge: async () => null, mergingHere: () => mine })
+    w.room().runMerge('ann', '병합: 다른 안', merged(w.room().scene, '첫 병합'))
+    await until(() => a.notices.some((n) => n.text.includes('병합')))
+    expect(a.notices.at(-1)!.text).toBe('‘다른 안’ 브랜치가 이 브랜치에 병합되었습니다. 화면을 병합한 내용으로 바꿨습니다.')
+    await until(() => roomName(b.session) === '첫 병합')
+    await new Promise((resolve) => { setTimeout(resolve, 30) })
+    expect(b.notices.filter((n) => n.text.includes('병합'))).toEqual([])
+    mine = false
+    w.room().runMerge('ann', '병합: 다른 안', merged(w.room().scene, '두 번째 병합'))
+    await until(() => b.notices.some((n) => n.text.includes('병합')))
+    // 서버의 다른 묶음(에이전트 묶음 되돌리기 등)은 병합으로 알리지 않는다.
+    const before = a.notices.length
+    w.room().runServer('정리', merged(w.room().scene, '정리'))
+    await until(() => roomName(a.session) === '정리')
+    await new Promise((resolve) => { setTimeout(resolve, 30) })
+    expect(a.notices.slice(before).filter((n) => n.text.includes('병합'))).toEqual([])
+  })
+
+  it('큰 병합으로 작업본이 통째로 바뀌면 되돌리기가 아니라 병합으로 알리고, 마지막 커밋이 병합이 아니면 되돌리기로 알린다', async () => {
+    const w = make()
+    let latest: { commitId: string; by: string | null; from: string | null } | null = { commitId: 'm', by: '밥', from: '큰 안' }
+    const a = await w.open('ann', { latestMerge: async () => latest })
+    w.room().reset(applyChanges(homeScene, merged(homeScene, '큰 병합')))
+    await until(() => a.notices.length > 0)
+    expect(roomName(a.session)).toBe('큰 병합')
+    expect(a.notices.at(-1)!.text).toContain('‘큰 안’ 브랜치가 이 브랜치에 병합되었습니다.')
+    expect(a.notices.at(-1)!.text).not.toContain('되돌려졌')
+    latest = null
+    w.room().reset(applyChanges(homeScene, merged(homeScene, '되돌림')))
+    await until(() => a.notices.length > 1)
+    expect(a.notices.at(-1)!.text).toContain('이 집이 되돌려졌습니다')
   })
 })

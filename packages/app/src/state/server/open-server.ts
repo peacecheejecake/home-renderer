@@ -4,6 +4,7 @@ import {
 import { UserError } from '../errors.ts'
 import { isServerError, OfflineError, type ServerApi, type ServerSpace } from './api.ts'
 import { ServerHomeSession } from './live-session.ts'
+import { isOwnMerge, latestMerge } from './merge.ts'
 import { READER_TEXT } from './live-text.ts'
 import { ServerImages } from './server-images.ts'
 
@@ -128,6 +129,8 @@ export async function openServerHome(deps: LiveDeps, spaceId: string, branchId: 
     attach: (ids) => deps.api.attachImages(spaceId, ids),
     forgetScenes: () => forgetSpaceScenes(deps.store, spaceId),
     renameSpace: (name) => deps.api.renameSpace(spaceId, name),
+    latestMerge: () => latestMerge(deps.api, spaceId, branchId),
+    mergingHere: () => isOwnMerge(spaceId, branchId),
     checkSignedIn: async () => {
       try {
         return (await deps.api.session()) !== null

@@ -150,6 +150,11 @@ export type CollabEvent =
    * 이전 세대의 묶음은 여기로 오지 않고 stranded가 된다.
    */
   | { type: 'settled'; batches: BatchInfo[] }
+  /**
+   * 서버가 스스로 만든 묶음(clientId가 'server:'로 시작하고 opNo가 0, 예: 병합 'server:merge')이 확정되었다.
+   * 다른 사람의 편집처럼 장면에 이미 들어갔다. 앱은 label과 userId로 무슨 일인지 알린다(M5-8).
+   */
+  | { type: 'serverBatch'; seq: number; clientId: string; userId: string; label: string }
   /** 다른 사람의 확정이 이 탭이 그사이 고친 요소와 겹쳤다. */
   | { type: 'conflict'; seq: number; by: string; conflicts: Conflict[] }
   /** 소유자가 공간의 사진을 완전히 지웠다(protocol의 ImagePurged). */
@@ -1003,6 +1008,9 @@ export class CollabClient {
       }
       const mine = confirm.conflicts.filter((c) => c.otherClientId === this.clientId)
       if (mine.length > 0) this.#emit({ type: 'conflict', seq: confirm.seq, by: confirm.clientId, conflicts: mine })
+      if (isServerBatch(confirm)) {
+        this.#emit({ type: 'serverBatch', seq: confirm.seq, clientId: confirm.clientId, userId: confirm.userId, label: confirm.label })
+      }
     }
     this.#dropSettled(this.#own, this.#seq)
     for (const lane of [...this.#lanes.values()]) this.#dropSettled(lane, this.#seq)
@@ -1341,3 +1349,9 @@ function stored(entry: Entry): StoredBatch {
 function submitOf(entry: Entry): Submit {
   return { type: 'submit', clientId: entry.clientId, opNo: entry.opNo, baseSeq: entry.baseSeq, epoch: entry.epoch, batch: entry.batch }
 }
+
+/**
+ * 서버가 스스로 만든 묶음인지. 탭은 clientId를 마음대로 정할 수 있으므로 서버가 붙이는 opNo 0도 함께 본다.
+ * 그래도 이름만으로 믿지 않고, 앱은 알리기 전에 서버 기록(병합 커밋 등)을 확인한다.
+ */
+export const isServerBatch = (confirm: Pick<Confirm, 'clientId' | 'opNo'>) => confirm.opNo === 0 && confirm.clientId.startsWith('server:')

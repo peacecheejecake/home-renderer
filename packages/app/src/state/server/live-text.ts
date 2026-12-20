@@ -206,6 +206,9 @@ export function describeEvent(event: CollabEvent, ctx: LiveContext): LiveNotice[
     case 'upcoming':
       // 처리될 때까지 편집 화면에 계속 보여준다(upcomingText).
       return []
+    case 'serverBatch':
+      // 병합(server:merge)은 병합 커밋을 읽은 뒤 세션이 알린다(live-session.ts mergedHere).
+      return []
     case 'status':
     case 'change':
       return []

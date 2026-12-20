@@ -7,6 +7,7 @@ import { useEffect, useEffectEvent, useId, useMemo, useRef, useState } from 'rea
 import { UserError } from '../state/errors.ts'
 import { isServerError, type ServerApi, type ServerRole } from '../state/server/api.ts'
 import { commitBlockedReason, commitMine, commitSource, groupBranches } from '../state/server/history.ts'
+import { mergeChoices, type MergeDirection } from '../state/server/merge.ts'
 import type { LiveControls, LiveSnapshot } from '../state/server/live-session.ts'
 import { serverMessage } from '../state/server/server-library.ts'
 import { Modal } from './Modal.tsx'
@@ -24,6 +25,7 @@ export interface PastView {
 const BRANCH_REFRESH_MS = 15_000
 
 const COMPARING = '비교하는 동안에는 되돌리기와 브랜치 만들기를 할 수 없습니다. 비교를 닫은 뒤에 해 주세요.'
+const MERGING = '병합을 확인하는 동안에는 되돌리기와 브랜치 만들기를 할 수 없습니다. 병합 화면을 닫은 뒤에 해 주세요.'
 
 /** 서버 오류를 화면 문구의 오류로 바꾼다. history 화면 부품은 message를 그대로 보여준다. */
 const shown = (error: unknown) => new Error(error instanceof UserError ? error.message : serverMessage(error))
@@ -73,7 +75,7 @@ export function BranchSelect({ branches, value, label, onChange, disabled }: {
  * 서버 집의 이력 창(M3-15 기준 1, VC-1~4): 커밋, 브랜치 만들기·전환·삭제, 과거 보기, 되돌리기와 바꾸기.
  * 끊겼거나 고칠 수 없는 상태면 커밋·브랜치 만들기·되돌리기를 이유와 함께 막는다. 과거 보기와 목록은 그대로 된다.
  */
-export function HistoryDialog({ api, live, liveState, role, viewing, comparing = false, onView, onSwitchBranch, onClose }: {
+export function HistoryDialog({ api, live, liveState, role, viewing, comparing = false, merging = false, mergeBlocked = null, onMerge, onView, onSwitchBranch, onClose }: {
   api: ServerApi
   live: LiveControls
   liveState: LiveSnapshot
@@ -82,6 +84,12 @@ export function HistoryDialog({ api, live, liveState, role, viewing, comparing =
   viewing: string | null
   /** 비교 중(M5-7). 작업본을 바꾸는 되돌리기와 거기서 이어지는 브랜치 만들기를 막는다. 커밋과 과거 보기는 된다. */
   comparing?: boolean
+  /** 병합 화면을 보는 중(M5-8). 비교 중과 같은 이유로 되돌리기와 브랜치 만들기를 막는다. */
+  merging?: boolean
+  /** 병합을 막는 이유(M5-8: 읽기 권한, 끊김, 비교 중). 없으면 null */
+  mergeBlocked?: string | null
+  /** 병합 화면을 연다(M5-8 기준 1). 없으면 병합 단추를 보이지 않는다. */
+  onMerge?: ((direction: MergeDirection) => void) | undefined
   onView(past: PastView | null): void
   onSwitchBranch(branchId: string): void
   onClose(): void
@@ -161,6 +169,7 @@ export function HistoryDialog({ api, live, liveState, role, viewing, comparing =
 
   const revert = async (target: Commit) => {
     if (comparing) throw new Error(COMPARING)
+    if (merging) throw new Error(MERGING)
     if (!expected.current.has(target.id)) throw new Error('먼저 확인해 주세요.')
     try {
       const result = await api.revert(spaceId, branchId, { commitId: target.id, branchId: listedBranch?.id ?? branchId },
@@ -262,12 +271,13 @@ export function HistoryDialog({ api, live, liveState, role, viewing, comparing =
             </details>
           </section>
           <CommitForm blockedReason={blockedReason} onCommit={commit} />
+          {onMerge && <MergeSection branches={branches} current={current} blocked={mergeBlocked} onMerge={onMerge} />}
           {liveState.pending > 0 && !blockedReason && <p className="hint">서버가 아직 확인하지 않은 편집 {liveState.pending}개가 있습니다. 커밋하면 확인을 기다린 뒤 함께 넣습니다.</p>}
           <BranchSelect branches={branches} value={listedBranch.id} label="커밋 목록" onChange={(id) => { setListed(id); setSelected(null) }} />
           {selected && (
             <CommitDetail key={selected.id} commit={selected} branch={listedBranch} currentBranch={current} branches={branches}
               onCurrentBranch={known ?? true}
-              blockedReason={blockedReason ?? (comparing ? COMPARING : null) ?? (known === null ? '확인하는 중…' : null)}
+              blockedReason={blockedReason ?? (comparing ? COMPARING : null) ?? (merging ? MERGING : null) ?? (known === null ? '확인하는 중…' : null)}
               viewing={viewing === selected.id} onView={(c) => void view(c)} onCreateBranch={createBranch}
               previewRevert={preview} onRevert={revert} />
           )}
@@ -277,6 +287,39 @@ export function HistoryDialog({ api, live, liveState, role, viewing, comparing =
         </div>
       )}
     </Modal>
+  )
+}
+
+/**
+ * 병합 시작(M5-8 기준 1). main이 아닌 브랜치에서는 "이 브랜치를 main에 병합"과 "main을 이 브랜치로 가져오기",
+ * main에서는 고른 브랜치를 main으로 가져온다. 누르면 병합 화면에서 충돌과 새 문제를 확인한 뒤 병합한다.
+ */
+function MergeSection({ branches, current, blocked, onMerge }: {
+  branches: readonly Branch[]
+  current: Branch
+  blocked: string | null
+  onMerge(direction: MergeDirection): void
+}) {
+  const choices = mergeChoices(branches, current.id)
+  const others = branches.filter((b) => b.id !== current.id)
+  const [from, setFrom] = useState(others[0]?.id ?? '')
+  const source = others.find((b) => b.id === from) ?? others[0]
+  return (
+    <section aria-label="병합" className="merge-start">
+      <h3>병합</h3>
+      {choices.map(({ label, direction }) => (
+        <button key={label} type="button" disabled={Boolean(blocked)} onClick={() => onMerge(direction)}>{label}</button>
+      ))}
+      {choices.length === 0 && source && (
+        <>
+          <BranchSelect branches={others} value={source.id} label="가져올 브랜치" onChange={setFrom} disabled={Boolean(blocked)} />
+          <button type="button" disabled={Boolean(blocked)} onClick={() => onMerge({ target: current, source })}>‘{source.name}’을(를) 이 브랜치로 가져오기</button>
+        </>
+      )}
+      {choices.length === 0 && !source && <p className="hint">병합할 다른 브랜치가 없습니다.</p>}
+      {blocked && (choices.length > 0 || source) && <p className="hint" role="status">{blocked}</p>}
+      {!blocked && <p className="hint">충돌과 새로 생길 문제를 먼저 보여 주고, 확인한 뒤에 병합합니다.</p>}
+    </section>
   )
 }
 

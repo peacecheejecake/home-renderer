@@ -139,6 +139,28 @@ test('충돌이 없으면 바로 병합할 수 있다', async ({ page }) => {
   await expect(notice(page)).toContainText('병합 커밋을 만들었습니다')
 })
 
+test('기하 묶음의 자리 보기는 묶음의 모든 항목을 넘긴다(M5-8, M5-4에서 넘긴 것)', async ({ page }) => {
+  const group = conflict(page, /벽 · 길이 .* 외 3개/)
+  await group.getByRole('button', { name: '자리 보기 (4곳)' }).click()
+  await expect(notice(page)).toContainText('자리: 4곳 (')
+  const listed = (await notice(page).textContent())!.replace(/^.*\(|\)$/g, '').split(', ')
+  expect(new Set(listed).size).toBe(4)
+  // 항목이 하나인 충돌은 단추 글에 수를 붙이지 않는다.
+  await conflict(page, '소파 (가구)').getByRole('button', { name: '자리 보기', exact: true }).click()
+  await expect(notice(page)).toHaveText('선택: 소파 (가구)')
+})
+
+test('시간 안에 검사하지 못한 결과는 "검사하지 못함"을 보이고 병합은 막지 않으며, 넘겨받은 알림을 보인다(M5-8)', async ({ page }) => {
+  await page.getByLabel('시나리오').selectOption({ label: '충돌 없음' })
+  await expect(summary(page)).toContainText('충돌 0개')
+  await page.evaluate(() => (window as unknown as { demo: { uncheckedOutcome(): void } }).demo.uncheckedOutcome())
+  await expect(panel(page)).toContainText('(검사하지 못함)')
+  await expect(panel(page)).not.toContainText('병합해도 새로 생기는 문제가 없습니다.')
+  await expect(panel(page).getByRole('note').filter({ hasText: '통째로 바꿉니다' })).toBeVisible()
+  await mergeButton(page).click()
+  await expect(notice(page)).toContainText('병합 커밋을 만들었습니다')
+})
+
 test('비교 목록은 방별로 묶고 종류로 거르며 숨긴 항목 수를 보이고, 누르면 선택을 알린다', async ({ page }) => {
   const compare = page.getByRole('region', { name: '비교 목록' })
   await expect(compare.getByRole('region', { name: '방 3' })).toContainText('책상 (가구)')

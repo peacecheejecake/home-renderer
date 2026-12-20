@@ -29,6 +29,29 @@ describe('확정과 거절 (기준 1)', () => {
     expect(a.of('confirmed').map((e) => e.batch.id)).toEqual([id])
   })
 
+  it('서버가 만든 병합 묶음은 모든 탭에 serverBatch로 알린다. 사람의 묶음과 이름이 server:로 시작하지 않는 서버 묶음은 알리지 않는다(M5-8)', async () => {
+    const w = world()
+    const [a, b] = [await w.browser().open(), await w.browser().open()]
+    await w.run()
+    edit(b, '사람이 바꾼 이름')
+    await w.run()
+    expect(w.room.runServer('정리', rename(w.room.scene, '정리한 이름', 'room-bedroom'))).toBe(true)
+    await w.run()
+    expect(w.room.runMerge('user-7', '병합: 거실 안', rename(w.room.scene, '병합한 이름'))).toBe(true)
+    await w.run()
+    for (const tab of [a, b]) {
+      expect(nameOf(tab.client.view())).toBe('병합한 이름')
+      expect(tab.of('serverBatch')).toEqual([{ type: 'serverBatch', seq: w.room.seq, clientId: 'server:merge', userId: 'user-7', label: '병합: 거실 안' }])
+    }
+    // 끊긴 사이의 병합은 다시 연결해 따라잡을 때 알린다.
+    a.offline()
+    await w.run()
+    w.room.runMerge('user-7', '병합: 다른 안', rename(w.room.scene, '두 번째 병합'))
+    a.online()
+    await w.run(3000)
+    expect(a.of('serverBatch').map((e) => e.label)).toEqual(['병합: 거실 안', '병합: 다른 안'])
+  })
+
   it('거절된 편집은 화면에서 사라지고 이유를 알린다', async () => {
     const w = world()
     const browser = w.browser()

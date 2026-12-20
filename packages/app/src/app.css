@@ -497,6 +497,10 @@ details.in-app summary, details.trash summary { cursor: pointer; min-height: 36p
 .compare-legend [data-tone='added']::before { background: #15803d; }
 .compare-legend [data-tone='moved']::before { background: #c2410c; }
 .compare-legend [data-tone='removed']::before { background: #b91c1c; opacity: 0.6; }
+/* 병합(M5-8) */
+.history .merge-start { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; margin-top: 10px; }
+.history .merge-start h3 { margin: 0; font-size: 15px; }
+.merge-panel { display: grid; }
 @media (max-width: 800px) and (min-height: 481px), (max-width: 560px) {
   .editor-notices, .live-notices { order: 1; }
   .modal.panel { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; padding: max(14px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom)); }

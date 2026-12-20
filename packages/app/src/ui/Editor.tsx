@@ -3,7 +3,7 @@ import type { FilePicker } from '@home-renderer/platform'
 import { itemFromVersion, LibraryError } from '@home-renderer/furniture'
 import { useLibrary } from '@home-renderer/furniture/ui'
 import {
-  createId, findEntity, updateEntity, validateScene, type Change, type ElementRef, type FurnitureVersion, type Scene, type SceneDiffEntry, type Selection,
+  createId, findEntity, updateEntity, validateScene, type Change, type ElementRef, type FurnitureVersion, type Kind, type Scene, type SceneDiffEntry, type Selection,
 } from '@home-renderer/scene-core'
 import { placeOf } from '@home-renderer/mcp'
 import type { MemoNavigation, MemoStore } from '@home-renderer/memo/core'
@@ -18,7 +18,7 @@ import { MAX_TITLE, saveCopy } from '../state/homes.ts'
 import { levelOfEntity, sceneOfEntry, type CompareView } from '../state/compare.ts'
 import type { HomeImages } from '../state/images.ts'
 import { newConflicts, placementsUsing, replaceAll } from '../state/library-sync.ts'
-import { elementName, isFurnitureIssue, issueText, type IssueText } from '../state/names.ts'
+import { elementName, isFurnitureIssue, isSelectable, issueText, type IssueText } from '../state/names.ts'
 import { addPhotos, photosOf, removeElement } from '../state/properties.ts'
 import { photosToSend, savedPhotoColor, SURFACE_KEYS } from '../state/ai/photo.ts'
 import { aiScope } from '../state/ai/local-store.ts'
@@ -43,6 +43,8 @@ import { Guard } from './Guard.tsx'
 import { Guide, type GuideActions } from './Guide.tsx'
 import { HistoryDialog, PastBanner, type PastView } from './History.tsx'
 import { CompareBanner, ComparePanel, CompareSetup, LocalCompareSetup, type CompareChoice } from './Compare.tsx'
+import { CommitSourceDialog, DeleteBranchQuestion, MergeBanner, MergeSidePanel, useMergeFlow } from './Merge.tsx'
+import { conflictRefs, focusMarks, issueRefs, mergeBlockedReason, mergeMarks, mergeScene } from '../state/server/merge.ts'
 import { Icon } from './icons.tsx'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { LicensesDialog } from './Licenses.tsx'
@@ -74,7 +76,7 @@ type Dialog =
   | { type: 'licenses' }
   | { type: 'furniture'; task: FurnitureTask }
   | { type: 'capture'; screen: { width: number; height: number } }
-  | { type: 'history' | 'share' | 'memos' | 'tokens' | 'batches' | 'trash' | 'compare' }
+  | { type: 'history' | 'share' | 'memos' | 'tokens' | 'batches' | 'trash' | 'compare' | 'merge-local' }
   | AiDialog
   | null
 
@@ -145,7 +147,55 @@ export function Editor({
   const [pastSelection, setPastSelection] = useState<Selection>(null)
   /** 비교 목록에서 고른 지운 요소. 이후 장면에 없어 선택할 수 없으므로 목록에서만 눌린 상태로 보인다. */
   const [compareFocus, setCompareFocus] = useState<ElementRef | null>(null)
-  const frozenScene: Scene | null = compare?.after ?? past?.scene ?? null
+  /**
+   * 병합(M5-8). 미리보기의 결과(고를 것이 남았으면 받는 쪽 작업본)를 읽기 전용으로 그리고, 병합 창은 속성 자리에 둔다.
+   * 열 때 비교와 과거 시점은 닫고, 닫으면 열기 전의 시점으로 돌아간다.
+   */
+  const beforeMerge = useRef<{ past: PastView | null; pastSelection: Selection; level: string; view: View } | null>(null)
+  const mergeFlow = useMergeFlow({
+    api: server?.api ?? null, live: live ?? null, role: live?.role ?? null,
+    onOpenBranch: (branchId) => { if (live) onOpenBranch?.(live.spaceId, branchId) },
+    onOpened: () => {
+      beforeMerge.current = { past, pastSelection, level: chosenLevel, view: chosenView }
+      setCompare(null)
+      beforeCompare.current = null
+      setPast(null)
+      setPastSelection(null)
+      setCompareFocus(null)
+      setMergeFocus(null)
+      setTool({ type: 'select' })
+      setDialog(null)
+      // 휴대폰에서는 병합 창이 아래 시트에 있으므로 펼쳐 둔다.
+      setSheet(true)
+      requestAnimationFrame(() => plan.current?.fitAll())
+    },
+    onClosed: () => {
+      const back = beforeMerge.current
+      beforeMerge.current = null
+      setMergeFocus(null)
+      setPast(back?.past ?? null)
+      setPastSelection(back?.pastSelection ?? null)
+      if (back) {
+        setChosenLevel(back.level)
+        setView(back.view)
+      }
+      setSheet(false)
+      requestAnimationFrame(() => plan.current?.fitAll())
+    },
+  })
+  const merging = mergeFlow.state
+  /** 병합 창에서 '자리 보기'로 고른 충돌 묶음이나 문제의 대상. 2D·3D에서 이것만 칠한다. */
+  const [mergeFocus, setMergeFocus] = useState<readonly { kind: Kind; id: string }[] | null>(null)
+  const mergeShown = merging ? mergeScene(merging.preview) : null
+  const mergeOverlay = useMemo(() => {
+    if (!merging || !mergeShown) return null
+    return mergeFocus
+      ? focusMarks(mergeShown, [merging.preview.scenes.ours, merging.preview.scenes.theirs], mergeFocus)
+      : mergeMarks(merging.preview)
+  }, [merging, mergeShown, mergeFocus])
+  /** 2D·3D에 칠할 것: 병합 화면, 비교 화면 순 */
+  const overlay = mergeOverlay ?? compare
+  const frozenScene: Scene | null = mergeShown ?? compare?.after ?? past?.scene ?? null
   const scene = frozenScene ?? snapshot.scene
   const selection = frozenScene ? (pastSelection && findEntity(frozenScene, pastSelection.kind, pastSelection.id) ? pastSelection : null) : snapshot.selection
   /** 끊겼거나 권한이 없거나(M3-14) 과거 시점이거나 비교 중이면 고칠 수 없다. 속성 창, 단축키, 도구를 모두 막는다. */
@@ -195,6 +245,7 @@ export function Editor({
   // 권한이 회수되면 열려 있던 창(이미지·PDF 저장, 가구, 사진 등)도 닫는다. 라이선스 창만 장면과 무관하다.
   if (sealed && dialog && dialog.type !== 'licenses') setDialog(null)
   if (sealed && compare) setCompare(null)
+  useEffect(() => { if (sealed && mergeFlow.state) mergeFlow.close() }, [sealed, mergeFlow.state])
   const [skipped, setSkipped] = useState<readonly GuideStep[]>([])
   const [photoProgress, setPhotoProgress] = useState<string | null>(null)
   const plan = useRef<PlanEditorHandle>(null)
@@ -270,6 +321,24 @@ export function Editor({
       setPastSelection(target)
       setCompareFocus(null)
     }
+    if (chosenView === '3d') setView('plan')
+    setSheet(false)
+    requestAnimationFrame(() => plan.current?.fitAll())
+  }
+  /**
+   * 병합 창의 충돌 묶음이나 문제의 자리로 간다(M5-4에서 넘긴 것). 대상 전체를 칠하고, 첫 대상의 층을 열어 평면도로 전체 보기를 맞춘다.
+   * 묶음 안 벽은 이름이 같을 수 있어 목록 대신 2D 강조로 어느 것인지 보인다.
+   */
+  const showMergeRefs = (refs: readonly { kind: Kind; id: string }[]) => {
+    if (!merging || !mergeShown) return
+    const { ours, theirs } = merging.preview.scenes
+    setMergeFocus(refs)
+    const level = refs.map((r) => [mergeShown, ours, theirs].map((at) => levelOfEntity(at, r)).find((l) => l !== null) ?? null)
+      .find((l) => l !== null && findEntity(mergeShown, 'levels', l))
+    if (level) setChosenLevel(level)
+    const target = refs.find((r) => r.kind !== 'levels' && isSelectable(r.kind) && findEntity(mergeShown, r.kind, r.id))
+    setPastSelection(target ? target as ElementRef : null)
+    setTool({ type: 'select' })
     if (chosenView === '3d') setView('plan')
     setSheet(false)
     requestAnimationFrame(() => plan.current?.fitAll())
@@ -496,6 +565,7 @@ export function Editor({
     setDialog(null)
     setPast(null)
     setCompare(null)
+    mergeFlow.close()
     const now = session.getSnapshot().scene
     const { target } = navigation.memo
     const found = target.kind === 'home' ? null : placeOf(now, target)
@@ -587,7 +657,7 @@ export function Editor({
       <header className="top">
         <button type="button" className="icon" aria-label="내 집 목록으로" title="내 집 목록으로" onClick={onLeave}><Icon name="back" /></button>
         <TitleInput title={title} onRename={session.rename} readOnly={readOnly}
-          hint={compare ? '비교하는 동안에는 이름을 바꿀 수 없습니다' : past ? '과거 시점에서는 이름을 바꿀 수 없습니다' : readOnly ? '지금은 이 집을 고칠 수 없어 이름도 바꿀 수 없습니다' : undefined} />
+          hint={merging ? '병합을 확인하는 동안에는 이름을 바꿀 수 없습니다' : compare ? '비교하는 동안에는 이름을 바꿀 수 없습니다' : past ? '과거 시점에서는 이름을 바꿀 수 없습니다' : readOnly ? '지금은 이 집을 고칠 수 없어 이름도 바꿀 수 없습니다' : undefined} />
         {!sealed && <div className="segments views" role="group" aria-label="보기">
           <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>평면도</button>
           {wide && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
@@ -634,8 +704,10 @@ export function Editor({
           {(close) => (
             <>
               {live && server && !sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'history' }) }}>이력: 커밋, 브랜치, 되돌리기</button>}
-              {!sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'compare' }) }}>{live ? '비교: 두 시점의 차이' : '비교: 이 집과 사본'}</button>}
+              {!sealed && <button type="button" disabled={merging !== null} title={merging ? '병합 화면을 닫은 뒤에 비교할 수 있습니다' : undefined}
+                onClick={() => { close(); setDialog({ type: 'compare' }) }}>{live ? '비교: 두 시점의 차이' : '비교: 이 집과 사본'}</button>}
               {!live && <button type="button" onClick={() => { close(); void makeCopy() }}>사본 만들기</button>}
+              {!live && <button type="button" onClick={() => { close(); setDialog({ type: 'merge-local' }) }}>병합</button>}
               {live && server && role === 'owner' && !sealed && <button type="button" onClick={() => { close(); setDialog({ type: 'share' }) }}>공유: 링크와 구성원</button>}
               {!sealed && (!live || role !== 'reader') && <button type="button" onClick={() => { close(); setDialog({ type: 'memos' }) }}>메모</button>}
               {live && server && !sealed && role !== 'reader' && <button type="button" onClick={() => { close(); setDialog({ type: 'batches' }) }}>에이전트가 바꾼 것</button>}
@@ -664,7 +736,8 @@ export function Editor({
         <LiveNotices live={liveState} controls={live} title={title} saver={workspace.platform.saver} onLeave={onLeave} onSignIn={onSignIn}
           onOpenBranch={onOpenBranch && ((branchId) => onOpenBranch(live.spaceId, branchId))} />
       )}
-      {compare ? <CompareBanner view={compare} onChange={() => setDialog({ type: 'compare' })} onClose={closeCompare} />
+      {merging ? <MergeBanner state={merging} onClose={mergeFlow.close} />
+        : compare ? <CompareBanner view={compare} onChange={() => setDialog({ type: 'compare' })} onClose={closeCompare} />
         : past && <PastBanner past={past} onClose={() => { setPast(null); setPastSelection(null) }} onHistory={() => setDialog({ type: 'history' })} />}
       </div>
 
@@ -678,10 +751,10 @@ export function Editor({
           {underlay && underlayUrl === undefined ? <p className="part-message" role="status">평면도를 불러오는 중입니다…</p> : (
             <PlanEditor ref={plan} scene={scene} levelId={levelId} selection={selection} onSelect={select}
               tool={tool.type === 'wall' ? { type: 'wall', thickness } : tool} onExitTool={() => setTool({ type: 'select' })} detailsShown={sheet && sheetLayout}
-              onChange={(changes, { label }) => onArrange(changes, label)} readOnly={readOnly} onMoving={sendMoving} ghosts={compare ? compare.ghosts : live ? presence.ghosts : undefined}
+              onChange={(changes, { label }) => onArrange(changes, label)} readOnly={readOnly} onMoving={sendMoving} ghosts={overlay ? overlay.ghosts : live ? presence.ghosts : undefined}
               snap={{ enabled: snap }} underlayUrl={getImage} underlayOpacity={underlayOpacity}
-              emphasis={compare ? compare.emphasis : uncertain.length > 0 ? uncertain : undefined}>
-              {live && !compare && <PresenceLayer marks={presence.plan} onCursor={(point) => live.client.presence.setLocal({ cursor: point })} />}
+              emphasis={overlay ? overlay.emphasis : uncertain.length > 0 ? uncertain : undefined}>
+              {live && !overlay && <PresenceLayer marks={presence.plan} onCursor={(point) => live.client.presence.setLocal({ cursor: point })} />}
             </PlanEditor>
           )}
           {underlay && underlayUrl === null && (
@@ -697,8 +770,8 @@ export function Editor({
               <ThreePane scene={scene} levelId={levelId} selection={selection} onSelect={select} view={three} onMode={setMode}
                 onEmpty={() => chooseTool({ type: 'wall' })} tool={tool.type === 'place' ? tool : { type: 'select' }} snap={snap}
                 onChange={onArrange} onExitTool={() => setTool({ type: 'select' })}
-                readOnly={readOnly} onMoving={sendMoving} ghosts={compare ? compare.ghosts : live ? presence.ghosts : undefined}
-                marks={live && !compare ? presence.three : undefined} emphasis={compare?.emphasis} />
+                readOnly={readOnly} onMoving={sendMoving} ghosts={overlay ? overlay.ghosts : live ? presence.ghosts : undefined}
+                marks={live && !overlay ? presence.three : undefined} emphasis={overlay?.emphasis} />
             </LazyPart>
           </div>
         )}
@@ -715,7 +788,8 @@ export function Editor({
       <aside className="side" aria-label="속성과 안내">
         {/* 좁은 화면에서는 이 줄만 보이고, 누르면 아래에서 펼쳐진다. */}
         <button type="button" className="sheet-toggle" aria-expanded={sheet} onClick={() => setSheet(!sheet)}>
-          {compare ? <><b>비교 목록</b><span>{sheet ? '닫기' : `달라진 것 ${compare.entries.length}개`}</span></>
+          {merging ? <><b>병합</b><span>{sheet ? '닫기' : `충돌 ${merging.preview.conflicts.length}개 · 병합 창 열기`}</span></>
+            : compare ? <><b>비교 목록</b><span>{sheet ? '닫기' : `달라진 것 ${compare.entries.length}개`}</span></>
             : <><b>{name ?? '층 설정'}</b><span>{sheet ? '닫기' : name ? '이름·크기·색 고치기' : '천장 높이'}</span></>}
         </button>
         {guideCard}
@@ -723,8 +797,12 @@ export function Editor({
         {/* 고칠 수 없으면 속성을 보기만 한다(M3-14에서 넘어온 것: 브랜치가 지워졌거나 새 버전이 필요할 때도). 층 고르기와 사진 보기는 된다. */}
         <div className="side-body">
           {/* 다른 것을 고르면 새로 그린다. */}
-          <Guard key={compare ? 'compare' : selection ? `${selection.kind}:${selection.id}` : levelId} what={compare ? '비교 목록' : '속성'}>
-          {compare ? (
+          <Guard key={merging ? 'merge' : compare ? 'compare' : selection ? `${selection.kind}:${selection.id}` : levelId} what={merging ? '병합 창' : compare ? '비교 목록' : '속성'}>
+          {merging ? (
+            <MergeSidePanel flow={mergeFlow} blockedReason={liveState ? mergeBlockedReason({ ...liveState, role, comparing: false }) : null}
+              onShowConflict={(conflict) => showMergeRefs(conflictRefs(conflict))} onShowIssue={(issue) => showMergeRefs(issueRefs(issue))}
+              onShowEntity={(ref) => showMergeRefs([ref])} />
+          ) : compare ? (
             <ComparePanel view={compare} selected={compareFocus ?? selection} onSelect={goToEntry} />
           ) : selection ? (
             <>
@@ -804,8 +882,12 @@ export function Editor({
             }} />
         )}
         {dialog?.type === 'history' && live && liveState && server && (
-          <HistoryDialog api={server.api} live={live} liveState={liveState} role={role} viewing={past?.commit.id ?? null} comparing={compare !== null}
+          <HistoryDialog api={server.api} live={live} liveState={liveState} role={role} viewing={past?.commit.id ?? null} comparing={compare !== null} merging={merging !== null}
+            mergeBlocked={mergeBlockedReason({ ...liveState, role, comparing: compare !== null })}
+            onMerge={(direction) => void mergeFlow.start(direction)}
             onView={(next) => {
+              // 과거 시점을 열면 병합 화면은 닫는다.
+              if (next && merging) mergeFlow.close()
               // 과거 시점을 열면 비교는 닫는다. 비교를 닫을 때 돌아갈 곳도 그 과거 시점이 된다.
               if (next) {
                 setCompare(null)
@@ -831,6 +913,24 @@ export function Editor({
           <LocalCompareSetup documents={workspace.platform.documents} homeId={snapshot.id} title={title} scene={() => session.getSnapshot().scene}
             onCompare={openCompare} onClose={() => setDialog(null)} />
         ))}
+        {dialog?.type === 'merge-local' && (
+          // 이 기기의 집은 이력이 없어 병합하지 않는다(계획 2.8, 결정 5). 비교는 사본과 한다.
+          <Modal title="병합" onClose={() => setDialog(null)} actions={(
+            <>
+              <button type="button" onClick={() => setDialog(null)}>닫기</button>
+              {!temporary && (
+                <button type="button" className="main" onClick={() => {
+                  setDialog(null)
+                  notify(`목록에서 ‘${title}’의 ‘서버로 옮기기’를 누르면 서버로 옮깁니다. 로그인이 필요합니다.`)
+                  onLeave()
+                }}>서버로 옮기러 가기</button>
+              )}
+            </>
+          )}>
+            <p>병합은 서버로 옮긴 집에서 할 수 있습니다. 이 기기의 집은 커밋과 브랜치 같은 이력이 없기 때문입니다.</p>
+            <p className="hint">이 기기에서는 ‘사본 만들기’로 사본을 만들어 고친 뒤 ‘비교: 이 집과 사본’으로 차이를 볼 수 있습니다.</p>
+          </Modal>
+        )}
         {dialog?.type === 'share' && live && server && (
           <ShareDialog api={server.api} spaceId={live.spaceId} title={title} me={userId} onClose={() => setDialog(null)} />
         )}
@@ -861,6 +961,10 @@ export function Editor({
           }} />
         )}
       </DialogGuard>
+      {mergeFlow.committing && merging && liveState && (
+        <CommitSourceDialog flow={mergeFlow} blockedReason={mergeBlockedReason({ ...liveState, role, comparing: false })} />
+      )}
+      {mergeFlow.question && live && <DeleteBranchQuestion flow={mergeFlow} editing={live.branchId} />}
     </div>
   )
 }

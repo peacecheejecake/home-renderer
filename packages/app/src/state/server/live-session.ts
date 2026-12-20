@@ -6,6 +6,7 @@ import type { Home } from '../homes.ts'
 import type { HomeSession, SessionSnapshot } from '../session.ts'
 import type { ServerRole } from './api.ts'
 import { describeEvent, describePresence, type LiveNotice } from './live-text.ts'
+import { mergedNoticeText, type LatestMerge } from './merge.ts'
 import type { ServerImages } from './server-images.ts'
 
 /** 서버 집의 실시간 상태. 편집 화면이 연결 표시, 예고, 보내지 못한 변경 처리를 그리는 데 쓴다. */
@@ -77,6 +78,13 @@ export interface ServerSessionOptions {
   forgetScenes?(): Promise<void>
   /** 서버 집의 이름을 바꾸고 바뀐 이름을 돌려준다(M3-15). 없으면 이름을 바꾸지 않는다. */
   renameSpace?(name: string): Promise<string>
+  /**
+   * 이 브랜치의 마지막 커밋이 병합 커밋이면 병합한 사람과 보낸 브랜치(M5-8). 다른 사람의 병합을 알릴 때 읽는다.
+   * 없으면 확정의 이름만으로 알린다.
+   */
+  latestMerge?(): Promise<LatestMerge | null>
+  /** 이 탭이 지금 이 브랜치로 병합을 보내는 중인지. 그러면 병합 화면이 알리므로 실시간 알림을 띄우지 않는다. */
+  mergingHere?(): boolean
   now?: () => number
   /** 옮긴 변경의 확정을 기다리는 최대 시간 */
   moveWaitMs?: number
@@ -236,7 +244,15 @@ export class ServerHomeSession implements HomeSession {
         return
       case 'reset':
         this.setUpcoming(null)
+        // 큰 병합은 작업본을 통째로 바꾸는 길로 온다(M5-6 교체 경로). 되돌리기와 같은 사건이라 마지막 커밋을 보고 문구를 고른다.
+        if (this.options.latestMerge && !event.autoCommitBranch) {
+          void this.mergeOrReset(event)
+          return
+        }
         break
+      case 'serverBatch':
+        if (event.clientId === 'server:merge') void this.mergedHere(event.label)
+        return
       case 'status':
         if (event.status === 'branch-gone' || event.status === 'forbidden') this.setUpcoming(null)
         if (event.status === 'forbidden') void this.options.forgetScenes?.()
@@ -254,6 +270,28 @@ export class ServerHomeSession implements HomeSession {
         return this.names.get(clientId) ?? null
       },
     }
+    for (const notice of describeEvent(event, ctx)) this.notice(notice)
+  }
+
+  /** 다른 사람의 병합이 확정으로 들어왔다(기준 2). 병합 커밋을 읽어 누가 어느 브랜치를 병합했는지 알린다. */
+  private async mergedHere(label: string) {
+    if (this.options.mergingHere?.()) return
+    const merge = await this.options.latestMerge?.().catch(() => null) ?? null
+    if (this.isClosed || this.options.mergingHere?.()) return
+    this.notice({ text: mergedNoticeText(merge, label) })
+  }
+
+  /** 세대가 바뀌었다. 마지막 커밋이 병합이면 병합 알림, 아니면 되돌리기 알림이다. */
+  private async mergeOrReset(event: Extract<CollabEvent, { type: 'reset' }>) {
+    const merge = await this.options.latestMerge!().catch(() => null)
+    if (this.isClosed) return
+    if (merge) {
+      if (!this.options.mergingHere?.()) {
+        this.notice({ text: `${mergedNoticeText(merge, null)} 바뀐 것이 많아 실행 취소 기록을 비웠습니다.`, error: true })
+      }
+      return
+    }
+    const ctx = { view: this.client.view(), before: this.before(), who: () => null }
     for (const notice of describeEvent(event, ctx)) this.notice(notice)
   }
 

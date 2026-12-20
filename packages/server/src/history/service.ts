@@ -124,6 +124,11 @@ export interface MergePreviewReady {
   /** 미리보기를 계산한 받는 쪽 작업본의 번호 */
   seq: number
   epoch: number
+  /**
+   * 병합 화면(M5-8)이 그리는 장면. ours는 seq 번호의 받는 쪽 작업본, theirs는 보내는 커밋의 장면, result는 지정으로 만든 결과
+   * (outcome이 null이면 null)다. 다른 브랜치의 작업본은 화면이 따로 읽을 길이 없고, 이름 찾기와 2D 강조에 셋이 모두 필요하다.
+   */
+  scenes: { ours: Scene; theirs: Scene; result: Scene | null }
 }
 
 export type MergeResult =
@@ -480,6 +485,7 @@ export class HistoryService {
       bases: prepared.bases, virtualBase: prepared.virtualBase,
       conflicts: computed.conflicts, notes: computed.notes, stale: computed.stale, missing: computed.missing,
       outcome, sourceUncommitted: computed.sourceUncommitted, seq: view.seq, epoch: view.epoch,
+      scenes: { ours: view.scene, theirs: prepared.theirs, result: computed.outcome?.scene ?? null },
     }
   }
 

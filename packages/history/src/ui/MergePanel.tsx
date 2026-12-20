@@ -11,8 +11,11 @@ import { button, card, errorText, mutedText, primary } from './styles.ts'
 export interface MergePanelOutcome {
   /** 지금 지정으로 만든 결과 장면 */
   scene: Scene
-  /** 결과에서 두 부모 어디에도 없던 문제(checkMerge) */
-  check: MergeCheck
+  /**
+   * 결과에서 두 부모 어디에도 없던 문제(checkMerge). 시간 안에 검사하지 못했으면 null이다(서버 미리보기, M5-6).
+   * 그때는 "검사하지 못함"을 보이고 병합은 막지 않는다.
+   */
+  check: MergeCheck | null
 }
 
 /** 병합하기를 누른 방식. despiteIssues는 구조 문제가 있는데 "그래도 병합"을 골랐는지다 */
@@ -49,6 +52,8 @@ export interface MergePanelProps {
   onCommitSource?(): void
   /** 병합을 막는 이유(끊김, 권한 등) */
   blockedReason?: string | null
+  /** 병합 동작 위에 보일 알림(예: 작업본을 통째로 바꾸는 큰 병합) */
+  notices?: readonly string[]
   /** 실패하면 던진다. 창은 그대로 남는다 */
   onMerge(request: MergeRequest): Promise<void>
   /** "먼저 브랜치에서 맞추기": 받는 쪽을 보내는 브랜치로 먼저 가져와 거기서 고친다(계획 2.5) */
@@ -57,6 +62,11 @@ export interface MergePanelProps {
   onCancel(): void
   /** 충돌 항목이나 자동으로 정한 것을 누르면 그 요소로 간다 */
   onSelectEntity?(ref: ElementRef): void
+  /**
+   * 충돌의 "자리 보기". 있으면 첫 항목 대신 충돌 전체(기하 묶음의 모든 선·문·창)를 넘긴다.
+   * 묶음 안의 벽은 이름("벽 · 길이 …")이 같을 수 있어 부르는 쪽이 2D에서 함께 강조해 보인다(M5-8).
+   */
+  onShowConflict?(conflict: MergeConflict): void
   /** 새 문제를 누르면 그 자리로 간다 */
   onSelectIssue?(issue: Issue): void
   /** 한 번에 보일 충돌 수 */
@@ -105,8 +115,9 @@ export function MergePanel(props: MergePanelProps) {
   const changedCount = useMemo(
     () => (outcome ? diffScenes(ours, outcome.scene).filter((e) => e.kind !== 'furnitureVersions').length : null), [ours, outcome],
   )
-  const structural = outcome?.check.structural ?? []
-  const review = outcome?.check.review ?? []
+  const structural = outcome?.check?.structural ?? []
+  const review = outcome?.check?.review ?? []
+  const unchecked = outcome !== null && outcome.check === null
   const ready = remaining.length === 0 && outcome !== null && !pending
   const disabled = busy || Boolean(blockedReason) || !ready
 
@@ -202,10 +213,14 @@ export function MergePanel(props: MergePanelProps) {
                         </label>
                       ))}
                     </div>
-                    {props.onSelectEntity && first && (
+                    {(props.onShowConflict || props.onSelectEntity) && first && (
                       <div>
                         <button type="button" style={button}
-                          onClick={() => props.onSelectEntity!({ kind: first.kind, id: first.id })}>자리 보기</button>
+                          onClick={() => props.onShowConflict
+                            ? props.onShowConflict(conflict)
+                            : props.onSelectEntity!({ kind: first.kind, id: first.id })}>
+                          {props.onShowConflict && conflict.items.length > 1 ? `자리 보기 (${conflict.items.length}곳)` : '자리 보기'}
+                        </button>
                       </div>
                     )}
                   </fieldset>
@@ -230,7 +245,12 @@ export function MergePanel(props: MergePanelProps) {
       {outcome && (
         <section aria-label="새 문제" style={{ display: 'grid', gap: 6 }}>
           <h3 style={sectionTitle}>새 문제</h3>
-          {structural.length === 0 && review.length === 0 && <p style={mutedText}>병합해도 새로 생기는 문제가 없습니다.</p>}
+          {unchecked && (
+            <p role="status" style={{ margin: 0, padding: 8, background: '#fef3c7', borderRadius: 6 }}>
+              집이 커서 정해진 시간 안에 새 문제를 검사하지 못했습니다(검사하지 못함). 병합한 뒤 ‘확인할 곳’에서 확인해 주세요.
+            </p>
+          )}
+          {!unchecked && structural.length === 0 && review.length === 0 && <p style={mutedText}>병합해도 새로 생기는 문제가 없습니다.</p>}
           <IssueList title="구조 문제" issues={structural} scenes={scenes} tone="#b91c1c" onSelect={props.onSelectIssue} />
           <IssueList title="확인할 것" issues={review} scenes={scenes} tone="#b45309" onSelect={props.onSelectIssue} />
         </section>
@@ -245,6 +265,9 @@ export function MergePanel(props: MergePanelProps) {
         </div>
       )}
 
+      {props.notices?.map((text) => (
+        <p key={text} role="note" style={{ margin: 0, padding: 8, background: '#fef3c7', borderRadius: 6 }}>{text}</p>
+      ))}
       {blockedReason && <p role="status" style={mutedText}>{blockedReason}</p>}
       {error && <p role="alert" style={errorText}>병합하지 못했습니다: {error}</p>}
       {structural.length > 0 && ready && (

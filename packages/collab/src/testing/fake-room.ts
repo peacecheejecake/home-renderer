@@ -345,11 +345,16 @@ export class FakeRoom {
     return this.#serverCommit('server', `server-${this.#seq + 1}`, { type: 'agent', name: label }, label, changes)
   }
 
-  #serverCommit(clientId: string, batchId: string, actor: Confirm['actor'], label: string, changes: Change[]) {
+  /** 사람이 서버 경로로 한 병합(M5-6): clientId 'server:merge', 사람의 묶음 하나로 확정한다. */
+  runMerge(userId: string, label: string, changes: Change[]) {
+    return this.#serverCommit('server:merge', `merge-${this.#seq + 1}`, { type: 'user' }, label, changes, userId)
+  }
+
+  #serverCommit(clientId: string, batchId: string, actor: Confirm['actor'], label: string, changes: Change[], userId = 'user') {
     const outcome = checkBatch(this.#scene, changes)
     if (!outcome.ok || outcome.changes.length === 0) return false
     this.#commit({
-      clientId, opNo: 0, batchId, userId: 'user', actor, kind: 'edit', label,
+      clientId, opNo: 0, batchId, userId, actor, kind: 'edit', label,
       changes: outcome.changes, notes: outcome.notes, conflicts: [],
     }, outcome.scene)
     return true
