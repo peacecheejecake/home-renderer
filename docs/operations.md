@@ -35,6 +35,7 @@
 ```
 
 - 서버는 루프백(127.0.0.1)에서 HTTP로만 듣는다. TLS는 앞단(Caddy, cloudflared)이 끝낸다.
+- 웹뷰 앱(M5-13)은 앱 안의 출처에서 같은 `/api/*`, `/auth/*`를 부른다. 쿠키 대신 앱 세션 토큰을 쓴다(3장 '앱 로그인').
 - 운영 설정(`HOME_RENDERER_ENV=production`)에서 서버는 앞단이 HTTPS로 받았다고 알린 요청만 받는다. 그 머리글은 요청한 쪽이 직접 적을 수도 있으므로 `HOME_RENDERER_TRUST_PROXY`로 앞단을 믿는다고 했을 때만 본다: `1`~`10`이면 `X-Forwarded-Proto`(여러 값이면 마지막), `cloudflare`면 Cloudflare가 붙이는 `CF-Visitor`의 scheme(이때 `X-Forwarded-Proto`는 보지 않는다). `http`면 GET은 같은 경로의 HTTPS 주소로 308, 나머지는 403 `HTTPS_REQUIRED`, WebSocket은 403이다. 믿을 머리글이 없으면 이 기기 안에서 연결한 요청(루프백, 또는 서버가 묶인 주소 자신)만 받는다(배포의 건강 확인). 그래서 앞단을 두는 운영에서는 `HOME_RENDERER_TRUST_PROXY`를 꼭 정한다. 정하지 않으면 같은 기기의 앞단이 넘긴 요청은 모두 받으므로 HTTP를 HTTPS로 넘기는 일은 앞단에만 맡기게 된다. 운영 설정에서 이 값이 `0`인데 서버가 루프백에 묶여 있으면 서버는 시작할 때 `config.warning` 기록으로 이것을 경고한다. 모든 응답에 `Strict-Transport-Security: max-age=31536000`을 붙이고, 쿠키는 `__Host-` 이름에 `Secure; HttpOnly; Path=/`다.
 
 ## 2. 설치(Lightsail, Ubuntu 24.04)
@@ -214,6 +215,8 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 | `HOME_RENDERER_PUBLIC_ORIGIN` | 운영 | 개발 `http://localhost:<포트>` | 바깥 주소(`https://도메인`, 끝에 / 없이). 운영은 https만 |
 | `HOME_RENDERER_APP_ORIGIN` | | 운영은 PUBLIC_ORIGIN | 로그인 뒤 돌아갈 앱 주소. 운영은 https만 |
 | `HOME_RENDERER_ALLOWED_ORIGINS` | | 없음 | 쓰기 요청과 WebSocket을 더 받을 Origin(쉼표로 여럿) |
+| `HOME_RENDERER_WEBVIEW_ORIGINS` | 앱 로그인 | 없음(꺼짐) | 웹뷰 앱의 Origin(쉼표로 여럿, 예: `capacitor://localhost,https://localhost`). 이 출처의 요청은 쿠키를 보지 않고 앱 세션 토큰으로만 인증한다(아래 '앱 로그인'). 웹 출처(PUBLIC·APP·ALLOWED)와 겹치면 시작하지 않는다. 운영은 http를 받지 않는다 |
+| `HOME_RENDERER_WEBVIEW_REDIRECTS` | 앱 로그인 | 없음(꺼짐) | 앱 로그인 뒤 한 번 쓰는 코드를 돌려줄 앱 주소(쉼표로 여럿). 앱 빌드의 `HOME_RENDERER_LOGIN_REDIRECT`와 글자까지 같아야 한다. https(Universal Link·App Link, 권장) 또는 앱 스킴, 쿼리·# 없이. http는 개발의 루프백만. `WEBVIEW_ORIGINS`와 함께 정해야 켜진다 |
 | `HOME_RENDERER_TRUST_PROXY` | | `0` | 앞단 머리글을 믿을지. 요청 제한이 볼 사용자 주소와 HTTPS 판단(1장)에 쓴다. `0`(없음): 믿지 않음(앞단 뒤에서는 모든 사람이 제한 하나를 함께 쓰고, HTTPS 판단은 앞단에 맡긴다). `1`~`10`: `X-Forwarded-For` 오른쪽에서 그 단수째 값과 `X-Forwarded-Proto`(Caddy 하나면 `1`). `cloudflare`: `CF-Connecting-IP`와 `CF-Visitor`만(이때 서버는 루프백에 묶고 cloudflared만 닿게 한다) |
 | `HOME_RENDERER_LOGIN` | | `google` | `google` 또는 `fake`(시험용). 운영에서는 `fake`를 켤 수 없다 |
 | `HOME_RENDERER_FAKE_LOGIN_REMOTE` | | 없음 | `1`이면 가짜 로그인을 루프백이 아닌 주소에 묶어도 켠다(휴대폰 시험). 운영에서는 무시되고 거절된다 |
@@ -283,11 +286,31 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
   - 가벼운 프록시: 제한(사람마다 한 시간 30번 등) 안에서 다른 사이트에 집 IP로 요청을 보내게 할 수 있다. 상대 사이트가 집 IP를 막거나 신고할 수 있다.
 - 집 컴퓨터에서 꼭 켜야 한다면 `HOME_RENDERER_FETCH_DENY`에 공유기 WAN 주소를 넣는다(IPv6를 쓰면 받은 접두사도, 예: `/56`). 집 WAN 주소는 바뀔 수 있으므로 바뀌면 고치고 다시 시작한다. 이 목록은 위의 처음 두 가지만 막는다. 서버 주소 노출과 프록시 사용은 켜 두는 한 남는다. 켤지는 사용자가 정한다.
 
+### 앱 로그인(M5-13)
+
+웹뷰 앱은 앱 안의 출처(`capacitor://localhost` 등)에서 열리므로 서버 쿠키를 쓸 수 없다. 앱은 시스템 브라우저에서 로그인하고, 서버는 한 번 쓰는 코드를 앱 주소로 돌려주며, 앱은 그 코드를 앱 세션 토큰으로 바꾼다.
+
+1. 앱이 검증값과 state를 만들어 기기의 비밀값 저장소에 두고, 시스템 브라우저로 `GET /auth/app/start?challenge=<S256>&state=…&redirect=<허용한 앱 주소>`를 연다. 서버는 시도(10분)를 만들고 그 브라우저에 묶는 쿠키(`__Host-hr_app_login`)를 심는다.
+2. `/auth/app/confirm`: 묶음 쿠키가 없는 브라우저는 거절한다. 로그인하지 않았으면 Google 로그인을 거쳐 돌아온다. 브라우저에 세션이 있어도 늘 "앱에 로그인할까요?"를 묻는다(남이 시작한 시도의 주소를 열게 하는 공격을 사용자가 알아챌 자리).
+3. 확인하면 한 번 쓰는 코드(60초, 확인한 브라우저 세션에 매임)를 허용한 앱 주소로 보낸다. 취소하면 `error=access_denied`.
+4. 앱이 `POST /auth/app/token`(앱 출처에서만)으로 코드와 검증값을 보내면 앱 세션 토큰(30일)을 준다. 코드는 한 번만 쓰이고, 검증값이 틀려도 써 버린다. 앱 토큰은 브라우저 세션과 다른 값이며 서로 바꿔 쓸 수 없다(`sessions.kind`).
+5. 앱은 서버 요청에 `Authorization: Bearer <토큰>`을, WebSocket에는 하위 프로토콜 `home-renderer`, `home-renderer.token.<토큰>`을 붙인다. 토큰은 주소에 싣지 않는다. 앱 출처의 요청은 쿠키를 보지 않고, 앱 출처가 아닌 요청의 `Authorization`은 403 `BAD_ORIGIN`이다.
+
+- 권한: 앱 토큰도 쿠키 세션과 같은 세션 표와 권한 함수를 거친다. 앱의 로그아웃은 그 토큰만, 모든 기기 로그아웃·탈퇴는 웹과 앱 세션을 모두 끝내고 열린 실시간 연결도 바로 닫는다. 구성원 회수도 같다. 한 사람의 앱 세션만 골라 끊는 화면은 아직 없다. 급하면 그 사람이 '모든 기기에서 로그아웃'을 하거나, 운영자가 `sqlite3 <DB> "DELETE FROM sessions WHERE kind = 'app' AND user_id = '<id>'"` 뒤 서버를 다시 시작한다(열린 연결은 다시 시작할 때 끊긴다).
+- CORS: 앱 출처에만 `Access-Control-Allow-Origin: <그 출처>`를 주고 자격 증명(쿠키)은 허용하지 않는다. 예비 요청(OPTIONS)은 `authorization, content-type, x-image-sha256` 머리글을 받는다.
+- `capacitor://localhost`, `https://localhost`는 같은 껍데기를 쓰는 모든 앱이 내는 출처다. 출처만으로는 아무것도 열리지 않고 토큰이 있어야 한다.
+- 돌아올 주소: 앱 스킴은 같은 스킴을 등록한 다른 앱이 코드를 받을 수 있다. 정상 흐름의 코드는 PKCE 때문에 쓰지 못하지만, 남이 스스로 시작한 시도에서 스킴 쪽을 골라 피해자가 확인을 누르면 그 앱이 토큰을 얻을 수 있다. **운영에서는 Universal Link·App Link(https)만 넣는다.** 운영 설정에 https가 아닌 주소가 있으면 서버가 시작할 때 `config.warning`으로 경고한다. 그 도메인 연결 파일과 경로(`/app/callback`)는 앱 껍데기(M5-14)에서 둔다. 지금 Caddy는 `/app/callback`을 앱 정적 파일로 보낸다.
+- 복구(5장)와 DB를 되돌리는 배포는 웹 세션과 함께 앱 세션, 앱 로그인 시도와 코드를 모두 지운다. 앱은 다음 요청에서 로그인하지 않은 상태가 되고 토큰을 지운다.
+- 기록: `app-login.confirmed`, `app-login.ok`(사용자 id만), `app-login.rejected`(이유 코드만). 토큰·코드·state는 남기지 않는다.
+- 앞단 접근 기록: 앱의 WebSocket은 토큰을 `Sec-WebSocket-Protocol` 머리글에 싣는다. Caddy 등 앞단의 접근 기록을 켤 때는 `Authorization`, `Cookie`와 함께 이 머리글도 가린다(Caddy는 앞의 둘만 기본으로 가린다). 지금 Caddyfile에는 접근 기록이 없다.
+
 ### 서버가 아닌 것
 
 `HOME_RENDERER_SERVER`(앱 개발 서버의 프록시 대상), `HOME_RENDERER_MCP_PORT`, `HOME_RENDERER_APP_ORIGINS`, `HOME_RENDERER_CONFIG_DIR`(이 컴퓨터의 에이전트 연결 프로그램, [에이전트 연결 안내](agent-setup.md))는 운영 서버 설정이 아니다. 세션 수명(30일)과 로그인 시도 수명(10분)은 코드에 정해져 있다.
 
 앱(웹뷰) 빌드는 `HOME_RENDERER_SERVER_ORIGIN=https://<서버 주소> pnpm --filter @home-renderer/app build:app`으로 `packages/app/dist-app/`에 만든다(M5-12). 이 값은 빌드할 때만 읽는 출처(https, 개발용으로 localhost http만 허용, 경로 없음)이고, 앱의 CSP `connect-src`와 앱 코드의 서버 주소에 들어간다. 앱 빌드에는 에이전트 연결이 없다. 서버 설정이 아니다.
+
+`HOME_RENDERER_LOGIN_REDIRECT`(앱 빌드, M5-13)는 로그인 뒤 서버가 돌려보낼 앱 주소다. 없으면 `<서버 주소>/app/callback`이다. 서버의 `HOME_RENDERER_WEBVIEW_REDIRECTS`에 같은 글자로 넣는다. 앱 빌드를 일반 브라우저에서 시험하는 `pnpm --filter @home-renderer/app test:browser:app`은 앱을 `http://localhost:5352`, 서버를 `http://127.0.0.1:5353`에 띄우고 돌아올 주소를 `http://localhost:5352/`로 둔다(포트는 `APP_PORT`, `APP_SERVER_PORT`로 바꾼다). 이 시험에서 토큰은 탭의 sessionStorage(platform 웹 구현의 시험용 대용품)에 두며, 실제 앱은 기기의 안전한 저장소에 둔다(M5-14).
 
 ## 4. 배포와 되돌리기
 
@@ -372,7 +395,7 @@ AI 비용 장부도 그만큼 빠질 수 있어 복구한 달의 사용량이 �
 
    백업 대상에 없는 이미지가 있으면 복구는 끝내되 경고를 내고 종료 코드 2로 끝난다(출력의 `missingImages`). 그 사진은 앱에서 '없는 사진'으로 보인다. 다른 사본에 있는지 `--snapshot`으로 확인하거나 소유자에게 다시 올리게 한다. 출력은 마지막에 "사본 시각 이후의 권한 변경은 되살아날 수 있으니 구성원을 다시 확인하라"고 알린다(아래).
 4. 복구한 DB는 놓기 전에 다음을 한다(회수된 권한이 되살아나지 않게).
-   - 세션과 로그인 시도를 모두 지운다. 모두 다시 로그인한다.
+   - 세션(웹과 앱)과 로그인 시도, 앱 로그인 코드를 모두 지운다. 모두 다시 로그인한다.
    - 공유 링크와 에이전트 토큰을 모두 회수한다. 소유자가 새로 만든다.
    - 실시간 방의 세대를 올리고 클라이언트 기록을 지운다. 사본 뒤의 확정을 받은 탭이 서버보다 앞서 있어도 새 장면을 받고, 보내지 못한 편집은 파일로 보존하고, 다음 편집부터 확정받는다.
 5. `sudo systemctl start home-renderer` 뒤 로그인해 집, 커밋, 사진이 보이는지 확인한다. 출력의 `pendingWithdrawals`(유예 중 탈퇴), `expiredWithdrawals`(시작할 때 정리될 탈퇴)를 기록해 둔다.

@@ -6,7 +6,8 @@ import { createFakeLoginProvider } from '../src/auth/fake.ts'
 import { sampleItem } from '@home-renderer/furniture/testing'
 import { createSqliteLibraryStore } from '../src/library/store.ts'
 import { LIBRARY_IMAGE_LIMITS, SPACE_IMAGE_LIMITS } from '../src/images/format.ts'
-import { Browser, closed, fixture, ORIGIN, startServer, type Harness } from './helpers.ts'
+import { LIVE_PROTOCOL, LIVE_TOKEN_PREFIX } from '../src/app.ts'
+import { Browser, closed, fixture, ORIGIN, startServer, WEBVIEW_ENV, type Harness } from './helpers.ts'
 import { png } from './image-fixtures.ts'
 import { historyRoutes } from '../src/history/routes.ts'
 import { HistoryService, historyFirstScene } from '../src/history/service.ts'
@@ -47,6 +48,8 @@ interface Case {
   /** 경로와 본문. ids는 fixture의 사용자 id, who는 요청할 사람(서명한 이미지 주소처럼 사람마다 다른 요청) */
   request(spaceId: string, ids: Record<string, string>, who: Who): Req | Promise<Req>
   expect: Record<Who, Expect>
+  /** 웹뷰 앱(앱 세션 토큰)으로 보낼 때의 기대가 웹과 다르면(M5-13) */
+  appExpect?: Record<Who, Expect>
 }
 
 let seed = 0
@@ -87,6 +90,14 @@ const TABLE: Record<string, Case> = {
   'GET /auth/fake/authorize': { access: { kind: 'public' }, request: () => ({ path: '/auth/fake/authorize' }), expect: everyone },
   'POST /auth/fake/authorize': { access: { kind: 'public' }, request: () => ({ path: '/auth/fake/authorize', body: '' }), expect: everyone },
   'POST /auth/logout': { access: { kind: 'public' }, request: () => ({ path: '/auth/logout' }), expect: everyone },
+  // 웹뷰 앱 로그인(M5-13). 시작과 확인은 시스템 브라우저가, 토큰 교환은 앱 출처만 부른다(웹 출처는 처리기가 403).
+  'GET /auth/app/start': { access: { kind: 'public' }, request: () => ({ path: '/auth/app/start' }), expect: everyone },
+  'GET /auth/app/confirm': { access: { kind: 'public' }, request: () => ({ path: '/auth/app/confirm?attempt=x' }), expect: everyone },
+  'POST /auth/app/confirm': { access: { kind: 'public' }, request: () => ({ path: '/auth/app/confirm', body: 'attempt=x' }), expect: everyone },
+  'POST /auth/app/token': {
+    access: { kind: 'public' }, request: () => ({ path: '/auth/app/token', json: {} }),
+    expect: { anonymous: 403, outsider: 403, reader: 403, writer: 403, owner: 403 }, appExpect: everyone,
+  },
   'POST /auth/logout-all': { access: { kind: 'signedIn' }, request: () => ({ path: '/auth/logout-all' }), expect: signedIn },
   'GET /api/me': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/me' }), expect: signedIn },
   'DELETE /api/me': { access: { kind: 'signedIn' }, request: () => ({ path: '/api/me' }), expect: signedIn },
@@ -476,9 +487,10 @@ const LIVE_TABLE: Record<string, { access: Access; path(spaceId: string): string
  * 열리자마자 오는 메시지를 놓치지 않게 소켓을 만들 때 바로 받기 시작한다.
  */
 function liveOutcome(browser: Browser, path: string): Promise<LiveExpect> {
-  const headers: Record<string, string> = { cookie: browser.cookieHeader }
+  const headers: Record<string, string> = browser.app ? {} : { cookie: browser.cookieHeader }
   if (browser.origin !== null) headers.origin = browser.origin
-  const socket = new WebSocket(`${browser.h.base.replace('http', 'ws')}${path}`, { headers })
+  const protocols = browser.app?.token ? [LIVE_PROTOCOL, LIVE_TOKEN_PREFIX + browser.app.token] : []
+  const socket = new WebSocket(`${browser.h.base.replace('http', 'ws')}${path}`, protocols, { headers })
   const messages: string[] = []
   return new Promise((resolve, reject) => {
     socket.on('message', (data) => {
@@ -512,6 +524,8 @@ let agents: AgentService
 let ai: AiService
 beforeEach(async () => {
   h = await startServer({
+    // 웹뷰 앱 로그인(M5-13)을 켠다. 아래 '앱 세션 토큰' 표가 같은 경로를 앱으로 다시 돈다.
+    env: WEBVIEW_ENV,
     live: (socket) => socket.send('welcome'),
     // 공유 링크(M3-11). 저장소가 만들어진 뒤에 생기므로 늦게 잇는다.
     extra: {
@@ -640,6 +654,43 @@ describe('경로 권한표(M3-5 기준 4)', () => {
       for (const who of WHO) {
         expect(await liveOutcome(f[who], c.path(f.spaceId)), who).toBe(c.expect[who])
         expect(await liveOutcome(f[who], c.path(MISSING_SPACE)), `${who} 없는 공간`).toBe(who === 'anonymous' ? 404 : 'closed')
+      }
+    })
+  }
+})
+
+/**
+ * 웹뷰 앱의 앱 세션 토큰(M5-13 기준 2). 같은 권한표를 그 사람의 앱(토큰, 앱 출처, 쿠키 없음)으로 다시 돈다.
+ * 로그인하지 않은 사람은 토큰 없는 앱이다. 쿠키 세션과 같은 권한 함수를 거치므로 기대도 같다.
+ */
+describe('경로 권한표를 앱 세션 토큰으로(M5-13 기준 2)', () => {
+  const appOf = async (f: Awaited<ReturnType<typeof fixture>>, who: Who) => (who === 'anonymous' ? Browser.app(h) : await f[who].appLogin())
+
+  for (const [key, c] of Object.entries(TABLE)) {
+    const method = key.split(' ')[0]!
+    it(`${key}: 앱으로도 역할별로 같다`, async () => {
+      for (const who of WHO) {
+        const f = await fixture(h)
+        const app = await appOf(f, who)
+        const req = await c.request(f.spaceId, f.ids, who)
+        const res = await app.request(method, req.path, init(req))
+        const expected = (c.appExpect ?? c.expect)[who]
+        if (expected === 'ok') {
+          expect([401, 403, 404], `${key} ${who} -> ${res.status} ${res.text}`).not.toContain(res.status)
+        } else {
+          expect(res.status, `${key} ${who}`).toBe(expected)
+        }
+      }
+    })
+  }
+
+  for (const [path, c] of Object.entries(LIVE_TABLE)) {
+    it(`WebSocket ${path}: 앱으로도 역할별로 같다`, async () => {
+      const f = await fixture(h)
+      for (const who of WHO) {
+        const app = await appOf(f, who)
+        expect(await liveOutcome(app, c.path(f.spaceId)), who).toBe(c.expect[who])
+        expect(await liveOutcome(app, c.path(MISSING_SPACE)), `${who} 없는 공간`).toBe(who === 'anonymous' ? 404 : 'closed')
       }
     })
   }

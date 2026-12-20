@@ -110,7 +110,8 @@ export function authRoutes(deps: AppDeps, log: (event: string, detail?: Record<s
         log('login.ok', { userId: user.id })
         return {
           status: 303,
-          redirect: config.appOrigin + attempt.returnTo,
+          // 앱 로그인(M5-13)의 확인 화면은 서버의 경로다. 웹 앱 주소(appOrigin)가 서버와 다른 개발 설정에서도 서버로 돌아간다.
+          redirect: (attempt.returnTo.startsWith('/auth/app/') ? config.publicOrigin : config.appOrigin) + attempt.returnTo,
           cookies: [
             serializeCookie(cookies.session, token, { secure: config.secureCookies, maxAge: config.sessionTtlMs / 1000 }),
             clear(cookies.login),

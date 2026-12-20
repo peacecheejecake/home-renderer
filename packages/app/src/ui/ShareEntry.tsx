@@ -5,6 +5,7 @@ import { isServerError, OfflineError, ServerError } from '../state/server/api.ts
 import { serverMessage } from '../state/server/server-library.ts'
 import { useStore } from '../state/store.ts'
 import type { ServerSide } from './Server.tsx'
+import { appShell } from '../target.ts'
 import { notify } from './toasts.tsx'
 
 /** 공유 주소를 연 뒤의 화면 상태 */
@@ -36,6 +37,8 @@ export function signInToJoin(server: ServerSide) {
  * url은 기본 브라우저가 열 주소(공유 주소면 토큰이 든 원래 주소)다. 알아보지 못한 앱 안 브라우저를 위해 접어 둔 안내를 늘 둔다.
  */
 export function InAppNotice({ url }: { url: string }) {
+  // 웹뷰 앱(M5-13)은 시스템 브라우저로 로그인하므로 메신저 안 브라우저의 제약이 없다. 앱 웹뷰를 메신저 브라우저로 잘못 알아보기도 한다.
+  if (appShell) return null
   const agent = navigator.userAgent
   const app = inAppBrowser(agent)
   const copy = async () => {

@@ -2,7 +2,7 @@ import react from '@vitejs/plugin-react'
 import { resolve } from 'node:path'
 import { defineConfig, type Plugin } from 'vite'
 import { licenses } from './build/licenses.ts'
-import { contentPolicy, serverOriginOf, type BuildTarget } from './build/policy.ts'
+import { contentPolicy, loginRedirectOf, serverOriginOf, type BuildTarget } from './build/policy.ts'
 
 const root = import.meta.dirname
 const packages = resolve(root, '..')
@@ -35,16 +35,21 @@ const contentPolicyPlugin = (policy: () => string): Plugin => ({
  * 빌드는 둘이다.
  * - 웹(기본, `vite build`): dist/. 서버와 같은 출처에서 연다.
  * - 웹뷰 앱(`vite build --mode app`): dist-app/. 앱 껍데기(M5-14)가 싣는다. HOME_RENDERER_SERVER_ORIGIN에 서버의 https 주소를 준다.
+ *   HOME_RENDERER_LOGIN_REDIRECT는 로그인 뒤 서버가 돌려보낼 앱 주소다(없으면 서버 도메인의 /app/callback, M5-13).
  */
 export default defineConfig(({ mode, command }) => {
   const target: BuildTarget = mode === 'app' ? 'app' : 'web'
   // 앱 빌드에서만 서버 주소를 확인한다. 빌드를 시작하기 전에 잘못 적은 주소를 알린다.
   const server = target === 'app' && command === 'build' ? serverOriginOf(process.env.HOME_RENDERER_SERVER_ORIGIN) : undefined
+  const loginRedirect = server ? loginRedirectOf(process.env.HOME_RENDERER_LOGIN_REDIRECT, server) : ''
   return {
     root,
     plugins: [react(), licenses(root), contentPolicyPlugin(() => contentPolicy(target, server))],
     // 앱 코드가 서버 주소를 읽는 곳(src/target.ts). CSP와 같은 값을 쓰도록 여기 한 곳에서 넣는다. 웹은 같은 출처라 비운다.
-    define: { 'import.meta.env.VITE_HOME_RENDERER_SERVER_ORIGIN': JSON.stringify(server?.origin ?? '') },
+    define: {
+      'import.meta.env.VITE_HOME_RENDERER_SERVER_ORIGIN': JSON.stringify(server?.origin ?? ''),
+      'import.meta.env.VITE_HOME_RENDERER_LOGIN_REDIRECT': JSON.stringify(loginRedirect),
+    },
     build: {
       outDir: target === 'app' ? 'dist-app' : 'dist',
       rolldownOptions: {

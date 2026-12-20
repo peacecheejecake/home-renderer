@@ -10,11 +10,12 @@ import type { ServerConfig } from './config.ts'
 import { clientAddress, fromThisMachine, parseCookies, RateLimiter, readForm, readJson, type TrustProxy } from './http/io.ts'
 import { checkAccess, HttpError, Router, type LiveRoute, type Reply, type RequestContext, type Route } from './http/router.ts'
 import { CLOSE_FORBIDDEN, LiveConnections, type LiveContext, type LiveHandler } from './live.ts'
+import { APP_LOGIN_PATHS, appLoginRoutes } from './routes/app-login.ts'
 import { authRoutes } from './routes/auth.ts'
 import { cookieNames, type AppDeps } from './routes/deps.ts'
 import { accountRoutes } from './routes/spaces.ts'
 import { sessionRoutes } from './routes/session.ts'
-import type { ServerStore, Session, User } from './store.ts'
+import type { ServerStore, Session, SessionKind, User } from './store.ts'
 import type { SharingHooks } from './sharing/hooks.ts'
 import { hashToken } from './tokens.ts'
 
@@ -22,6 +23,18 @@ import { hashToken } from './tokens.ts'
 export const LIVE_ROUTES: readonly LiveRoute[] = [
   { path: '/api/spaces/:spaceId/branches/:branchId/live', access: { kind: 'space', action: 'edit' } },
 ]
+
+/**
+ * 웹뷰 앱(M5-13)의 WebSocket 하위 프로토콜. 브라우저 WebSocket은 Authorization 머리글을 붙일 수 없어서 앱은
+ * `[LIVE_PROTOCOL, LIVE_TOKEN_PREFIX + 토큰]`을 하위 프로토콜로 보낸다. 서버는 LIVE_PROTOCOL만 골라 돌려주고 토큰은 되돌려 보내지 않는다.
+ * 토큰을 주소(쿼리)에 싣지 않기 위해서다(계획 2.9).
+ */
+export const LIVE_PROTOCOL = 'home-renderer'
+export const LIVE_TOKEN_PREFIX = 'home-renderer.token.'
+
+/** 웹뷰 앱의 요청이 보낼 수 있는 머리글과 메서드(CORS 예비 요청의 답) */
+const CORS_ALLOW_HEADERS = 'authorization, content-type, x-image-sha256'
+const CORS_ALLOW_METHODS = 'GET, POST, PATCH, DELETE'
 
 export type ServerLog = (event: string, detail?: Record<string, unknown>) => void
 
@@ -129,10 +142,11 @@ export function createServerApp(options: ServerOptions): ServerApp {
     ...(options.health ? { health: options.health } : {}),
   }
   const allowedOrigins = new Set(config.allowedOrigins)
+  const webviewOrigins = new Set(config.webviewOrigins)
   const loginLimiter = new RateLimiter(options.loginRatePerMinute ?? 30, 60_000, now)
 
   const router = new Router<Route>((r) => `${r.method} ${r.path}`)
-  for (const route of [...authRoutes(deps, log), ...accountRoutes(deps), ...sessionRoutes(), ...(options.routes?.(deps) ?? [])]) {
+  for (const route of [...authRoutes(deps, log), ...appLoginRoutes(deps, log), ...accountRoutes(deps), ...sessionRoutes(), ...(options.routes?.(deps) ?? [])]) {
     checkAccess(route.path, route.access)
     router.add(route)
   }
@@ -151,28 +165,59 @@ export function createServerApp(options: ServerOptions): ServerApp {
     return typeof value === 'string' && allowedOrigins.has(value)
   }
 
-  type Authenticated = { principal: Principal; session: Session | null; user: User | null; tokenHash: string | null }
+  /**
+   * 웹뷰 앱의 출처에서 온 요청이면 그 출처. 이 요청은 쿠키(세션, 공유 링크)를 보지 않고 앱 세션 토큰으로만 인증한다.
+   * capacitor://localhost, https://localhost 같은 출처는 이 앱만의 것이 아니라 같은 껍데기를 쓰는 모든 앱이 같은 값을 낸다.
+   * 그래서 출처만으로는 아무것도 열어 주지 않고, 그 출처에 쿠키를 쓰게 하지도 않는다(CORS에 자격 증명을 허용하지 않음).
+   */
+  const webviewOf = (req: IncomingMessage): string | null => {
+    const value = req.headers.origin
+    return typeof value === 'string' && webviewOrigins.has(value) ? value : null
+  }
+
+  type Authenticated = {
+    principal: Principal; session: Session | null; user: User | null; tokenHash: string | null; kind: SessionKind | null
+  }
+  const NOBODY: Authenticated = { principal: ANONYMOUS, session: null, user: null, tokenHash: null, kind: null }
 
   /** 세션 쿠키로 사람을, 공유 쿠키로 읽기 링크를 정한다. */
   async function authenticate(req: IncomingMessage): Promise<Authenticated> {
-    const auth = await authenticateSession(req)
+    const auth = await authenticateSession(parseCookies(req.headers.cookie).get(deps.cookies.session), 'web')
     if (!options.sharing) return auth
     const links = await options.sharing.passes(parseCookies(req.headers.cookie).get(deps.cookies.share), clientAddress(req, config.trustProxy))
     return links.length === 0 ? auth : { ...auth, principal: { ...auth.principal, links } }
   }
 
-  async function authenticateSession(req: IncomingMessage): Promise<Authenticated> {
-    const token = parseCookies(req.headers.cookie).get(deps.cookies.session)
-    if (!token || token.length > 200) return { principal: ANONYMOUS, session: null, user: null, tokenHash: null }
+  /**
+   * 세션 값 하나로 사람을 정한다. web은 쿠키 값, app은 앱 세션 토큰이며 서로의 값으로는 찾지 못한다.
+   * 두 경우 모두 같은 principal을 만들므로 그 뒤의 권한 함수(authorize), 다시 확인, 연결 닫기가 똑같이 걸린다.
+   */
+  async function authenticateSession(token: string | undefined, kind: SessionKind): Promise<Authenticated> {
+    if (!token || token.length > 200) return NOBODY
     const tokenHash = hashToken(token)
-    const session = await store.findSession(tokenHash, now())
+    const session = await store.findSession(tokenHash, now(), kind)
     const user = session ? await store.getUser(session.userId) : null
-    if (!session || !user || user.deletedAt !== null) return { principal: ANONYMOUS, session: null, user: null, tokenHash: null }
-    return { principal: { kind: 'user', userId: user.id, sessionId: session.id }, session, user, tokenHash }
+    if (!session || !user || user.deletedAt !== null) return NOBODY
+    return { principal: { kind: 'user', userId: user.id, sessionId: session.id }, session, user, tokenHash, kind }
   }
 
-  function send(res: ServerResponse, reply: Reply) {
-    const headers: Record<string, string | string[]> = { ...SECURITY_HEADERS, ...reply.headers }
+  /** Authorization: Bearer <앱 세션 토큰>. 머리글이 없거나 형식이 틀리면 undefined */
+  const bearerOf = (req: IncomingMessage): string | undefined =>
+    /^Bearer ([A-Za-z0-9_-]{1,200})$/.exec(req.headers.authorization ?? '')?.[1]
+
+  /** 웹뷰 앱 WebSocket의 하위 프로토콜에 실린 토큰 */
+  const protocolTokenOf = (req: IncomingMessage): string | undefined => {
+    const offered = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map((s) => s.trim())
+    const found = offered.filter((p) => p.startsWith(LIVE_TOKEN_PREFIX))
+    return found.length === 1 ? found[0]!.slice(LIVE_TOKEN_PREFIX.length) : undefined
+  }
+
+  /** 웹뷰 앱 출처에 주는 CORS 머리글. 자격 증명(쿠키)은 허용하지 않는다. */
+  const corsHeaders = (webview: string | null): Record<string, string> =>
+    webview === null ? {} : { 'access-control-allow-origin': webview, vary: 'Origin' }
+
+  function send(res: ServerResponse, reply: Reply, cors: Record<string, string> = {}) {
+    const headers: Record<string, string | string[]> = { ...SECURITY_HEADERS, ...cors, ...reply.headers }
     if (reply.cookies?.length) headers['set-cookie'] = reply.cookies
     let body: string | Uint8Array | undefined
     if (reply.redirect !== undefined) {
@@ -200,12 +245,16 @@ export function createServerApp(options: ServerOptions): ServerApp {
     const found = router.match(url.pathname, (r) => r.method === method)
     if (!found) return error(404, 'NOT_FOUND')
     const route = found.value
+    const webview = webviewOf(req)
+    // 앱 세션 토큰은 웹뷰 앱 출처에서만 받는다. 웹 페이지나 출처 없는 요청이 토큰을 들고 와도 쓰지 않고 거절한다.
+    if (req.headers.authorization !== undefined && webview === null) return error(403, 'BAD_ORIGIN')
     // 쿠키로 인증하는 서버라 다른 사이트에서 보낸 쓰기 요청을 Origin으로 막는다. GET은 상태를 바꾸지 않는다.
-    if (method !== 'GET' && !originAllowed(req)) return error(403, 'BAD_ORIGIN')
-    if (route.path === '/auth/login' || route.path === '/auth/callback') {
+    // 웹뷰 앱 출처의 요청은 쿠키를 보지 않으므로 다른 사이트의 요청 위조가 될 수 없다.
+    if (method !== 'GET' && !originAllowed(req) && webview === null) return error(403, 'BAD_ORIGIN')
+    if (route.path === '/auth/login' || route.path === '/auth/callback' || (APP_LOGIN_PATHS as readonly string[]).includes(route.path)) {
       if (!loginLimiter.hit(clientAddress(req, config.trustProxy))) return error(429, 'RATE')
     }
-    const auth = await authenticate(req)
+    const auth = webview !== null ? await authenticateSession(bearerOf(req), 'app') : await authenticate(req)
     let role = null
     let link = null
     if (route.access.kind === 'signedIn' && auth.principal.kind !== 'user') return error(401, 'SIGNED_OUT')
@@ -245,18 +294,30 @@ export function createServerApp(options: ServerOptions): ServerApp {
       })
       return
     }
+    const cors = corsHeaders(webviewOf(req))
+    if (req.method === 'OPTIONS' && cors['access-control-allow-origin']) {
+      // 웹뷰 앱 출처의 CORS 예비 요청. 경로와 상관없이 같은 답이다(실제 요청에서 권한을 본다).
+      return send(res, {
+        status: 204,
+        headers: { 'access-control-allow-methods': CORS_ALLOW_METHODS, 'access-control-allow-headers': CORS_ALLOW_HEADERS, 'access-control-max-age': '600' },
+      }, cors)
+    }
     dispatch(req).then(
-      (reply) => send(res, reply),
+      (reply) => send(res, reply, cors),
       (err: unknown) => {
-        if (err instanceof HttpError) return send(res, error(err.status, err.code))
+        if (err instanceof HttpError) return send(res, error(err.status, err.code), cors)
         log('http.error', { message: err instanceof Error ? err.message : String(err) })
-        if (!res.headersSent) send(res, error(500, 'INTERNAL'))
+        if (!res.headersSent) send(res, error(500, 'INTERNAL'), cors)
         else res.destroy()
       },
     )
   })
 
-  const wss = new WebSocketServer({ noServer: true, maxPayload: options.liveMaxPayload ?? 4 * 1024 * 1024 })
+  const wss = new WebSocketServer({
+    noServer: true, maxPayload: options.liveMaxPayload ?? 4 * 1024 * 1024,
+    // 하위 프로토콜을 보낸 연결(웹뷰 앱)에는 LIVE_PROTOCOL만 돌려준다. 토큰이 든 값을 응답 머리글로 되돌려 보내지 않는다.
+    handleProtocols: (protocols) => (protocols.has(LIVE_PROTOCOL) ? LIVE_PROTOCOL : false),
+  })
 
   function refuse(socket: Duplex, status: number) {
     const text = { 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 503: 'Service Unavailable' }[status] ?? 'Error'
@@ -270,8 +331,10 @@ export function createServerApp(options: ServerOptions): ServerApp {
     const found = liveRouter.match(url.pathname)
     if (!found) return refuse(socket, 404)
     // 다른 사이트의 페이지가 사용자의 쿠키로 연결하는 것(교차 사이트 WebSocket 탈취)을 막는다.
-    if (!originAllowed(req)) return refuse(socket, 403)
-    const auth = await authenticate(req)
+    // 웹뷰 앱 출처는 쿠키를 보지 않고 하위 프로토콜의 앱 세션 토큰으로만 인증한다.
+    const webview = webviewOf(req)
+    if (!originAllowed(req) && webview === null) return refuse(socket, 403)
+    const auth = webview !== null ? await authenticateSession(protocolTokenOf(req), 'app') : await authenticate(req)
     const spaceId = found.params.spaceId!
     const action = found.value.access.action
     const decision = await authorize(store, auth.principal, spaceId, action)
@@ -289,11 +352,12 @@ export function createServerApp(options: ServerOptions): ServerApp {
       })
     }
     const handler = liveHandlers.get(found.value)
-    if (!handler || auth.principal.kind !== 'user' || !auth.tokenHash) return refuse(socket, 503)
+    if (!handler || auth.principal.kind !== 'user' || !auth.tokenHash || !auth.kind) return refuse(socket, 503)
     const principal = auth.principal
     const tokenHash = auth.tokenHash
+    const kind = auth.kind
     const recheck = async () => {
-      const session = await store.findSession(tokenHash, now())
+      const session = await store.findSession(tokenHash, now(), kind)
       if (!session || session.id !== principal.sessionId) return null
       const role = await resolveRole(store, principal, spaceId)
       return role !== null && allows(role, action) ? role : null

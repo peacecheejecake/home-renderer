@@ -34,6 +34,32 @@ export function serverOriginOf(value: string | undefined): URL {
   return url
 }
 
+/** 앱 로그인 뒤 돌아올 주소로 쓸 수 없는 스킴. 브라우저 안의 다른 문서나 스크립트다. */
+const NOT_APP_SCHEMES = new Set(['javascript', 'data', 'blob', 'file', 'about', 'vbscript', 'ws', 'wss', 'ftp'])
+
+/**
+ * 앱 로그인(M5-13) 뒤 서버가 돌려보낼 앱 주소(HOME_RENDERER_LOGIN_REDIRECT)를 확인한다. 없으면 서버 도메인의
+ * `/app/callback`(Universal Link·App Link)이다. https와 앱 스킴(예: `homerenderer://auth/callback`)을 받고, http는 이 컴퓨터만 받는다.
+ * 서버가 code와 state를 쿼리로 붙이므로 쿼리·#·계정 정보는 없어야 한다. 서버의 HOME_RENDERER_WEBVIEW_REDIRECTS에 같은 글자로 넣는다.
+ */
+export function loginRedirectOf(value: string | undefined, server: URL): string {
+  if (!value?.trim()) return `${server.origin}/app/callback`
+  const text = value.trim()
+  let url: URL
+  try {
+    url = new URL(text)
+  } catch {
+    throw new Error(`HOME_RENDERER_LOGIN_REDIRECT가 주소가 아닙니다: ${value}`)
+  }
+  const scheme = url.protocol.slice(0, -1)
+  const allowed = scheme === 'https' || (scheme === 'http' && LOOPBACK.has(url.hostname)) || (/^[a-z][a-z0-9+.-]*$/.test(scheme) && scheme !== 'http' && !NOT_APP_SCHEMES.has(scheme))
+  if (!allowed) throw new Error(`HOME_RENDERER_LOGIN_REDIRECT는 https 주소나 앱 스킴이어야 합니다(이 컴퓨터만 http): ${value}`)
+  if (url.username || url.password || url.search || url.hash || text.includes('?') || text.includes('#') || url.href !== text) {
+    throw new Error(`HOME_RENDERER_LOGIN_REDIRECT는 쿼리·# 없이 정규화된 주소로 적습니다(${url.href}): ${value}`)
+  }
+  return text
+}
+
 /** CSP 한 줄. app이면 server가 있어야 한다. */
 export function contentPolicy(target: BuildTarget, server?: URL): string {
   let connect: string

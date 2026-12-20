@@ -1,6 +1,7 @@
+import { createHash, randomBytes } from 'node:crypto'
 import { request as httpRequest } from 'node:http'
 import { WebSocket } from 'ws'
-import { createServerApp, type ServerApp, type ServerOptions } from '../src/app.ts'
+import { createServerApp, LIVE_PROTOCOL, LIVE_TOKEN_PREFIX, type ServerApp, type ServerOptions } from '../src/app.ts'
 import { createFakeLoginProvider, type FakeLoginProvider, type FakeUser } from '../src/auth/fake.ts'
 import { loadConfig, type ServerConfig } from '../src/config.ts'
 import type { LiveHandler } from '../src/live.ts'
@@ -14,6 +15,10 @@ import type { DiskGate } from '../src/ops/disk.ts'
 
 export const ORIGIN = 'http://localhost:5331'
 export const APP_ORIGIN = 'http://localhost:5304'
+/** 웹뷰 앱(M5-13)의 출처와 돌아올 주소. startServer({ env: WEBVIEW_ENV })로 켠다. */
+export const WEBVIEW_ORIGIN = 'capacitor://localhost'
+export const WEBVIEW_REDIRECT = 'https://home.example/app/callback'
+export const WEBVIEW_ENV = { HOME_RENDERER_WEBVIEW_ORIGINS: WEBVIEW_ORIGIN, HOME_RENDERER_WEBVIEW_REDIRECTS: WEBVIEW_REDIRECT }
 
 export interface Harness {
   app: ServerApp
@@ -82,10 +87,48 @@ export class Browser {
   lastSetCookie: string[] = []
   readonly h: Harness
   readonly origin: string | null
+  /**
+   * 웹뷰 앱처럼 요청한다(M5-13). 쿠키를 보내지 않고 모든 요청에 Origin을 붙이며, 토큰이 있으면 Authorization: Bearer와
+   * WebSocket 하위 프로토콜로 보낸다. null이면 보통 브라우저다.
+   */
+  app: { token: string | null } | null = null
 
   constructor(h: Harness, origin: string | null = APP_ORIGIN) {
     this.h = h
     this.origin = origin
+  }
+
+  /** 웹뷰 앱. token이 없으면 로그인하지 않은 앱이다. */
+  static app(h: Harness, token: string | null = null, origin = WEBVIEW_ORIGIN): Browser {
+    const b = new Browser(h, origin)
+    b.app = { token }
+    return b
+  }
+
+  /**
+   * 이 브라우저를 시스템 브라우저로 삼아 앱 로그인을 끝까지 하고(로그인하지 않았으면 user로 로그인), 토큰을 가진 앱을 돌려준다.
+   * 서버를 WEBVIEW_ENV로 띄워야 한다.
+   */
+  async appLogin(user = 'app-user'): Promise<Browser> {
+    const verifier = randomBytes(32).toString('base64url')
+    const challenge = createHash('sha256').update(verifier).digest('base64url')
+    const state = randomBytes(16).toString('base64url')
+    const start = await this.get(`/auth/app/start?challenge=${challenge}&state=${state}&redirect=${encodeURIComponent(WEBVIEW_REDIRECT)}`)
+    if (start.status !== 303) throw new Error(`앱 로그인 시작 실패 ${start.status}`)
+    const attempt = new URL(start.location!).searchParams.get('attempt')!
+    if ((await this.get(`/auth/app/confirm?attempt=${attempt}`)).status === 303) {
+      await this.login(user, `/auth/app/confirm?attempt=${attempt}`)
+    }
+    const allowed = await this.request('POST', '/auth/app/confirm', {
+      origin: this.h.config.publicOrigin, body: new URLSearchParams({ attempt, decision: 'allow' }).toString(),
+    })
+    if (allowed.status !== 303) throw new Error(`앱 로그인 확인 실패 ${allowed.status}`)
+    const code = new URL(allowed.location!).searchParams.get('code')
+    const app = Browser.app(this.h)
+    const exchanged = await app.request('POST', '/auth/app/token', { json: { code, verifier } })
+    if (exchanged.status !== 200) throw new Error(`앱 토큰 교환 실패 ${exchanged.status}`)
+    app.app = { token: exchanged.data.token as string }
+    return app
   }
 
   get cookieHeader(): string {
@@ -96,9 +139,10 @@ export class Browser {
     json?: unknown; body?: string | Uint8Array; contentType?: string; origin?: string | null; headers?: Record<string, string>
   } = {}) {
     const headers: Record<string, string> = {}
-    if (this.cookies.size) headers.cookie = this.cookieHeader
+    if (this.cookies.size && !this.app) headers.cookie = this.cookieHeader
     const origin = init.origin === undefined ? this.origin : init.origin
-    if (origin !== null && method !== 'GET') headers.origin = origin
+    if (origin !== null && (method !== 'GET' || this.app)) headers.origin = origin
+    if (this.app?.token) headers.authorization = `Bearer ${this.app.token}`
     Object.assign(headers, init.headers)
     let body: string | Uint8Array | undefined
     if (init.json !== undefined) {
@@ -163,9 +207,10 @@ export class Browser {
   /** 실시간 경로에 연결한다. 열리면 socket, 거절되면 HTTP 상태 */
   connect(path: string, origin: string | null = this.origin): Promise<{ socket: WebSocket } | { status: number }> {
     const headers: Record<string, string> = {}
-    if (this.cookies.size) headers.cookie = this.cookieHeader
+    if (this.cookies.size && !this.app) headers.cookie = this.cookieHeader
     if (origin !== null) headers.origin = origin
-    const socket = new WebSocket(`${this.h.base.replace('http', 'ws')}${path}`, { headers })
+    const protocols = this.app?.token ? [LIVE_PROTOCOL, LIVE_TOKEN_PREFIX + this.app.token] : []
+    const socket = new WebSocket(`${this.h.base.replace('http', 'ws')}${path}`, protocols, { headers })
     return new Promise((resolve, reject) => {
       socket.once('open', () => resolve({ socket }))
       socket.once('unexpected-response', (_req, res) => {

@@ -4,7 +4,7 @@ import { createServerApp } from './app.ts'
 import { RoomManager } from './rooms/manager.ts'
 import { createFakeLoginProvider } from './auth/fake.ts'
 import { createGoogleLoginProvider } from './auth/google.ts'
-import { ConfigError, loadConfig, proxyWarning } from './config.ts'
+import { ConfigError, loadConfig, proxyWarning, webviewWarning } from './config.ts'
 import { loadImageConfig } from './images/config.ts'
 import { createDiskImageFiles } from './images/files.ts'
 import { combineReferences } from './images/service.ts'
@@ -165,6 +165,8 @@ setInterval(checkOps, 10 * 60 * 1000).unref()
 const address = await app.listen()
 const warning = proxyWarning(config)
 if (warning) log('config.warning', { message: warning })
+const appLoginWarning = webviewWarning(config)
+if (appLoginWarning) log('config.warning', { message: appLoginWarning })
 log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release, ai: fakeAi ? 'fake' : aiConfig.apiKey ? 'on' : 'off', productImport: importConfig.enabled ? 'on' : 'off', fetchDeny: importConfig.deny.entries.length })
 
 let stopping = false

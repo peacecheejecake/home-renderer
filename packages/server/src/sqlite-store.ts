@@ -7,7 +7,7 @@ import { newId } from './tokens.ts'
 import { createWithdrawals, notWithdrawing } from './accounts/withdrawals.ts'
 import { SPACE_GRACE_MS } from './history/trash.ts'
 import type {
-  LoginAttempt, LoginIdentity, Member, MemberChange, NewSession, ServerStore, Session, Space, SpaceWithRole, User,
+  AppLoginAttempt, LoginAttempt, LoginIdentity, Member, MemberChange, NewSession, ServerStore, Session, SessionKind, Space, SpaceWithRole, User,
 } from './store.ts'
 
 export interface SqliteStore extends ServerStore {
@@ -18,7 +18,8 @@ export interface SqliteStore extends ServerStore {
 }
 
 interface UserRow { id: string; name: string | null; email: string | null; created_at: number; deleted_at: number | null }
-interface SessionRow { id: string; user_id: string; created_at: number; expires_at: number }
+interface SessionRow { id: string; user_id: string; created_at: number; expires_at: number; kind: SessionKind }
+interface AppAttemptRow { attempt_hash: string; binding_hash: string; challenge: string; state: string; redirect: string; expires_at: number }
 interface SpaceRow { id: string; name: string; created_by: string | null; created_at: number }
 interface AttemptRow {
   state_hash: string; binding_hash: string; nonce: string; code_verifier: string; return_to: string; expires_at: number
@@ -28,7 +29,11 @@ const toUser = (row: UserRow): User => ({
   id: row.id, name: row.name, email: row.email, createdAt: row.created_at, deletedAt: row.deleted_at,
 })
 const toSession = (row: SessionRow): Session => ({
-  id: row.id, userId: row.user_id, createdAt: row.created_at, expiresAt: row.expires_at,
+  id: row.id, userId: row.user_id, createdAt: row.created_at, expiresAt: row.expires_at, kind: row.kind,
+})
+const toAppAttempt = (row: AppAttemptRow): AppLoginAttempt => ({
+  attemptHash: row.attempt_hash, bindingHash: row.binding_hash, challenge: row.challenge, state: row.state,
+  redirect: row.redirect, expiresAt: row.expires_at,
 })
 const toSpace = (row: SpaceRow): Space => ({
   id: row.id, name: row.name, createdBy: row.created_by, createdAt: row.created_at,
@@ -66,13 +71,29 @@ export function createSqliteStore(path: string, options: {
     deleteAttempt: db.prepare('DELETE FROM login_attempts WHERE state_hash = ?'),
     deleteExpiredAttempts: db.prepare('DELETE FROM login_attempts WHERE expires_at <= ?'),
 
-    insertSession: db.prepare('INSERT INTO sessions (id, token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?, ?)'),
-    session: db.prepare(`SELECT s.id, s.user_id, s.created_at, s.expires_at FROM sessions s JOIN users u ON u.id = s.user_id
-      WHERE s.token_hash = ? AND s.expires_at > ? AND u.deleted_at IS NULL AND ${notWithdrawing('s.user_id')}`),
+    insertSession: db.prepare('INSERT INTO sessions (id, token_hash, user_id, created_at, expires_at, kind) VALUES (?, ?, ?, ?, ?, ?)'),
+    session: db.prepare(`SELECT s.id, s.user_id, s.created_at, s.expires_at, s.kind FROM sessions s JOIN users u ON u.id = s.user_id
+      WHERE s.token_hash = ? AND s.expires_at > ? AND s.kind = ? AND u.deleted_at IS NULL AND ${notWithdrawing('s.user_id')}`),
     deleteSession: db.prepare('DELETE FROM sessions WHERE id = ?'),
     userSessions: db.prepare('SELECT id FROM sessions WHERE user_id = ?'),
     deleteUserSessions: db.prepare('DELETE FROM sessions WHERE user_id = ?'),
     deleteExpiredSessions: db.prepare('DELETE FROM sessions WHERE expires_at <= ?'),
+    // 코드는 세션에 매여 FK로 함께 지워지지만, 외래 키를 끈 연결(운영 명령의 sqlite3 등)에서도 남지 않게 직접 지운다.
+    deleteSessionCodes: db.prepare('DELETE FROM app_login_codes WHERE session_id = ?'),
+    deleteUserCodes: db.prepare('DELETE FROM app_login_codes WHERE user_id = ?'),
+
+    insertAppAttempt: db.prepare(`INSERT INTO app_login_attempts (attempt_hash, binding_hash, challenge, state, redirect, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)`),
+    appAttempt: db.prepare('SELECT * FROM app_login_attempts WHERE attempt_hash = ?'),
+    deleteAppAttempt: db.prepare('DELETE FROM app_login_attempts WHERE attempt_hash = ?'),
+    deleteExpiredAppAttempts: db.prepare('DELETE FROM app_login_attempts WHERE expires_at <= ?'),
+    insertAppCode: db.prepare('INSERT INTO app_login_codes (code_hash, user_id, session_id, challenge, expires_at) VALUES (?, ?, ?, ?, ?)'),
+    appCode: db.prepare(`SELECT c.user_id, c.challenge, c.expires_at FROM app_login_codes c
+      JOIN users u ON u.id = c.user_id
+      JOIN sessions s ON s.id = c.session_id AND s.user_id = c.user_id
+      WHERE c.code_hash = ? AND c.expires_at > ? AND s.expires_at > ? AND u.deleted_at IS NULL AND ${notWithdrawing('c.user_id')}`),
+    deleteAppCode: db.prepare('DELETE FROM app_login_codes WHERE code_hash = ?'),
+    deleteExpiredAppCodes: db.prepare('DELETE FROM app_login_codes WHERE expires_at <= ?'),
 
     insertSpace: db.prepare('INSERT INTO spaces (id, name, created_by, created_at) VALUES (?, ?, ?, ?)'),
     // 휴지통에 든 공간(space_trash, M3-10)은 없는 공간과 똑같이 보인다. 권한 함수가 memberRole을 쓰므로 모든 경로가 막힌다.
@@ -195,25 +216,66 @@ export function createSqliteStore(path: string, options: {
       const id = newId()
       transaction(db, () => {
         q.deleteExpiredSessions.run(s.createdAt)
-        q.insertSession.run(id, s.tokenHash, s.userId, s.createdAt, s.expiresAt)
+        q.insertSession.run(id, s.tokenHash, s.userId, s.createdAt, s.expiresAt, s.kind ?? 'web')
       })
-      return { id, userId: s.userId, createdAt: s.createdAt, expiresAt: s.expiresAt }
+      return { id, userId: s.userId, createdAt: s.createdAt, expiresAt: s.expiresAt, kind: s.kind ?? 'web' }
     },
 
-    async findSession(tokenHash, now) {
-      const row = q.session.get(tokenHash, now) as SessionRow | undefined
+    async findSession(tokenHash, now, kind) {
+      const row = q.session.get(tokenHash, now, kind) as SessionRow | undefined
       return row ? toSession(row) : null
     },
 
     async deleteSession(id) {
-      q.deleteSession.run(id)
+      transaction(db, () => {
+        q.deleteSessionCodes.run(id)
+        q.deleteSession.run(id)
+      })
     },
 
     async deleteUserSessions(userId) {
       return transaction(db, () => {
         const ids = (q.userSessions.all(userId) as { id: string }[]).map((r) => r.id)
+        q.deleteUserCodes.run(userId)
         q.deleteUserSessions.run(userId)
         return ids
+      })
+    },
+
+    async saveAppLoginAttempt(a: AppLoginAttempt, now: number) {
+      transaction(db, () => {
+        q.deleteExpiredAppAttempts.run(now)
+        q.insertAppAttempt.run(a.attemptHash, a.bindingHash, a.challenge, a.state, a.redirect, a.expiresAt)
+      })
+    },
+
+    async findAppLoginAttempt(attemptHash, now) {
+      const row = q.appAttempt.get(attemptHash) as AppAttemptRow | undefined
+      return row && row.expires_at > now ? toAppAttempt(row) : null
+    },
+
+    async deleteAppLoginAttempt(attemptHash) {
+      q.deleteAppAttempt.run(attemptHash)
+    },
+
+    async confirmAppLogin({ attemptHash, bindingHash, code }, now) {
+      return transaction(db, () => {
+        q.deleteExpiredAppAttempts.run(now)
+        q.deleteExpiredAppCodes.run(now)
+        const row = q.appAttempt.get(attemptHash) as AppAttemptRow | undefined
+        if (!row || row.expires_at <= now || row.binding_hash !== bindingHash) return null
+        q.deleteAppAttempt.run(attemptHash)
+        q.insertAppCode.run(code.codeHash, code.userId, code.sessionId, row.challenge, code.expiresAt)
+        return toAppAttempt(row)
+      })
+    },
+
+    async takeAppLoginCode(codeHash, now) {
+      return transaction(db, () => {
+        const row = q.appCode.get(codeHash, now, now) as { user_id: string; challenge: string } | undefined
+        q.deleteAppCode.run(codeHash)
+        q.deleteExpiredAppCodes.run(now)
+        return row ? { userId: row.user_id, challenge: row.challenge } : null
       })
     },
 

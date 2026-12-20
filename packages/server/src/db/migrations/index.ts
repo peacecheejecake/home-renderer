@@ -11,6 +11,7 @@ import { moves } from './0070-moves.ts'
 import { withdrawals } from './0080-withdrawals.ts'
 import { ai } from './0120-ai.ts'
 import { productImports } from './0130-product-imports.ts'
+import { appSessions } from './0140-app-sessions.ts'
 
 /** 서버의 모든 DB 변경. 새 변경은 파일을 더하고 여기에 적는다. */
-export const MIGRATIONS: readonly Migration[] = [accounts, images, library, rooms, history, sharing, memos, agents, moves, withdrawals, ai, productImports]
+export const MIGRATIONS: readonly Migration[] = [accounts, images, library, rooms, history, sharing, memos, agents, moves, withdrawals, ai, productImports, appSessions]

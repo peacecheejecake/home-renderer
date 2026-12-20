@@ -24,9 +24,11 @@ export interface CookieNames {
   login: string
   /** 이 브라우저가 연 공유 링크(M3-11) */
   share: string
+  /** 앱 로그인(M5-13)을 시작한 시스템 브라우저를 묶는 쿠키 */
+  appLogin: string
 }
 
 /** Secure 쿠키에는 __Host- 접두어를 붙여 하위 도메인이나 다른 경로가 덮어쓰지 못하게 한다. */
 export const cookieNames = (secure: boolean): CookieNames => secure
-  ? { session: '__Host-hr_session', login: '__Host-hr_login', share: '__Host-hr_share' }
-  : { session: 'hr_session', login: 'hr_login', share: 'hr_share' }
+  ? { session: '__Host-hr_session', login: '__Host-hr_login', share: '__Host-hr_share', appLogin: '__Host-hr_app_login' }
+  : { session: 'hr_session', login: 'hr_login', share: 'hr_share', appLogin: 'hr_app_login' }

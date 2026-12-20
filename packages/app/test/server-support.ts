@@ -20,10 +20,10 @@ export interface TestServer {
   close(): Promise<void>
 }
 
-/** 앱이 쓰는 경로를 모두 붙인 서버를 빈 포트에 띄운다(실제 실행 main.ts와 같은 조립). */
-export async function startTestServer(): Promise<TestServer> {
+/** 앱이 쓰는 경로를 모두 붙인 서버를 빈 포트에 띄운다(실제 실행 main.ts와 같은 조립). env는 설정에 더한다(웹뷰 앱 출처 등). */
+export async function startTestServer(env: Record<string, string> = {}): Promise<TestServer> {
   const config = loadConfig({
-    HOME_RENDERER_ENV: 'test', HOME_RENDERER_LOGIN: 'fake', HOME_RENDERER_PUBLIC_ORIGIN: ORIGIN, HOME_RENDERER_APP_ORIGIN: ORIGIN,
+    HOME_RENDERER_ENV: 'test', HOME_RENDERER_LOGIN: 'fake', HOME_RENDERER_PUBLIC_ORIGIN: ORIGIN, HOME_RENDERER_APP_ORIGIN: ORIGIN, ...env,
   })
   const store = createSqliteStore(':memory:')
   const fake = createFakeLoginProvider({ publicOrigin: config.publicOrigin })

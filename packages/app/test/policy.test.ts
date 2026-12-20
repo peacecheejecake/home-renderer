@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Plugin, UserConfig } from 'vite'
-import { AGENT_LINK, contentPolicy, serverOriginOf } from '../build/policy.ts'
+import { AGENT_LINK, contentPolicy, loginRedirectOf, serverOriginOf } from '../build/policy.ts'
 import config from '../vite.config.ts'
 
 afterEach(() => vi.unstubAllEnvs())
@@ -12,8 +12,33 @@ function built(mode: string) {
   const resolved = (config as (env: { mode: string; command: 'build' }) => UserConfig)({ mode, command: 'build' })
   const plugin = resolved.plugins!.flat().find((p) => (p as Plugin | null)?.name === 'home-renderer-content-policy') as Plugin
   const tags = (plugin.transformIndexHtml as unknown as () => { attrs: { content: string } }[])()
-  return { policy: tags[0]!.attrs.content, outDir: resolved.build!.outDir, origin: JSON.parse(String(resolved.define!['import.meta.env.VITE_HOME_RENDERER_SERVER_ORIGIN'])) as string }
+  return {
+    policy: tags[0]!.attrs.content, outDir: resolved.build!.outDir,
+    origin: JSON.parse(String(resolved.define!['import.meta.env.VITE_HOME_RENDERER_SERVER_ORIGIN'])) as string,
+    redirect: JSON.parse(String(resolved.define!['import.meta.env.VITE_HOME_RENDERER_LOGIN_REDIRECT'])) as string,
+  }
 }
+
+describe('앱 로그인 뒤 돌아올 주소(M5-13)', () => {
+  const server = new URL('https://home.example')
+  it('없으면 서버 도메인의 /app/callback이다', () => {
+    expect(loginRedirectOf(undefined, server)).toBe('https://home.example/app/callback')
+    expect(loginRedirectOf('  ', server)).toBe('https://home.example/app/callback')
+  })
+
+  it('https 주소, 앱 스킴, 이 컴퓨터의 http를 받는다', () => {
+    for (const ok of ['https://home.example/app/callback', 'homerenderer://auth/callback', 'com.example.home:/callback', 'http://127.0.0.1:5352/']) {
+      expect(loginRedirectOf(ok, server)).toBe(ok)
+    }
+  })
+
+  it('쿼리·#·계정 정보, 원격 http, 위험한 스킴, 정규화되지 않은 주소는 빌드를 멈춘다', () => {
+    for (const bad of ['https://home.example/cb?x=1', 'https://home.example/cb#a', 'https://u:p@home.example/cb', 'http://home.example/cb',
+      'javascript:alert(1)', 'data:text/html,x', 'blob:https://home.example/x', 'HTTPS://home.example/cb', 'https://home.example', 'not a url']) {
+      expect(() => loginRedirectOf(bad, server), bad).toThrow(/HOME_RENDERER_LOGIN_REDIRECT/)
+    }
+  })
+})
 
 describe('서버 주소 확인(앱 빌드)', () => {
   it('https 출처와 이 컴퓨터의 http만 받는다', () => {
@@ -51,9 +76,10 @@ describe('콘텐츠 보안 정책', () => {
 
 describe('빌드 설정(vite.config.ts)', () => {
   it('기본 빌드는 dist/에 웹 정책을 넣는다', () => {
-    const { policy, outDir, origin } = built('production')
+    const { policy, outDir, origin, redirect } = built('production')
     expect(outDir).toBe('dist')
     expect(origin).toBe('')
+    expect(redirect).toBe('')
     expect(policy).toBe(contentPolicy('web'))
   })
 
@@ -65,6 +91,15 @@ describe('빌드 설정(vite.config.ts)', () => {
     expect(origin).toBe('https://home.example')
     expect(policy).toBe(contentPolicy('app', new URL('https://home.example')))
     expect(policy).not.toContain(AGENT_LINK)
+  })
+
+  it('앱 빌드는 로그인 뒤 돌아올 주소를 앱 코드에 넘긴다', () => {
+    vi.stubEnv('HOME_RENDERER_SERVER_ORIGIN', 'https://home.example')
+    expect(built('app').redirect).toBe('https://home.example/app/callback')
+    vi.stubEnv('HOME_RENDERER_LOGIN_REDIRECT', 'homerenderer://auth/callback')
+    expect(built('app').redirect).toBe('homerenderer://auth/callback')
+    vi.stubEnv('HOME_RENDERER_LOGIN_REDIRECT', 'javascript:alert(1)')
+    expect(() => built('app')).toThrow(/HOME_RENDERER_LOGIN_REDIRECT/)
   })
 
   it('앱 빌드에 서버 주소가 없으면 설정을 읽을 때 멈춘다', () => {

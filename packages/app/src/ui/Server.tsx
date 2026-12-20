@@ -1,4 +1,4 @@
-import type { PendingStore, TabCoordinator } from '@home-renderer/collab'
+import type { PendingStore, TabCoordinator, Transport } from '@home-renderer/collab'
 import type { LibraryStore } from '@home-renderer/furniture'
 import type { AssetStore, DocumentStore, FilePicker } from '@home-renderer/platform'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
@@ -24,7 +24,7 @@ export interface ServerSide {
   /** 메모 옮기기. 없으면 메모를 옮기지 않는다. */
   memos?: MemoMove | undefined
   /** 서버 집의 실시간 편집(M3-14): 보내지 못한 변경의 저장소와 탭 조율. 탭마다 하나를 모든 집이 나눠 쓴다. 없으면 서버 집을 열지 않는다. */
-  live?: { store: PendingStore; tabs: TabCoordinator } | undefined
+  live?: { store: PendingStore; tabs: TabCoordinator; transport?: (spaceId: string, branchId: string) => Transport } | undefined
 }
 
 /** 서버에 있는 내 집. 옮기는 중인 공간은 moving이다. */

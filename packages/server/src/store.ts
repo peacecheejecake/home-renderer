@@ -42,11 +42,28 @@ export interface ServerStore {
   takeLoginAttempt(stateHash: string, now: number): Promise<LoginAttempt | null>
 
   createSession(session: NewSession): Promise<Session>
-  /** 만료되지 않았고 사용자가 탈퇴하지 않은 세션만 */
-  findSession(tokenHash: string, now: number): Promise<Session | null>
+  /** 만료되지 않았고 사용자가 탈퇴하지 않은 그 종류의 세션만. 쿠키 값으로 앱 세션을, 앱 토큰으로 쿠키 세션을 찾을 수 없다. */
+  findSession(tokenHash: string, now: number, kind: SessionKind): Promise<Session | null>
+  /** 세션과 그 세션이 확인한 앱 로그인 코드를 지운다. */
   deleteSession(id: string): Promise<void>
-  /** 그 사용자의 세션을 모두 지우고 지운 세션 id를 돌려준다. */
+  /** 그 사용자의 세션(웹과 앱)과 아직 쓰지 않은 앱 로그인 코드를 모두 지우고 지운 세션 id를 돌려준다. */
   deleteUserSessions(userId: string): Promise<string[]>
+
+  /** 앱 로그인 시작(M5-13). 만료된 다른 시도도 함께 지운다. */
+  saveAppLoginAttempt(attempt: AppLoginAttempt, now: number): Promise<void>
+  /** 지우지 않고 읽는다(확인 화면). 만료되었으면 null */
+  findAppLoginAttempt(attemptHash: string, now: number): Promise<AppLoginAttempt | null>
+  /** 시도를 지운다(취소). */
+  deleteAppLoginAttempt(attemptHash: string): Promise<void>
+  /**
+   * 확인 단계. 한 트랜잭션에서 시도를 꺼내며 지우고 한 번 쓰는 코드를 만든다. 시도가 없거나 만료되었거나
+   * bindingHash가 맞지 않으면 null이고 아무것도 만들지 않는다(맞지 않아도 시도는 남는다).
+   */
+  confirmAppLogin(input: { attemptHash: string; bindingHash: string; code: NewAppLoginCode }, now: number): Promise<AppLoginAttempt | null>
+  /**
+   * 코드를 꺼내며 지운다. 한 번만 꺼낼 수 있다. 만료되었거나, 확인한 세션이 끝났거나, 사용자가 탈퇴했거나 탈퇴 중이면 null.
+   */
+  takeAppLoginCode(codeHash: string, now: number): Promise<{ userId: string; challenge: string } | null>
 
   /** 공간을 만들고 만든 사람을 소유자로 넣는다. */
   createSpace(input: { name: string; ownerId: string; now: number }): Promise<Space>
@@ -98,17 +115,46 @@ export interface LoginAttempt {
   expiresAt: number
 }
 
+/** web: 브라우저 쿠키 세션. app: 웹뷰 앱의 세션 토큰(M5-13) */
+export type SessionKind = 'web' | 'app'
+
 export interface NewSession {
   tokenHash: string
   userId: string
   createdAt: number
   expiresAt: number
+  /** 기본 web */
+  kind?: SessionKind
 }
 
 export interface Session {
   id: string
   userId: string
   createdAt: number
+  expiresAt: number
+  kind: SessionKind
+}
+
+/** 시스템 브라우저에서 시작한 앱 로그인(M5-13) */
+export interface AppLoginAttempt {
+  /** 시도 주소에 든 값의 해시 */
+  attemptHash: string
+  /** 시작한 브라우저의 쿠키 값 해시. 남이 시작한 시도를 다른 브라우저에서 이어 갈 수 없게 한다. */
+  bindingHash: string
+  /** 앱이 만든 PKCE S256 challenge. 코드를 토큰으로 바꿀 때 검증값을 확인한다. */
+  challenge: string
+  /** 앱이 만든 값. 앱 주소로 돌려줄 때 그대로 붙인다. */
+  state: string
+  /** 허용 목록(HOME_RENDERER_WEBVIEW_REDIRECTS)에 있는 앱 주소 */
+  redirect: string
+  expiresAt: number
+}
+
+export interface NewAppLoginCode {
+  codeHash: string
+  userId: string
+  /** 확인한 브라우저 세션. 그 세션이 끝나면 코드도 지워진다. */
+  sessionId: string
   expiresAt: number
 }
 

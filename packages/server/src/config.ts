@@ -25,6 +25,15 @@ export interface ServerConfig {
   login: LoginConfig
   sessionTtlMs: number
   loginTtlMs: number
+  /**
+   * 웹뷰 앱(M5-13)의 Origin(예: capacitor://localhost, https://localhost). 이 출처의 요청은 쿠키를 보지 않고
+   * Authorization: Bearer 앱 세션 토큰으로만 인증한다. 웹 출처(allowedOrigins)와 겹칠 수 없다. 비면 앱 로그인이 꺼진다.
+   */
+  webviewOrigins: string[]
+  /** 앱 로그인 뒤 한 번 쓰는 코드를 돌려줄 앱 주소(Universal Link·App Link 또는 앱 스킴). 글자까지 정확히 같아야 한다. */
+  webviewRedirects: string[]
+  /** 앱 로그인의 한 번 쓰는 코드가 유효한 시간 */
+  appCodeTtlMs: number
   /** 요청 제한의 주소를 앞단 프록시가 붙인 머리글에서 얼마나 믿고 읽을지(clientAddress) */
   trustProxy: TrustProxy
 }
@@ -49,6 +58,51 @@ function origin(value: string, name: string): string {
   }
   return url.origin
 }
+
+/** 웹뷰 앱 출처로 받지 않는 스킴. 브라우저 안의 다른 문서나 스크립트가 쓰는 출처다. */
+const NOT_APP_SCHEMES = new Set(['javascript', 'data', 'blob', 'file', 'about', 'vbscript', 'ws', 'wss', 'ftp', 'chrome', 'chrome-extension', 'moz-extension', 'safari-web-extension'])
+
+/**
+ * 웹뷰 앱의 Origin 하나. https(Android `https://localhost`), 앱 스킴(iOS `capacitor://localhost`)을 받는다.
+ * http는 개발·시험에서만 받는다. 브라우저가 보내는 Origin 머리글과 글자까지 같아야 하므로 소문자 scheme://host[:port]만 받는다.
+ */
+function webviewOrigin(value: string, production: boolean): string {
+  const name = 'HOME_RENDERER_WEBVIEW_ORIGINS'
+  const match = /^([a-z][a-z0-9+.-]*):\/\/([a-z0-9.-]+|\[[0-9a-f:]+\])(:\d{1,5})?$/.exec(value)
+  if (!match) throw new ConfigError(`${name}는 소문자 scheme://host[:port] 형식이어야 한다: ${value}`)
+  const scheme = match[1]!
+  if (NOT_APP_SCHEMES.has(scheme)) throw new ConfigError(`${name}에 ${scheme} 출처는 넣을 수 없다`)
+  if (scheme === 'https' || scheme === 'http') origin(value, name)
+  if (scheme === 'http' && production) throw new ConfigError(`운영에서는 ${name}에 http 출처를 넣을 수 없다`)
+  return value
+}
+
+/**
+ * 앱 로그인 뒤 돌아갈 주소 하나. https(Universal Link·App Link)와 앱 스킴을 받는다. http는 개발·시험의 루프백 주소만 받는다.
+ * 서버가 code와 state를 쿼리로 붙이므로 쿼리와 #은 없어야 한다. 계정 정보가 든 주소도 거절한다.
+ */
+function webviewRedirect(value: string, production: boolean): string {
+  const name = 'HOME_RENDERER_WEBVIEW_REDIRECTS'
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new ConfigError(`${name}에 주소가 아닌 값이 있다: ${value}`)
+  }
+  const scheme = url.protocol.slice(0, -1)
+  if (!/^[a-z][a-z0-9+.-]*$/.test(scheme) || NOT_APP_SCHEMES.has(scheme)) throw new ConfigError(`${name}에 ${scheme} 주소는 넣을 수 없다`)
+  if (scheme === 'http' && (production || !isLoopback(url.hostname.replace(/^\[|\]$/g, '')))) {
+    throw new ConfigError(`${name}의 http 주소는 개발·시험의 루프백 주소만 받는다: ${value}`)
+  }
+  if (url.username || url.password || url.search || url.hash || value.includes('?') || value.includes('#')) {
+    throw new ConfigError(`${name}에는 쿼리, #, 계정 정보 없이 적는다: ${value}`)
+  }
+  // 서버는 이 글자 그대로 비교하고 URL로 다시 만들어 보낸다. 둘이 달라지지 않게 정규화된 값만 받는다.
+  if (url.href !== value) throw new ConfigError(`${name}의 주소는 정규화된 형태로 적는다(${url.href}): ${value}`)
+  return value
+}
+
+const list = (value: string | undefined) => [...new Set((value ?? '').split(',').map((s) => s.trim()).filter(Boolean))]
 
 /** 이 기기 안에서만 닿는 주소인지. 0.0.0.0, ::처럼 모든 주소에 묶는 값은 루프백이 아니다. */
 function isLoopback(host: string): boolean {
@@ -117,6 +171,15 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
 
   const trustProxy = trustProxyOf(env.HOME_RENDERER_TRUST_PROXY)
 
+  const webviewOrigins = list(env.HOME_RENDERER_WEBVIEW_ORIGINS).map((v) => webviewOrigin(v, production))
+  // 같은 출처를 둘 다에 넣으면 그 출처의 요청을 쿠키로 볼지 토큰으로 볼지 정할 수 없다.
+  const overlap = webviewOrigins.find((o) => allowedOrigins.includes(o))
+  if (overlap) throw new ConfigError(`${overlap}는 웹 출처(PUBLIC_ORIGIN, APP_ORIGIN, ALLOWED_ORIGINS)와 앱 출처(WEBVIEW_ORIGINS)에 함께 둘 수 없다`)
+  const webviewRedirects = list(env.HOME_RENDERER_WEBVIEW_REDIRECTS).map((v) => webviewRedirect(v, production))
+  if ((webviewOrigins.length === 0) !== (webviewRedirects.length === 0)) {
+    throw new ConfigError('앱 로그인은 HOME_RENDERER_WEBVIEW_ORIGINS와 HOME_RENDERER_WEBVIEW_REDIRECTS를 함께 정해야 켜진다')
+  }
+
   return {
     env: mode,
     host,
@@ -130,6 +193,9 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
     sessionTtlMs: 30 * DAY,
     loginTtlMs: 10 * 60 * 1000,
     trustProxy,
+    webviewOrigins,
+    webviewRedirects,
+    appCodeTtlMs: 60 * 1000,
   }
 }
 
@@ -140,4 +206,15 @@ export function loadConfig(env: Record<string, string | undefined>): ServerConfi
 export function proxyWarning(config: Pick<ServerConfig, 'env' | 'host' | 'trustProxy'>): string | null {
   if (config.env !== 'production' || config.trustProxy !== false || !isLoopback(config.host)) return null
   return 'HOME_RENDERER_TRUST_PROXY가 0인데 서버가 루프백에 묶여 있다. 같은 기기의 앞단 뒤라면 HTTPS 검사가 사실상 꺼진다. Caddy면 1, Cloudflare Tunnel이면 cloudflare로 정한다'
+}
+
+/**
+ * 운영에서 앱 로그인의 돌아올 주소에 앱 스킴(https가 아닌 것)이 있으면 경고한다(M5-13). 같은 스킴을 등록한 다른 앱이
+ * 코드를 받을 수 있고, https와 함께 두면 남이 시작한 시도에서 스킴 쪽을 고를 수 있다. 확인 단계와 PKCE가 있어 시작은 막지 않는다.
+ */
+export function webviewWarning(config: Pick<ServerConfig, 'env' | 'webviewRedirects'>): string | null {
+  if (config.env !== 'production') return null
+  const schemes = config.webviewRedirects.filter((r) => !r.startsWith('https://'))
+  if (schemes.length === 0) return null
+  return `HOME_RENDERER_WEBVIEW_REDIRECTS에 https가 아닌 앱 스킴 주소가 있다(${schemes.join(', ')}). 같은 스킴을 등록한 다른 앱이 로그인 코드를 받을 수 있으므로 운영에서는 Universal Link·App Link(https)만 쓰기를 권한다`
 }

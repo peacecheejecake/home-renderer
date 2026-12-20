@@ -98,8 +98,11 @@ export function sealRestoredDatabase(db: DatabaseSync, now: number): Pick<Restor
   try {
     const count = (sql: string, ...params: number[]) => Number(db.prepare(sql).run(...params).changes)
     const roomsReset = resetRooms(db, now)
+    // 앱 로그인 코드(M5-13)는 세션에 매여 있지만 외래 키를 끈 연결에서도 남지 않게 먼저 지운다.
+    if (tableExists(db, 'app_login_codes')) count('DELETE FROM app_login_codes')
     const sessionsRemoved = count('DELETE FROM sessions')
     count('DELETE FROM login_attempts')
+    if (tableExists(db, 'app_login_attempts')) count('DELETE FROM app_login_attempts')
     const linksRevoked = tableExists(db, 'share_links')
       ? count('UPDATE share_links SET revoked_at = ?, revoked_by = NULL WHERE revoked_at IS NULL', now) : 0
     const tokensRevoked = tableExists(db, 'agent_tokens')

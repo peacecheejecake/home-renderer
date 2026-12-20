@@ -11,6 +11,22 @@ export interface Platform {
   readonly auth: LoginOpener
   readonly links: LinkOpener
   readonly lifecycle: Lifecycle
+  readonly secrets: SecretStore
+}
+
+/**
+ * 짧은 비밀값(앱 세션 토큰, 진행 중인 로그인의 검증값)을 두는 곳(M5-13). 앱은 기기의 안전한 저장소(Keychain, Keystore)에
+ * 두고(M5-14), 다시 시작해도 남는다. 웹은 쿠키로 로그인하므로 쓰지 않는다. 웹 구현은 웹뷰 앱 빌드를 브라우저에서 시험할 때만
+ * 쓰는 대용품(이 탭의 sessionStorage)이라 안전한 저장소가 아니다.
+ *
+ * 키는 앱이 정한 짧은 이름, 값은 문자열이다. 저장하지 못하면 `STORAGE_FAILED`로 실패한다.
+ */
+export interface SecretStore {
+  /** 없으면 null */
+  get(key: string): Promise<string | null>
+  set(key: string, value: string): Promise<void>
+  /** 없는 키를 지워도 성공한다. */
+  delete(key: string): Promise<void>
 }
 
 /** 로그인을 마치고 앱으로 돌아온 주소. 앱이 이 주소의 값(한 번 쓰는 코드 등)을 서버에 보내 로그인을 끝낸다. */
