@@ -1,8 +1,9 @@
-import { useId, useState, type CSSProperties, type FormEvent } from 'react'
+import { useId, useState, type FormEvent } from 'react'
 import {
   HISTORY_LIMITS, authorLabel, branchNameProblem, messageProblem, type Branch, type Commit, type CommitKind,
 } from '../model.ts'
 import { shortId } from '../plan.ts'
+import { badge, button, errorText, primary } from './styles.ts'
 
 const KIND_LABEL: Record<CommitKind, string | null> = {
   commit: null, auto: '자동 커밋', revert: '되돌리기', replace: '다른 브랜치로 바꿈', merge: '병합',
@@ -10,13 +11,6 @@ const KIND_LABEL: Record<CommitKind, string | null> = {
 
 const timeFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })
 export const formatCommitTime = (time: number) => timeFormat.format(time)
-
-const button: CSSProperties = {
-  minHeight: 40, padding: '0 12px', borderWidth: 1, borderStyle: 'solid', borderColor: '#9ca3af', borderRadius: 6, background: '#fff', font: 'inherit',
-  color: 'inherit', cursor: 'pointer', touchAction: 'manipulation',
-}
-const primary: CSSProperties = { ...button, background: '#1f2937', borderColor: '#1f2937', color: '#fff' }
-const errorText: CSSProperties = { color: '#b91c1c', margin: 0 }
 
 export interface CommitListProps {
   commits: readonly Commit[]
@@ -78,10 +72,6 @@ export function CommitList(props: CommitListProps) {
       {loading && <p role="status" style={{ margin: 0, color: '#6b7280' }}>불러오는 중…</p>}
     </section>
   )
-}
-
-const badge: CSSProperties = {
-  marginLeft: 6, padding: '1px 6px', borderRadius: 4, background: '#f3f4f6', fontSize: 12, fontWeight: 400,
 }
 
 export interface BranchPickerProps {

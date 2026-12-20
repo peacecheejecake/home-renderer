@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>비교·병합 데모</title>
+    <link rel="icon" href="data:," />
+    <style>
+      body { margin: 0; font: 14px system-ui, sans-serif; color: #1f2937; background: #e5e7eb; }
+      main { display: grid; gap: 12px; padding: 12px; box-sizing: border-box; min-height: 100dvh; align-content: start; }
+      .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      .bar h1 { margin: 0; font-size: 18px; flex: 1 1 100%; }
+      .bar button, .bar select, .bar input { min-height: 40px; padding: 0 10px; border: 1px solid #9ca3af; border-radius: 6px; background: #fff; font: inherit; }
+      .bar output { flex: 1 1 100%; color: #374151; min-height: 1.2em; }
+      .panes { display: grid; grid-template-columns: minmax(0, 720px) minmax(0, 1fr); gap: 12px; align-items: start; }
+      @media (max-width: 900px) { .panes { grid-template-columns: minmax(0, 1fr); } }
+      .view { display: grid; gap: 8px; align-content: start; padding: 12px; background: #fff; border-radius: 8px; }
+      .view h2 { margin: 0; font-size: 16px; }
+      .hint { margin: 0; color: #6b7280; font-size: 12px; }
+      :focus-visible { outline: 3px solid #2563eb; outline-offset: 2px; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="./merge.tsx"></script>
+  </body>
+</html>
