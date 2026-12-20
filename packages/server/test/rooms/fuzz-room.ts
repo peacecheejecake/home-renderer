@@ -39,6 +39,9 @@ export class MemorySocket extends EventEmitter {
 /**
  * 실제 방(RoomManager, Room, SQLite 저장소)을 collab의 FuzzRoom 모양으로 감싼다. runClientFuzz({ makeRoom })에 넘긴다.
  * 가상 시계로 돌기 위해 방이 일 사이에 이벤트 루프에 양보하지 않게 하고(yieldBetweenTasks: false), 한도는 시험을 막지 않게 넓힌다.
+ * 방의 실제 시계 타이머(tick, 심장 박동, 빈 방 닫기, 접속 상태 묶어 보내기)는 가상 시간 동안 울리지 않게 아주 길게 둔다.
+ * 울리면 그 메시지가 가상 네트워크의 난수를 한 번 더 써서, 같은 시드라도 기계가 얼마나 바쁜지에 따라 다른 경로를 돈다.
+ * 특히 접속 상태는 실제 50ms마다 묶어 보내므로 부하 때 시드의 경로가 바뀌어, 드문 경로(ENDPOINT_CHANGED 등)를 못 지나거나 다른 경로에서 실패했다.
  * 서버 안의 일(runAgent, runServer, reset, trim)은 방의 줄에 넣고 바로 돌아온다. 결과는 확정 메시지로 드러난다.
  */
 export class RealFuzzRoom implements FuzzRoom {
@@ -70,7 +73,7 @@ export class RealFuzzRoom implements FuzzRoom {
       limits: {
         logKeep: options.logLimit, trimEvery: 1, messagesPerSecond: 1e9, messageBurst: 1e9, bytesPerSecond: 1e12, byteBurst: 1e12,
         hellosPerSecond: 1e9, helloBurst: 1e9, maxQueuedPerConnection: 1e9, cpuShare: 1, cpuBurstMs: 1e12,
-        tickMs: 1e9, heartbeatMs: 1e9, idleCloseMs: 1e9,
+        tickMs: 1e9, heartbeatMs: 1e9, idleCloseMs: 1e9, presenceFlushMs: 1e9,
       },
     })
     void manager.createWorkingCopy('fuzz-space', 'main', scene)

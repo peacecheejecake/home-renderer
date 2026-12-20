@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -11,21 +10,7 @@ import { loadImageConfig } from '../src/images/config.ts'
 import {
   describeAi, LOCAL_DEFAULT_PORT, localPaths, LocalUsageError, parseLocalArgs, planLocal, type LocalOptions, type LocalPaths,
 } from '../scripts/local-plan.ts'
-import { freePort, RemoteBrowser, SERVER_ROOT, writeEnvFile } from './ops/remote.ts'
-
-/** 앱 포트와 서버 포트(+1)가 모두 빈 포트. 다른 시험의 서버가 +1을 잡고 있으면 실행기가 거절한다. */
-async function freePair(): Promise<number> {
-  for (;;) {
-    const port = await freePort()
-    if (port > 65000) continue
-    const free = await new Promise<boolean>((r) => {
-      const probe = createNetServer()
-      probe.once('error', () => r(false))
-      probe.listen(port + 1, '127.0.0.1', () => probe.close(() => r(true)))
-    })
-    if (free) return port
-  }
-}
+import { freePorts, RemoteBrowser, SERVER_ROOT, writeEnvFile } from './ops/remote.ts'
 
 const KEY = `sk-ant-api03-${'Q'.repeat(30)}local-test-key`
 const HOME = '/Users/someone'
@@ -182,7 +167,7 @@ describe('로컬 실사용 실행: 실제로 띄우기', () => {
 
   it('서버 포트(앱 포트+1)를 다른 프로그램이 쓰면 띄우지 않고 알린다', async () => {
     dir = mkdtempSync(join(tmpdir(), 'hr-local-'))
-    const port = await freePair()
+    const port = await freePorts(2)
     // 건강 확인에 200으로 답하는 남의 서버. 이것을 내 서버로 알면 안 된다.
     const other = createServer((_req, res) => res.end('{"ok":true}'))
     await new Promise<void>((r) => other.listen(port + 1, '127.0.0.1', r))
@@ -213,7 +198,7 @@ describe('로컬 실사용 실행: 실제로 띄우기', () => {
     dir = mkdtempSync(join(tmpdir(), 'hr-local-'))
     const envFile = join(dir, 'local.env')
     writeEnvFile(envFile, { ANTHROPIC_API_KEY: KEY })
-    const port = await freePair()
+    const port = await freePorts(2)
     const data = join(dir, 'data')
     const run = launch(['--port', String(port)], { HOME_RENDERER_LOCAL_DIR: data, HOME_RENDERER_LOCAL_ENV: envFile, ANTHROPIC_API_KEY: 'shell-key-ignored' })
     const until = Date.now() + 90_000

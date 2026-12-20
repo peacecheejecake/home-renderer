@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, writeFileSync } from 'node:fs'
-import { createServer, type AddressInfo } from 'node:net'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { Browser, type Harness } from '../helpers.ts'
@@ -11,18 +11,41 @@ export const MAIN = join(SERVER_ROOT, 'src', 'main.ts')
 export const OPS = join(SERVER_ROOT, 'scripts', 'ops.ts')
 
 /**
- * 지금 비어 있는 포트를 받는다. 다른 작업 폴더의 시험이 같은 때 돌 수 있어 고정 포트를 쓰면 서로의 서버에 막힌다.
- * 닫은 뒤 서버를 띄우기까지 잠깐 비지만, 운영체제는 방금 내준 임시 포트를 곧바로 다시 내주지 않는다.
+ * 고르는 범위. 운영체제가 나가는 연결에 내주는 임시 포트(macOS 49152~65535, 리눅스 32768~60999) 밖이다.
+ * 임시 포트를 고르면 확인한 뒤 서버가 듣기 전이나 다시 띄우는 사이에 다른 시험의 HTTP 연결이 그 포트를 가져갈 수 있다.
  */
-export function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer()
-    server.once('error', reject).listen(0, '127.0.0.1', () => {
-      const { port } = server.address() as AddressInfo
-      server.close(() => resolve(port))
-    })
-  })
+const PORT_MIN = 20_000
+const PORT_MAX = 32_000
+
+/** 이 주소에 묶을 수 있는지. 그 주소 종류(IPv6 등)가 이 컴퓨터에 없으면 아무도 쓸 수 없으니 비었다고 본다. */
+const canBind = (port: number, host: string) => new Promise<boolean>((resolve) => {
+  const probe = createServer()
+  probe.once('error', (error: NodeJS.ErrnoException) => resolve(error.code === 'EADDRNOTAVAIL' || error.code === 'EAFNOSUPPORT'))
+  probe.listen({ port, host, exclusive: true }, () => probe.close(() => resolve(true)))
+})
+
+/**
+ * 지금 비어 있는 연속 포트 count개의 첫 번호를 받는다. 다른 작업 폴더의 시험이 같은 때 돌 수 있어 고정 포트를 쓰면 서로의 서버에 막힌다.
+ * 루프백과 모든 주소를 IPv4·IPv6로 다 본다. 묶는 쪽이 SO_REUSEADDR을 쓰면 127.0.0.1만 보아서는 0.0.0.0이나 ::1에서 듣는 프로그램을 놓친다.
+ */
+export async function freePorts(count: number): Promise<number> {
+  for (;;) {
+    const first = PORT_MIN + Math.floor(Math.random() * (PORT_MAX - PORT_MIN - count))
+    let free = true
+    for (let port = first; free && port < first + count; port++) {
+      for (const host of ['127.0.0.1', '::1', '0.0.0.0', '::']) {
+        if (!await canBind(port, host)) {
+          free = false
+          break
+        }
+      }
+    }
+    if (free) return first
+  }
 }
+
+/** 지금 비어 있는 포트 하나 */
+export const freePort = () => freePorts(1)
 
 /** 환경 파일을 0600으로 쓴다. */
 export function writeEnvFile(path: string, env: Record<string, string>) {

@@ -4,9 +4,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
-import { copySourceTree, dbMigrations, layoutOf, processService, readState } from '../../src/ops/deploy.ts'
+import { copySourceTree, dbMigrations, layoutOf, readState } from '../../src/ops/deploy.ts'
 import { LiveClient, putWall, sleep } from '../rooms/helpers.ts'
 import { freePort, RemoteBrowser, runOps, writeEnvFile } from './remote.ts'
+import { guardDir, stopProcessesUnder } from './sweep.ts'
 
 /** 서버를 띄울 포트. 다른 작업 폴더에서 같은 시험이 동시에 돌 수 있어 고정하지 않는다. */
 const PORT = await freePort()
@@ -14,14 +15,21 @@ const BASE = `http://127.0.0.1:${PORT}`
 const REPO = join(import.meta.dirname, '..', '..', '..', '..')
 
 let dir = ''
+let guard: ReturnType<typeof guardDir> | null = null
 const clients: CollabClient[] = []
-// stop()은 SIGTERM 뒤 20초, SIGKILL 뒤 5초까지 기다린다. 기본 10초로 끊으면 부하 때 정리가 끝나기 전에 시험이 실패한다.
+// 서버는 SIGTERM 뒤 20초까지 기다린 다음 SIGKILL로 끈다. 기본 10초로 끊으면 부하 때 정리가 끝나기 전에 시험이 실패한다.
 afterEach(async () => {
   for (const c of clients.splice(0)) await c.close()
-  // 이 시험이 띄운 서버만 끈다.
-  if (dir) await processService(layoutOf(join(dir, 'root')), join(dir, 'root', 'shared', 'home-renderer.env')).stop()
-  if (dir) rmSync(dir, { recursive: true, force: true })
-}, 30_000)
+  if (dir) {
+    // 이 시험이 띄운 것만 끈다. 시간 초과로 끝났으면 운영 명령(deploy)이 아직 돌며 서버를 새로 띄울 수 있어,
+    // pid 파일의 서버만이 아니라 이 임시 폴더를 명령줄에 담은 프로세스(운영 명령과 서버)를 모두 끈다.
+    await stopProcessesUnder(dir, { except: guard ? [guard.pid] : [] })
+    rmSync(dir, { recursive: true, force: true })
+  }
+  guard?.release()
+  guard = null
+  dir = ''
+}, 40_000)
 
 async function until(check: () => boolean, timeoutMs: number, what: string) {
   const end = Date.now() + timeoutMs
@@ -45,6 +53,8 @@ const health = async () => (await (await fetch(`${BASE}/api/health`)).json()) as
 describe('배포와 되돌리기(M3-17 기준 1)', () => {
   it('명령 하나로 새 버전을 올리고, 실패하면 자동으로, 명령으로도 앞 버전으로 돌아가며, 편집자는 끊겨도 이어 간다', async () => {
     dir = mkdtempSync(join(tmpdir(), 'hr-deploy-'))
+    // 실행기를 끊어 afterEach가 돌지 못해도 서버가 남지 않게 한다.
+    guard = guardDir(dir)
     const root = join(dir, 'root')
     const source = join(dir, 'source')
     mkdirSync(join(root, 'shared'), { recursive: true })

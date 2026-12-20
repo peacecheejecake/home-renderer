@@ -174,13 +174,15 @@ describe('M3-8과 맞춘 것', () => {
   })
 
   it('pong이 없는 연결은 끊는다', async () => {
-    r = await startRooms({ limits: { heartbeatMs: 50 } })
+    // 서버와 클라이언트가 한 프로세스라 이벤트 루프가 심장 박동 간격보다 오래 멈추면(부하 때) 다음 확인이 pong을 읽기 전에 돌아
+    // 멀쩡한 b도 끊긴다. 50ms였을 때 그랬다. 간격을 넉넉히 두고 a는 두 번의 확인을 넘게 멈춘다.
+    r = await startRooms({ limits: { heartbeatMs: 400 } })
     const a = await LiveClient.open(r.f.owner, r.path())
     const b = await LiveClient.open(r.f.owner, r.path())
     await a.hello()
     await b.hello()
     ;(a.socket as unknown as { _socket: { pause(): void } })._socket.pause()
-    await sleep(300)
+    await sleep(1300)
     ;(a.socket as unknown as { _socket: { resume(): void } })._socket.resume()
     expect(await a.closed()).toBe(1006)
     expect(b.closeCode).toBeNull()
@@ -353,28 +355,40 @@ describe('기준 5: 잘못된 변경과 너무 크거나 잦은 메시지', () =
 })
 
 describe('기준 6: 느린 연결', () => {
-  it('받지 않는 연결은 끊고, 다른 사람의 전달은 늦어지지 않는다', async () => {
-    r = await startRooms({ limits: { maxBufferedBytes: 64 * 1024, messageBurst: 5000, messagesPerSecond: 5000, maxQueuedPerConnection: 5000 } })
+  // 늦어지지 않았는지는 같은 방에서 느린 연결이 없을 때 같은 양을 보낸 시간과 견준다. 절대 시간(예전 5초)은 다른 시험과 CPU를 나눠 쓰면
+  // 넘었다. 보낼 자리를 기다리는 구현이면 느린 연결을 끊을 때까지 멈추므로 기다리는 한도(60초)에 걸리거나 기준 시간의 몇 배가 된다.
+  it('받지 않는 연결은 끊고, 다른 사람의 전달은 늦어지지 않는다', { timeout: 120_000 }, async () => {
+    const N = 3000
+    r = await startRooms({ limits: { maxBufferedBytes: 64 * 1024, messageBurst: 3 * N, messagesPerSecond: 3 * N, maxQueuedPerConnection: 3 * N } })
     const slow = await LiveClient.open(r.f.writer, r.path())
     await slow.hello()
     const a = await LiveClient.open(r.f.owner, r.path())
     const b = await LiveClient.open(r.f.owner, r.path())
     await a.hello()
     await b.hello()
-    // 받는 쪽 소켓을 멈춘다. 서버의 보낼 자리가 쌓인다.
-    ;(slow.socket as unknown as { _socket: { pause(): void } })._socket.pause()
     a.submit([{ type: 'put', kind: 'rooms', entity: { id: 'room1', levelId: 'level-1', name: 'a', type: 'other', anchor: { x: 1, y: 1 } } }])
-    const started = performance.now()
-    // 운영체제의 소켓 버퍼가 먼저 차도록 확정을 많이 보낸다(묶음마다 400byte쯤).
-    for (let i = 2; i <= 3000; i++) {
-      a.submit([{ type: 'patch', kind: 'rooms', id: 'room1', set: { name: `${i}`.padEnd(190, 'x') }, unset: [] }])
-      if (i % 100 === 0) await a.result(i)
+    await b.result(1, a.clientId)
+    /** a가 확정 N개를 보내고 b가 마지막 것까지 받는 데 걸린 시간(묶음마다 400byte쯤) */
+    const sendBatch = async () => {
+      const first = a.opNo + 1
+      const started = performance.now()
+      for (let i = first; i < first + N; i++) {
+        a.submit([{ type: 'patch', kind: 'rooms', id: 'room1', set: { name: `${i}`.padEnd(190, 'x') }, unset: [] }])
+        if (i % 100 === 0) await a.result(i)
+      }
+      await b.result(first + N - 1, a.clientId, 60_000)
+      return performance.now() - started
     }
-    await b.result(3000, a.clientId, 20_000)
-    const elapsed = performance.now() - started
+    // 기준: 느린 연결도 받고 있을 때
+    const baseline = await sendBatch()
+    expect(slow.closeCode).toBeNull()
+    // 받는 쪽 소켓을 멈춘다. 운영체제의 소켓 버퍼가 먼저 차도록 확정을 많이 보내 서버의 보낼 자리가 쌓이게 한다.
+    ;(slow.socket as unknown as { _socket: { pause(): void } })._socket.pause()
+    const stalled = await sendBatch()
     ;(slow.socket as unknown as { _socket: { resume(): void } })._socket.resume()
     expect(await slow.closed()).toBe(1006)
-    expect(elapsed).toBeLessThan(5000)
+    if (process.env.ROOM_REPORT) console.log({ baseline, stalled })
+    expect(stalled).toBeLessThan(baseline * 3 + 1000)
     const room = await r.manager.open(r.f.spaceId, 'main')
     expect(room!.peerCount).toBe(2)
   })

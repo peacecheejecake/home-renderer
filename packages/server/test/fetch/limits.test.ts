@@ -4,7 +4,7 @@ import { createServer as createHttpsServer } from 'node:https'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { brotliCompressSync, gzipSync, deflateSync } from 'node:zlib'
+import { brotliCompressSync, constants as zlibConstants, gzipSync, deflateSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createSafeFetcher, FetchRefused, type FetchFailure, type FetchLimits } from '../../src/fetch/fetcher.ts'
 import { fakeDns, outsideAttempts, PUBLIC_V4, shopFetcher, startShop, type FakeShop } from './harness.ts'
@@ -65,7 +65,8 @@ describe('크기 한도', () => {
   it.each([
     ['gzip', (b: Buffer) => gzipSync(b)],
     ['deflate', (b: Buffer) => deflateSync(b)],
-    ['br', (b: Buffer) => brotliCompressSync(b)],
+    // 기본 품질(11)로 50MB를 누르면 폭탄을 만드는 데만 1초, 부하 때 수 초가 걸려 시험 한도를 넘었다. 품질 5도 100byte 안팎이다.
+    ['br', (b: Buffer) => brotliCompressSync(b, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 5 } })],
   ] as const)('압축 폭탄(%s): 압축을 푼 크기가 한도를 넘으면 끊는다', async (encoding, compress) => {
     const bomb = compress(Buffer.alloc(50 * 1024 * 1024, 0x61))
     expect(bomb.length).toBeLessThan(SMALL.maxBytes)

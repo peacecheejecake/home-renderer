@@ -24,7 +24,9 @@ afterEach(async () => {
   pool = null
 })
 
-describe('작업자 스레드 묶음', () => {
+// 시험마다 작업자 스레드를 새로 띄운다(모듈을 읽는 데 부하 때 몇 초). 묶음 자신도 띄우는 시간은 한도에 넣지 않고 20초까지 기다리므로
+// vitest 기본 5초에 맞추지 않는다. 여기서 보는 한도(stepMs, callMs)는 시험마다 따로 준다.
+describe('작업자 스레드 묶음', { timeout: 30_000 }, () => {
   it('도구를 작업자 스레드에서 실행하고 집은 주 스레드에서 읽는다', async () => {
     pool = new AgentPool({ size: 1 })
     const reply = await pool.run(fakeHost(), 'u1', { tool: 'list_homes', input: {}, agent: '시험' })
@@ -51,7 +53,9 @@ describe('작업자 스레드 묶음', () => {
   })
 
   it('도구 하나가 한도를 넘으면 TIMEOUT으로 답하고 다음 요청은 받는다', async () => {
-    pool = new AgentPool({ size: 1, callMs: 50 })
+    // 한도는 묶음 전체에 걸리므로 뒤의 정상 요청도 그 안에 끝나야 한다. 50ms로 두면 부하 때 정상 요청(새 스레드의 첫 실행)도 넘어 TIMEOUT이 났다.
+    // 막힌 도구는 끝나지 않으니 한도가 얼마든 TIMEOUT이 된다.
+    pool = new AgentPool({ size: 1, callMs: 2000 })
     const stuck = fakeHost({ listHomes: () => new Promise(() => {}) })
     expect(await pool.run(stuck, 'u1', { tool: 'list_homes', input: {}, agent: '시험' })).toMatchObject({ isError: true, body: { code: 'TIMEOUT' } })
     expect((await pool.run(fakeHost(), 'u1', { tool: 'list_homes', input: {}, agent: '시험' })).isError).toBe(false)

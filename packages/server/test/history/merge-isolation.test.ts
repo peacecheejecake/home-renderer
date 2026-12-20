@@ -135,12 +135,19 @@ describe('무거운 병합 계산이 다른 방을 멈추지 않는다(M5-6 기�
     const scene = worstScene()
     const moved = structuredClone(scene)
     moved.walls.w!.end = { x: 99990, y: 0 }
+    // 무거운 검사가 하나뿐인 미리보기 스레드를 잡는다. 검사 자체의 결과는 이 시험의 대상이 아니다.
+    // 부하 때는 스레드를 띄우는 시간과 검사가 길어져 검사 한도(20초)를 넘을 수 있으므로 TIMEOUT도 받는다.
+    let slowDone = false
     const slow = workers.check({ ours: scene, theirs: scene, result: moved })
+      .then(() => 'ok', (error: MergeRunnerError) => error.code)
+      .finally(() => { slowDone = true })
     await sleep(50)
-    const started = performance.now()
-    await expect(workers.compute({ base: scene, ours: scene, theirs: scene, choices: [] }, 'preview')).rejects.toMatchObject({ code: 'TIMEOUT' })
-    expect(performance.now() - started).toBeLessThan(1000)
-    await slow
+    // 줄에서 기다리다 한도를 넘어 TIMEOUT이고(차례를 얻은 뒤의 한도가 아니다), 앞의 검사가 끝나기를 기다리지 않았다.
+    // 걸린 시간을 절대값으로 재면 부하 때 이벤트 루프가 늦어 흔들리므로 무엇이 먼저 끝났는지로 본다.
+    await expect(workers.compute({ base: scene, ours: scene, theirs: scene, choices: [] }, 'preview'))
+      .rejects.toMatchObject({ code: 'TIMEOUT', message: expect.stringContaining('차례를 기다림') })
+    expect(slowDone).toBe(false)
+    expect(['ok', 'TIMEOUT']).toContain(await slow)
   })
 
   it('작업자는 한도를 넘으면 스레드째 끝내고 다음 요청은 새 스레드로 한다', { timeout: 60_000 }, async () => {
