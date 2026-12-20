@@ -161,7 +161,8 @@ describe('로컬 실사용 실행: 실제로 띄우기', () => {
     let out = ''
     child.stdout.on('data', (c: Buffer) => { out += c.toString() })
     child.stderr.on('data', (c: Buffer) => { out += c.toString() })
-    const exited = new Promise<number | null>((r) => child.once('exit', (code) => r(code)))
+    // 'exit'는 파이프를 다 읽기 전에 올 수 있다. 부하 때 출력이 빈 채로 단언했다. 'close'는 출력까지 다 받은 뒤다.
+    const exited = new Promise<number | null>((r) => child.once('close', (code) => r(code)))
     return { child, exited, output: () => out }
   }
 

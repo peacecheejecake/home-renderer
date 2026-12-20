@@ -1,6 +1,6 @@
 import { makeChoice, type Commit, type MergeConflict } from '@home-renderer/history/core'
 import { emptyScene, type Scene, type WireChange } from '@home-renderer/scene-core'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MergeWorkers, MergeRunnerError, inProcessMergeRunner, type MergeRunner } from '../../src/history/merge-runner.ts'
 import type { Browser } from '../helpers.ts'
 import { LiveClient, sleep } from '../rooms/helpers.ts'
@@ -12,12 +12,12 @@ import { newRequestId, startHistory, type HistoryHarness } from './helpers.ts'
  * 개발용 Mac에서 2초를 넘는다(bench/merge-worst.ts의 E). 계산을 작업자 스레드에서 하므로 그동안 다른 방의 확정이 300ms 안이다.
  */
 const L = 'level-1'
-function worstScene(): Scene {
+function worstScene(openings = 1399): Scene {
   const s = emptyScene()
   s.levels[L] = { id: L, name: '1층', elevation: 0, ceilingHeight: 2300 }
   s.walls.w = { id: 'w', levelId: L, start: { x: 0, y: 0 }, end: { x: 100000, y: 0 }, thickness: 100 }
   s.walls.light = { id: 'light', levelId: L, start: { x: 0, y: 5000 }, end: { x: 3000, y: 5000 }, thickness: 100 }
-  for (let i = 0; i < 1399; i++) {
+  for (let i = 0; i < openings; i++) {
     s.openings[`o${i}`] = { id: `o${i}`, position: { wallId: 'w', x: 50000, y: 0 }, kind: 'window', width: 800, height: 1000, sillHeight: 900 }
   }
   return s
@@ -148,6 +148,27 @@ describe('무거운 병합 계산이 다른 방을 멈추지 않는다(M5-6 기�
       .rejects.toMatchObject({ code: 'TIMEOUT', message: expect.stringContaining('차례를 기다림') })
     expect(slowDone).toBe(false)
     expect(['ok', 'TIMEOUT']).toContain(await slow)
+  })
+
+  it('스레드를 띄우는 시간은 한도에 넣지 않는다', { timeout: 60_000 }, async () => {
+    const workers = new MergeWorkers({ checkMs: 1000 })
+    runner = workers
+    // 개발용 Mac에서 검사에 수십 ms 걸리는 장면. 띄우는 시간이 한도에 들면 남은 한도가 0이라 이 검사가 끝나기 전에 TIMEOUT이다.
+    const scene = worstScene(200)
+    const moved = structuredClone(scene)
+    moved.walls.w!.end = { x: 99990, y: 0 }
+    // 미리보기 줄은 미리 띄우지 않으므로 이 요청이 새 스레드를 띄운다. 띄우는 데 10초가 걸린 것처럼 시계를 민다
+    // (부하 때 실제로 수 초 걸린다). 요청이 스레드를 기다리기 시작한 뒤, 스레드가 준비되기 전에 민다.
+    const realNow = performance.now.bind(performance)
+    let shift = 0
+    vi.spyOn(performance, 'now').mockImplementation(() => realNow() + shift)
+    try {
+      const checked = workers.check({ ours: scene, theirs: scene, result: moved })
+      setImmediate(() => { shift = 10_000 })
+      expect(await checked).toEqual(await inProcessMergeRunner().check({ ours: scene, theirs: scene, result: moved }))
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 
   it('작업자는 한도를 넘으면 스레드째 끝내고 다음 요청은 새 스레드로 한다', { timeout: 60_000 }, async () => {

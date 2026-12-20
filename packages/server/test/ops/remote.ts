@@ -125,6 +125,7 @@ export function runOps(
     let stderr = ''
     child.stdout.on('data', (c: Buffer) => { stdout += c.toString() })
     child.stderr.on('data', (c: Buffer) => { stderr += c.toString() })
-    child.once('exit', (code) => resolve({ code, stdout, stderr }))
+    // 'exit'는 파이프를 다 읽기 전에 올 수 있으므로 출력까지 다 받은 'close'를 기다린다.
+    child.once('close', (code) => resolve({ code, stdout, stderr }))
   })
 }

@@ -193,10 +193,14 @@ class WorkerLane {
   async run(method: 'compute' | 'check', input: unknown, ms: number): Promise<unknown> {
     if (this.#closed) throw new MergeRunnerError('FAILED', '서버가 멈추는 중입니다')
     // 한도는 줄에서 기다린 시간부터 센다. 방의 차례 안에서 기다리는 계산이 남의 계산 뒤에서 한도 없이 기다리지 않게 한다.
-    const deadline = performance.now() + ms
+    let deadline = performance.now() + ms
     const slot = await this.#take(deadline, ms)
     try {
+      // 스레드를 띄우는 시간(모듈 읽기, 부하 때 수 초)은 한도에서 뺀다. 한도를 넘은 스레드를 끝낸 직후의 정상 요청이
+      // 새 스레드를 기다리다 TIMEOUT이 되지 않게 한다. 띄우기 자체는 STARTUP_MS를 넘으면 FAILED다.
+      const startup = performance.now()
       await slot.ready
+      deadline += performance.now() - startup
       const id = this.#next++
       let timer: NodeJS.Timeout | undefined
       const result = new Promise<unknown>((resolve, reject) => {
