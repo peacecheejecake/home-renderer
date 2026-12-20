@@ -6,15 +6,15 @@ import { createHistoryStores, imageIdsIn } from '../../src/history/store.ts'
 import { createSqliteStore } from '../../src/sqlite-store.ts'
 
 /** 빈 DB에 공간 하나와 시험 사용자(u-1 지원, u-2 친구)를 넣는다. 이름은 users에서 읽으므로 사용자가 있어야 한다. */
-function freshSpace() {
+function freshSpace(options: { now?: () => number } = {}) {
   const store = createSqliteStore(':memory:')
   const db = store.db
   db.prepare("INSERT INTO users (id, provider, subject, email, name, created_at) VALUES ('u-1', 'fake', 's1', NULL, '지원', 1), ('u-2', 'fake', 's2', NULL, '친구', 1)").run()
   db.prepare("INSERT INTO spaces (id, name, created_by, created_at) VALUES ('space-1', '집', 'u-1', 1), ('space-2', '다른 집', 'u-1', 1)").run()
-  return { store, db, stores: createHistoryStores(db) }
+  return { store, db, stores: createHistoryStores(db, options) }
 }
 
-historyStoreContract('서버 이력 저장소(SQLite)', () => freshSpace().stores.forSpace('space-1'))
+historyStoreContract('서버 이력 저장소(SQLite)', (options) => freshSpace(options).stores.forSpace('space-1'))
 
 describe('서버 이력 저장소의 공간 구분과 보존', () => {
   const me: Author = { userId: 'u-1', name: '지원' }

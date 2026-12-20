@@ -1,7 +1,8 @@
 import { VERSIONS } from './edits.ts'
 import {
-  addEntity, applyChanges, emptyScene, homeScene, placeFurniture, type Change, type Scene,
-} from './sc.ts'
+  addEntity, applyChanges, emptyScene, placeFurniture, type Change, type Scene,
+} from '@home-renderer/scene-core'
+import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 
 /** 예시 집(방 9개, 벽 17개)에 가구 몇 개를 놓은 장면. 무작위 시험의 공통 조상이다. */
 export function baseScene(): Scene {

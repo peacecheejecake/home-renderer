@@ -1,8 +1,8 @@
-import type { Rng } from './rng.ts'
 import {
-  SceneError, addEntity, applyChanges, boxVersion, moveCorner, moveLine, placeFurniture, pruneFurnitureVersions, removeEntity, replaceItem,
-  splitWall, updateEntity, type Change, type EditOrigin, type FurnitureVersion, type Scene,
-} from './sc.ts'
+  SceneError, addEntity, applyChanges, boxVersion, moveCorner, moveLine, placeFurniture, pruneFurnitureVersions, removeEntity,
+  replaceItem, splitWall, updateEntity, type Change, type EditOrigin, type FurnitureVersion, type Kind, type Scene,
+} from '@home-renderer/scene-core'
+import type { Rng } from './rng.ts'
 
 /** 같은 크기면 같은 id가 나오므로, 양쪽이 같은 가구를 따로 놓아도 사본이 겹친다. */
 export const VERSIONS: FurnitureVersion[] = [
@@ -14,20 +14,23 @@ export const VERSIONS: FurnitureVersion[] = [
 const COLORS = ['#ffffff', '#ddeeff', '#ffeedd', '#e0e0e0']
 const NAMES = ['거실', '안방', '서재', '작업실', '손님방']
 
-const ids = (scene: Scene, kind: 'walls' | 'rooms' | 'placements' | 'openings' | 'fixtures') => Object.keys(scene[kind]).sort()
+const ids = (scene: Scene, kind: Kind) => Object.keys(scene[kind]).sort()
 
 export type EditMix = 'all' | 'geometry'
 
 /**
  * 실제 편집 명령으로 무작위 편집 하나를 만든다. 명령이 거절하면 null.
- * all: 벽 이동·나누기·삭제, 모서리 이동, 문 추가·삭제, 가구 놓기·이동·교체·삭제, 방 이름·색·삭제, 설비 이동, AI 출처의 값 고치기.
- * geometry: 모서리 이동과 벽 이동만(완료 기준 2).
+ * all: 벽 이동·나누기·삭제, 모서리 이동(모든 층), 문 추가·삭제, 문 폭 확인, 부모 바꾸기, 가구 놓기·이동·교체·삭제와 사본 정리,
+ *      설비 이동·추가·삭제, 경계선 추가·이동·삭제, 층 추가·삭제, 방 이름·색·삭제. 20%는 AI 출처.
+ * geometry: 모서리 이동과 벽 이동만(기하 묶음 시험).
  */
 export function randomEdit(scene: Scene, rng: Rng, mix: EditMix = 'all'): Change[] | null {
-  const levelId = Object.keys(scene.levels).sort()[0]
+  const levels = ids(scene, 'levels')
+  // 층이 여럿이면 1/4은 다른 층의 선을 고친다(2층 벽 옮기기·나누기).
+  const levelId = rng.chance(0.75) ? levels[0] : rng.pick(levels)
   if (!levelId) return null
-  const walls = ids(scene, 'walls')
-  const roll = mix === 'geometry' ? rng.int(30, 45) : rng.int(0, 99)
+  const walls = Object.values(scene.walls).filter((w) => w.levelId === levelId).map((w) => w.id).sort()
+  const roll = mix === 'geometry' ? rng.int(30, 45) : rng.int(0, 109)
   const ai = rng.chance(0.2)
   const origin: EditOrigin = ai ? { source: 'ai', confidence: rng.pick([0.3, 0.6, 0.9])! } : { source: 'user' }
   try {
@@ -71,11 +74,11 @@ export function randomEdit(scene: Scene, rng: Rng, mix: EditMix = 'all'): Change
       if (what === 1) {
         const kind = rng.chance(0.7) ? 'placements' : 'fixtures'
         const id = rng.pick(ids(scene, kind))
-        const level = rng.pick(Object.keys(scene.levels).sort())
+        const level = rng.pick(levels)
         if (!id || !level) return null
         return updateEntity(scene, kind, id, { levelId: level })
       }
-      const id = rng.pick(Object.keys(scene.photos).sort())
+      const id = rng.pick(ids(scene, 'photos'))
       const room = rng.pick(ids(scene, 'rooms'))
       return id && room ? updateEntity(scene, 'photos', id, { roomId: room }) : null
     }
@@ -141,8 +144,48 @@ export function randomEdit(scene: Scene, rng: Rng, mix: EditMix = 'all'): Change
       const removed = removeEntity(scene, 'placements', id)
       return rng.chance(0.5) ? [...removed, ...pruneFurnitureVersions(applyChanges(scene, removed))] : removed
     }
-    const id = rng.pick(ids(scene, 'rooms'))
-    return id ? removeEntity(scene, 'rooms', id) : null
+    if (roll < 98) {
+      const id = rng.pick(ids(scene, 'rooms'))
+      return id ? removeEntity(scene, 'rooms', id) : null
+    }
+    // M5-1a 보고서 5.3의 과제: 층·경계선·설비의 추가·삭제
+    if (roll < 100) {
+      return addEntity(scene, 'fixtures', {
+        levelId, name: '새 설비', kind: rng.pick(['toilet', 'washbasin', 'other'] as const)!, rotation: 0,
+        position: { x: rng.int(500, 6000), y: rng.int(500, 6000), elevation: 0 }, size: { width: 600, depth: 500, height: 800 },
+      }, origin)
+    }
+    if (roll < 102) {
+      const id = rng.pick(ids(scene, 'fixtures'))
+      return id ? removeEntity(scene, 'fixtures', id) : null
+    }
+    if (roll < 104) {
+      const w = scene.walls[rng.pick(walls)!]
+      if (!w) return null
+      // 벽 한 끝에서 방 안쪽으로 그은 경계선. 다른 선에 닿지 않은 끝은 열린 끝으로 남는다.
+      const x = w.start.x + rng.int(-800, 800)
+      const y = w.start.y + rng.int(-800, 800)
+      if (x === w.start.x && y === w.start.y) return null
+      return addEntity(scene, 'dividers', { levelId, start: { ...w.start }, end: { x, y } }, origin)
+    }
+    if (roll < 106) {
+      const id = rng.pick(Object.values(scene.dividers).filter((d) => d.levelId === levelId).map((d) => d.id).sort())
+      if (!id) return null
+      return rng.chance(0.5) ? removeEntity(scene, 'dividers', id) : moveLine(scene, 'dividers', id, { x: rng.int(-150, 150), y: rng.int(-150, 150) })
+    }
+    if (roll < 108) {
+      const level = addEntity(scene, 'levels', { name: `${levels.length + 1}층`, elevation: 2600 * levels.length, ceilingHeight: 2300 })
+      const levelPut = level[0]!
+      if (levelPut.type !== 'put') return level
+      const added = applyChanges(scene, level)
+      const wall = addEntity(added, 'walls', {
+        levelId: levelPut.entity.id, start: { x: 0, y: 0 }, end: { x: rng.int(2000, 5000), y: 0 }, thickness: 100,
+      })
+      return [...level, ...wall]
+    }
+    // 층 삭제. 첫 층은 집 거의 전부라 드물게만 지운다.
+    const id = levels.length > 1 && rng.chance(0.9) ? rng.pick(levels.slice(1)) : rng.pick(levels)
+    return id ? removeEntity(scene, 'levels', id) : null
   } catch (error) {
     if (error instanceof SceneError) return null
     throw error

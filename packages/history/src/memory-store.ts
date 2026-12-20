@@ -1,7 +1,8 @@
 import { createId } from '@home-renderer/scene-core'
+import { findMergeBases } from './merge-history.ts'
 import {
-  HISTORY_LIMITS, HistoryError, MAIN_BRANCH, branchNameProblem, type AppendInput, type AppendResult, type Branch,
-  type Commit, type CommitKind, type CommitPage, type CreateBranchInput, type HistoryStore,
+  COMMIT_KINDS, HISTORY_LIMITS, HistoryError, MAIN_BRANCH, branchNameProblem, type AppendInput, type AppendResult,
+  type Branch, type Commit, type CommitPage, type CreateBranchInput, type HistoryStore,
 } from './model.ts'
 
 export interface MemoryHistoryStoreOptions {
@@ -10,8 +11,6 @@ export interface MemoryHistoryStoreOptions {
   /** 커밋과 브랜치의 id */
   createId?: () => string
 }
-
-const KINDS: readonly CommitKind[] = ['commit', 'auto', 'revert', 'replace']
 
 type Request = { type: 'append'; result: AppendResult } | { type: 'branch'; branch: Branch }
 
@@ -107,12 +106,18 @@ export function createMemoryHistoryStore(options: MemoryHistoryStoreOptions = {}
       if (!branch) throw new HistoryError('NOT_FOUND', '브랜치가 없습니다')
       if (branch.head !== input.expectedHead) throw new HistoryError('CONFLICT', '그사이 다른 커밋이 생겼습니다')
       if (input.commits.length === 0) throw new HistoryError('INVALID', '커밋할 내용이 없습니다')
-      for (const item of input.commits) {
-        if (!KINDS.includes(item.kind)) throw new HistoryError('INVALID', `모르는 커밋 종류입니다: ${item.kind}`)
+      input.commits.forEach((item, i) => {
+        if (!COMMIT_KINDS.includes(item.kind)) throw new HistoryError('INVALID', `모르는 커밋 종류입니다: ${item.kind}`)
         if (!item.message.trim()) throw new HistoryError('INVALID', '메시지가 비었습니다')
         if ([...item.message].length > HISTORY_LIMITS.message) throw new HistoryError('INVALID', '메시지가 너무 깁니다')
         if (item.source && !commits.has(item.source.commitId)) throw new HistoryError('INVALID', '가져온 커밋이 없습니다')
-      }
+        if ((item.kind === 'merge') !== (item.mergeParent !== undefined)) throw new HistoryError('INVALID', '병합 커밋에만 병합한 커밋이 있습니다')
+        if (item.mergeParent !== undefined) {
+          if (!commits.has(item.mergeParent)) throw new HistoryError('INVALID', '병합한 커밋이 없습니다')
+          if (i === 0 && branch.head === null) throw new HistoryError('INVALID', '첫 커밋은 병합 커밋이 될 수 없습니다')
+          if (i === 0 && item.mergeParent === branch.head) throw new HistoryError('INVALID', '자기 자신을 병합할 수 없습니다')
+        }
+      })
 
       // 검사를 모두 마친 뒤에 쓰므로 중간에 실패해 절반만 남는 일이 없다.
       const created: Commit[] = []
@@ -121,7 +126,7 @@ export function createMemoryHistoryStore(options: MemoryHistoryStoreOptions = {}
       for (const item of input.commits) {
         const commit: Commit = {
           id: freshId(),
-          parents: parent === null ? [] : [parent],
+          parents: parent === null ? [] : item.mergeParent !== undefined ? [parent, item.mergeParent] : [parent],
           author: copy(item.author),
           coAuthors: copy(item.coAuthors),
           message: item.message,
@@ -142,6 +147,10 @@ export function createMemoryHistoryStore(options: MemoryHistoryStoreOptions = {}
     async recall(requestId) {
       const earlier = requests.get(requestId)
       return earlier?.type === 'append' ? copy(earlier.result) : undefined
+    },
+
+    async mergeBases(a, b) {
+      return findMergeBases({ getCommit: async (id) => commits.get(id)?.commit }, a, b)
     },
   }
 }

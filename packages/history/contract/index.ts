@@ -46,9 +46,12 @@ export function furnishedScene(): Scene {
  * ```ts
  * historyStoreContract('서버 이력 저장소', async () => createServerHistoryStore(await freshDatabase()))
  * ```
- * makeStore는 부를 때마다 비어 있는 새 저장소(main 하나, 커밋 없음)를 돌려줘야 한다.
+ * makeStore는 부를 때마다 비어 있는 새 저장소(main 하나, 커밋 없음)를 돌려줘야 한다. options.now가 있으면 커밋 시각을
+ * 그 시계로 정해야 한다(시각 순서를 보는 시험이 쓴다).
  */
-export function historyStoreContract(name: string, makeStore: () => HistoryStore | Promise<HistoryStore>) {
+export function historyStoreContract(
+  name: string, makeStore: (options?: { now?: () => number }) => HistoryStore | Promise<HistoryStore>,
+) {
   const me: Author = { userId: 'u-1', name: '지원' }
   const friend: Author = { userId: 'u-2', name: '친구' }
   const agent: Author = { userId: 'u-1', name: '지원', agent: 'Claude Code' }
@@ -293,6 +296,99 @@ export function historyStoreContract(name: string, makeStore: () => HistoryStore
       const again = await store.createBranch({ name: '안', from: head!, createdBy: me, requestId: id })
       expect(again).toEqual(first)
       expect(await store.listBranches()).toHaveLength(2)
+    })
+
+    /** main에서 갈라진 브랜치 하나와 양쪽 커밋. c0 ─ m1(main), c0 ─ b1(브랜치) */
+    async function diverged(store: HistoryStore) {
+      const [c0] = await seed(store, 1)
+      const branch = await store.createBranch({ name: '안', from: c0!, createdBy: me, requestId: request() })
+      const [m1] = await seed(store, 1)
+      const [b1] = await seed(store, 1, branch.id)
+      return { c0: c0!, m1: m1!, b1: b1!, branch }
+    }
+    const mergeCommit = (mergeParent: string, message = '병합'): NewCommit =>
+      commit(message, sceneNamed('병합'), { kind: 'merge', mergeParent, coAuthors: [friend] })
+
+    it('병합 커밋은 부모가 둘이고, 목록은 첫 부모를 따라간다', async () => {
+      const store = await makeStore()
+      const { c0, m1, b1, branch } = await diverged(store)
+      const id = request()
+      const result = await store.append({
+        branchId: MAIN_BRANCH, expectedHead: m1, requestId: id,
+        commits: [commit('병합 전 자동', sceneNamed('자동'), { kind: 'auto' }), mergeCommit(b1)],
+      })
+      const [auto, merged] = result.commits
+      expect(merged).toMatchObject({ parents: [auto!.id, b1], kind: 'merge', coAuthors: [friend] })
+      expect(await store.getCommit(merged!.id)).toEqual(merged)
+      expect((await store.listCommits(merged!.id, 10)).commits.map((c) => c.id)).toEqual([merged!.id, auto!.id, m1, c0])
+      expect(await store.recall(id)).toEqual(result)
+      expect((await store.getBranch(branch.id))!.head).toBe(b1)
+    })
+
+    it('병합 커밋의 형식이 맞지 않으면 INVALID로 거절하고 아무것도 남기지 않는다', async () => {
+      const store = await makeStore()
+      const { m1, b1 } = await diverged(store)
+      const bad: NewCommit[][] = [
+        [commit('병합 아님', homeScene, { kind: 'merge' })],
+        [commit('보통 커밋', homeScene, { mergeParent: b1 })],
+        [mergeCommit('nope')],
+        [mergeCommit(m1)],
+        [commit('맞음'), mergeCommit('nope')],
+      ]
+      for (const commits of bad) {
+        await rejects(store.append({ branchId: MAIN_BRANCH, expectedHead: m1, requestId: request(), commits }), 'INVALID')
+      }
+      expect((await store.getBranch(MAIN_BRANCH))!.head).toBe(m1)
+      const empty = await makeStore()
+      const [other] = await seed(empty, 1)
+      await rejects(empty.append({ branchId: MAIN_BRANCH, expectedHead: other!, requestId: request(), commits: [mergeCommit(other!)] }), 'INVALID')
+    })
+
+    it('가장 가까운 공통 조상: 일직선, 갈라짐, 병합 뒤, 같은 커밋', async () => {
+      const store = await makeStore()
+      const { c0, m1, b1, branch } = await diverged(store)
+      expect(await store.mergeBases(m1, b1)).toEqual([c0])
+      expect(await store.mergeBases(b1, m1)).toEqual([c0])
+      expect(await store.mergeBases(c0, m1)).toEqual([c0])
+      expect(await store.mergeBases(m1, m1)).toEqual([m1])
+      // 브랜치를 main에 병합하면, 그 뒤 브랜치와의 공통 조상은 병합한 브랜치 커밋이다(두 번째 부모를 따라간다).
+      const merged = (await store.append({ branchId: MAIN_BRANCH, expectedHead: m1, requestId: request(), commits: [mergeCommit(b1)] })).commits[0]!
+      const [b2] = await seed(store, 1, branch.id)
+      expect(await store.mergeBases(merged.id, b2!)).toEqual([b1])
+      expect(await store.mergeBases(merged.id, b1)).toEqual([b1])
+      await rejects(store.mergeBases('nope', b1), 'NOT_FOUND')
+      await rejects(store.mergeBases(b1, 'nope'), 'NOT_FOUND')
+    })
+
+    it('엇갈린 병합에서는 공통 조상 후보를 모두 최근 순으로 돌려준다', async () => {
+      const store = await makeStore()
+      const { m1, b1, branch } = await diverged(store)
+      // 두 브랜치가 서로를 병합한다. 그 뒤 두 머리의 가장 가까운 공통 조상은 m1과 b1 둘이다.
+      const ma = (await store.append({ branchId: MAIN_BRANCH, expectedHead: m1, requestId: request(), commits: [mergeCommit(b1)] })).commits[0]!
+      const mb = (await store.append({ branchId: branch.id, expectedHead: b1, requestId: request(), commits: [mergeCommit(m1)] })).commits[0]!
+      const [m2] = await seed(store, 1)
+      const [b2] = await seed(store, 1, branch.id)
+      expect(ma.parents).toEqual([m1, b1])
+      expect(mb.parents).toEqual([b1, m1])
+      const bases = await store.mergeBases(m2!, b2!)
+      const commits = await Promise.all([m1, b1].map(async (id) => (await store.getCommit(id))!))
+      const newestFirst = commits.sort((p, q) => q.createdAt - p.createdAt || (p.id < q.id ? 1 : -1)).map((c) => c.id)
+      expect(bases).toEqual(newestFirst)
+      expect(await store.mergeBases(b2!, m2!)).toEqual(newestFirst)
+    })
+
+    it('공통 조상 후보는 id가 아니라 커밋 시각으로 최근 순이다', async () => {
+      // 시각이 모두 같으면 id 순서만 보게 되므로 시계를 늘린다. 순서는 가상 조상의 첫 후보를 정한다.
+      let t = 1_000
+      const store = await makeStore({ now: () => (t += 1_000) })
+      const { m1, b1, branch } = await diverged(store)
+      await store.append({ branchId: MAIN_BRANCH, expectedHead: m1, requestId: request(), commits: [mergeCommit(b1)] })
+      await store.append({ branchId: branch.id, expectedHead: b1, requestId: request(), commits: [mergeCommit(m1)] })
+      const [m2] = await seed(store, 1)
+      const [b2] = await seed(store, 1, branch.id)
+      const [cm, cb] = await Promise.all([m1, b1].map(async (id) => (await store.getCommit(id))!.createdAt))
+      expect(cm! < cb!).toBe(true)
+      expect(await store.mergeBases(m2!, b2!)).toEqual([b1, m1])
     })
 
     it('main은 지울 수 없고, 브랜치를 지워도 커밋은 남는다', async () => {

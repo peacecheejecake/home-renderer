@@ -4,3 +4,9 @@ export * from './scene.ts'
 export * from './plan.ts'
 export * from './operations.ts'
 export * from './memory-store.ts'
+export {
+  planMerge, type MergeConflict, type MergeConflictItem, type MergeNote, type MergeOptions, type MergePlan, type MergeResolution,
+  type MergeSide,
+} from './merge.ts'
+export * from './merge-choices.ts'
+export * from './merge-history.ts'

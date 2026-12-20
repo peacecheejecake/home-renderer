@@ -1,5 +1,5 @@
 import {
-  HISTORY_LIMITS, HistoryError, MAIN_BRANCH, branchNameProblem,
+  COMMIT_KINDS, HISTORY_LIMITS, HistoryError, MAIN_BRANCH, branchNameProblem,
   type AppendInput, type AppendResult, type Author, type Branch, type Commit, type CommitKind, type CommitPage,
   type CreateBranchInput, type HistoryStore,
 } from '@home-renderer/history/core'
@@ -8,7 +8,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { transaction } from '../db/sqlite.ts'
 
 /**
- * history의 HistoryStore를 공간 하나에 묶은 SQLite 구현(표는 0030-history).
+ * history의 HistoryStore를 공간 하나에 묶은 SQLite 구현(표는 0030-history, 병합 커밋은 0090-merge).
  * 브랜치 id('main')와 커밋 id는 공간마다 따로 보므로 공간마다 이 객체를 만든다(createHistoryStores).
  *
  * `tx`의 함수는 트랜잭션을 열지 않는다. 되돌리기는 작업본 교체(실시간 방의 reset)와 같은 트랜잭션에서
@@ -53,8 +53,6 @@ export interface HistoryStoreOptions {
   now?: () => number
   createId?: () => string
 }
-
-const KINDS: readonly CommitKind[] = ['commit', 'auto', 'revert', 'replace']
 
 interface BranchRow {
   branch_id: string; name: string; head: string | null; base: string | null
@@ -107,8 +105,31 @@ export function createHistoryStores(db: DatabaseSync, options: HistoryStoreOptio
       FROM history_commits WHERE space_id = ? AND commit_id = ?`),
     exists: db.prepare('SELECT 1 AS x FROM history_commits WHERE space_id = ? AND commit_id = ?'),
     scene: db.prepare('SELECT scene FROM history_commits WHERE space_id = ? AND commit_id = ?'),
-    insertCommit: db.prepare(`INSERT INTO history_commits (space_id, commit_id, parents, parent, author_id, author_agent, co_authors,
-      message, kind, source_commit, source_branch, created_at, scene) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    insertCommit: db.prepare(`INSERT INTO history_commits (space_id, commit_id, parents, parent, merge_parent, author_id, author_agent,
+      co_authors, message, kind, source_commit, source_branch, created_at, scene) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    // 가장 가까운 공통 조상(계획 2.3). 두 커밋의 조상(첫 부모와 병합한 부모를 모두 따라)의 교집합에서, 다른 공통 조상의
+    // 조상인 것을 뺀다. 공통 조상의 조상은 모두 공통 조상이므로 공통 조상의 부모에서 한 번만 걸으면 된다.
+    mergeBases: db.prepare(`WITH RECURSIVE
+      xa(id) AS (
+        SELECT :a
+        UNION SELECT c.parent FROM history_commits c JOIN xa ON c.space_id = :space AND c.commit_id = xa.id WHERE c.parent IS NOT NULL
+        UNION SELECT c.merge_parent FROM history_commits c JOIN xa ON c.space_id = :space AND c.commit_id = xa.id WHERE c.merge_parent IS NOT NULL
+      ),
+      xb(id) AS (
+        SELECT :b
+        UNION SELECT c.parent FROM history_commits c JOIN xb ON c.space_id = :space AND c.commit_id = xb.id WHERE c.parent IS NOT NULL
+        UNION SELECT c.merge_parent FROM history_commits c JOIN xb ON c.space_id = :space AND c.commit_id = xb.id WHERE c.merge_parent IS NOT NULL
+      ),
+      common(id) AS (SELECT id FROM xa INTERSECT SELECT id FROM xb),
+      shadow(id) AS (
+        SELECT c.parent FROM history_commits c JOIN common ON c.space_id = :space AND c.commit_id = common.id WHERE c.parent IS NOT NULL
+        UNION SELECT c.merge_parent FROM history_commits c JOIN common ON c.space_id = :space AND c.commit_id = common.id WHERE c.merge_parent IS NOT NULL
+        UNION SELECT c.parent FROM history_commits c JOIN shadow ON c.space_id = :space AND c.commit_id = shadow.id WHERE c.parent IS NOT NULL
+        UNION SELECT c.merge_parent FROM history_commits c JOIN shadow ON c.space_id = :space AND c.commit_id = shadow.id WHERE c.merge_parent IS NOT NULL
+      )
+      SELECT c.commit_id AS id FROM common JOIN history_commits c ON c.space_id = :space AND c.commit_id = common.id
+      WHERE common.id NOT IN (SELECT id FROM shadow)
+      ORDER BY c.created_at DESC, c.commit_id DESC`),
     insertImage: db.prepare('INSERT INTO history_commit_images (space_id, image_id, commit_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING'),
     images: db.prepare('SELECT DISTINCT image_id FROM history_commit_images WHERE space_id = ?'),
 
@@ -207,23 +228,30 @@ export function createHistoryStores(db: DatabaseSync, options: HistoryStoreOptio
       if (!branch) throw new HistoryError('NOT_FOUND', '브랜치가 없습니다')
       if (branch.head !== input.expectedHead) throw new HistoryError('CONFLICT', '그사이 다른 커밋이 생겼습니다')
       if (input.commits.length === 0) throw new HistoryError('INVALID', '커밋할 내용이 없습니다')
-      for (const item of input.commits) {
-        if (!KINDS.includes(item.kind)) throw new HistoryError('INVALID', `모르는 커밋 종류입니다: ${item.kind}`)
+      input.commits.forEach((item, i) => {
+        if (!COMMIT_KINDS.includes(item.kind)) throw new HistoryError('INVALID', `모르는 커밋 종류입니다: ${item.kind}`)
         if (typeof item.message !== 'string' || !item.message.trim()) throw new HistoryError('INVALID', '메시지가 비었습니다')
         if ([...item.message].length > HISTORY_LIMITS.message) throw new HistoryError('INVALID', '메시지가 너무 깁니다')
         if (!item.author?.userId) throw new HistoryError('INVALID', '작성자가 없습니다')
         if (item.source && !q.exists.get(spaceId, item.source.commitId)) throw new HistoryError('INVALID', '가져온 커밋이 없습니다')
-      }
+        if ((item.kind === 'merge') !== (item.mergeParent !== undefined)) throw new HistoryError('INVALID', '병합 커밋에만 병합한 커밋이 있습니다')
+        if (item.mergeParent !== undefined) {
+          if (typeof item.mergeParent !== 'string' || !q.exists.get(spaceId, item.mergeParent)) throw new HistoryError('INVALID', '병합한 커밋이 없습니다')
+          if (i === 0 && branch.head === null) throw new HistoryError('INVALID', '첫 커밋은 병합 커밋이 될 수 없습니다')
+          if (i === 0 && item.mergeParent === branch.head) throw new HistoryError('INVALID', '자기 자신을 병합할 수 없습니다')
+        }
+      })
       // 검사를 모두 마친 뒤에 쓴다. 쓰다가 던지면 부르는 쪽의 트랜잭션이 모두 되돌린다.
       const created: Commit[] = []
       let parent = branch.head
       const time = now()
       for (const item of input.commits) {
         const id = freshId()
-        const parents = parent === null ? [] : [parent]
+        const mergeParent = item.mergeParent ?? null
+        const parents = parent === null ? [] : mergeParent === null ? [parent] : [parent, mergeParent]
         const coAuthors = item.coAuthors.map(stored)
         const sceneJson = JSON.stringify(item.scene)
-        q.insertCommit.run(spaceId, id, JSON.stringify(parents), parent, item.author.userId, item.author.agent ?? null,
+        q.insertCommit.run(spaceId, id, JSON.stringify(parents), parent, mergeParent, item.author.userId, item.author.agent ?? null,
           JSON.stringify(coAuthors), item.message, item.kind, item.source?.commitId ?? null, item.source?.branchId ?? null, time, sceneJson)
         for (const imageId of imageIdsIn(JSON.parse(sceneJson))) q.insertImage.run(spaceId, imageId, id)
         created.push({
@@ -352,6 +380,10 @@ export function createHistoryStores(db: DatabaseSync, options: HistoryStoreOptio
       async recall(requestId) {
         const earlier = recallNow(requestId)
         return earlier?.type === 'append' ? withNames(earlier.result as AppendResult) : undefined
+      },
+      async mergeBases(a, b) {
+        if (!q.exists.get(spaceId, a) || !q.exists.get(spaceId, b)) throw new HistoryError('NOT_FOUND', '커밋이 없습니다')
+        return (q.mergeBases.all({ space: spaceId, a, b }) as { id: string }[]).map((r) => r.id)
       },
     }
     return self

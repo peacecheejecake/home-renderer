@@ -26,21 +26,25 @@ export interface Author {
  * - commit: 사용자가 메시지를 적어 만든 커밋
  * - auto: 되돌리기 전에 커밋하지 않은 변경을 담은 자동 커밋
  * - revert: 같은 브랜치의 과거 시점으로 되돌린 커밋
- * - replace: 다른 브랜치의 커밋으로 통째로 바꾼 커밋(병합이 없는 동안의 대신)
+ * - replace: 다른 브랜치의 커밋으로 통째로 바꾼 커밋(병합이 생기기 전의 대신)
+ * - merge: 다른 브랜치를 병합한 커밋. 부모가 둘이다(두 번째가 병합한 커밋)
  */
-export type CommitKind = 'commit' | 'auto' | 'revert' | 'replace'
+export type CommitKind = 'commit' | 'auto' | 'revert' | 'replace' | 'merge'
 
-/** 되돌리기와 바꾸기에서 내용을 가져온 커밋 */
+/** 저장소가 받는 커밋 종류 전부 */
+export const COMMIT_KINDS: readonly CommitKind[] = ['commit', 'auto', 'revert', 'replace', 'merge']
+
+/** 되돌리기·바꾸기에서 내용을 가져온 커밋, 병합에서 병합한 커밋 */
 export interface CommitSource {
   commitId: string
-  /** 바꾸기에서 그 커밋을 고른 브랜치. 되돌리기에서는 현재 브랜치다 */
+  /** 바꾸기·병합에서 그 커밋을 고른 브랜치. 되돌리기에서는 현재 브랜치다 */
   branchId: string
 }
 
 /** 커밋의 메타데이터. 장면은 따로 읽는다. 만든 뒤에는 바뀌지 않는다. */
 export interface Commit {
   id: string
-  /** 첫 커밋은 빈 배열. 지금은 하나뿐이며, 병합(M5)이 생기면 둘이 된다. 첫 항목이 브랜치를 따라 내려가는 부모다 */
+  /** 첫 커밋은 빈 배열. 병합 커밋만 둘이다. 첫 항목이 브랜치를 따라 내려가는 부모, 두 번째가 병합한 커밋이다 */
   parents: string[]
   author: Author
   /** 지난 커밋 뒤 편집한 다른 사람들. 작성자는 들지 않는다 */
@@ -59,6 +63,11 @@ export interface NewCommit {
   message: string
   kind: CommitKind
   source?: CommitSource
+  /**
+   * 병합 커밋(kind 'merge')의 두 번째 부모. 저장소는 [앞 커밋, mergeParent]를 부모로 쓴다.
+   * merge에는 반드시 있어야 하고 다른 종류에는 없어야 한다. 앞 커밋이 없거나(첫 커밋) 없는 커밋이면 INVALID
+   */
+  mergeParent?: string
   /** 그 시점의 장면 전체. 저장소는 받은 그대로 두고 고치지 않는다 */
   scene: Scene
 }
@@ -131,6 +140,12 @@ export interface HistoryStore {
   append(input: AppendInput): Promise<AppendResult>
   /** 이미 처리한 append 요청의 결과. 처리한 적이 없거나 append가 아니었으면 undefined */
   recall(requestId: string): Promise<AppendResult | undefined>
+  /**
+   * 두 커밋의 가장 가까운 공통 조상들(계획 2.3). 첫 부모와 두 번째 부모를 모두 따라간다. 공통 조상 중 다른 공통 조상의
+   * 조상이 아닌 것이며, 최근 순(createdAt이 큰 것, 같으면 id가 큰 것 먼저)이다. 둘 이상이면 엇갈린 병합이다.
+   * 공통 조상이 없으면 빈 배열, 두 커밋 중 하나가 없으면 NOT_FOUND. a가 b의 조상이면 [a]다.
+   */
+  mergeBases(a: string, b: string): Promise<string[]>
 }
 
 export type HistoryErrorCode = 'NOT_FOUND' | 'CONFLICT' | 'INVALID' | 'DUPLICATE'

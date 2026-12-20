@@ -5,7 +5,7 @@ import {
 import { shortId } from '../plan.ts'
 
 const KIND_LABEL: Record<CommitKind, string | null> = {
-  commit: null, auto: '자동 커밋', revert: '되돌리기', replace: '다른 브랜치로 바꿈',
+  commit: null, auto: '자동 커밋', revert: '되돌리기', replace: '다른 브랜치로 바꿈', merge: '병합',
 }
 
 const timeFormat = new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium', timeStyle: 'short' })
