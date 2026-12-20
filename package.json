@@ -8,6 +8,7 @@
     "dev:lan": "pnpm --filter @home-renderer/app dev:lan",
     "build": "pnpm --filter @home-renderer/app build",
     "mcp": "node packages/mcp/server/main.ts",
+    "local": "node packages/server/scripts/local.ts",
     "test": "pnpm -r test",
     "typecheck": "pnpm -r typecheck"
   }

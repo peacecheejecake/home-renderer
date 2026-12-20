@@ -17,6 +17,8 @@ const serverTarget = process.env.HOME_RENDERER_SERVER ?? 'http://127.0.0.1:5331'
 const proxy = {
   '/api': { target: serverTarget, ws: true },
   '/auth': { target: serverTarget },
+  // 서버 MCP(M3-16). 운영에서는 Caddy가 넘기는 경로다. 로컬 실사용(pnpm local)에서 에이전트가 앱 주소의 /mcp로 붙는다.
+  '/mcp': { target: serverTarget },
 }
 
 /**

@@ -8,6 +8,7 @@
 - [구현 규칙](docs/implementation-rules.md): 역할, 리뷰 절차, 병렬 작업. 코드를 바꾸는 작업 전에 반드시 읽는다.
 - [에이전트 연결 안내](docs/agent-setup.md): Claude Code·Codex를 MCP로 앱에 잇는 방법.
 - [운영](docs/operations.md): 서버 설치, 환경 변수, 배포·되돌리기, 백업·복구. 서버 운영이나 배포를 바꾸는 작업 전에 읽는다.
+- [로컬 실사용](docs/local-use.md): 웹 배포 전에 이 컴퓨터에서 `pnpm local`로 서버와 앱을 함께 띄워 쓰는 방법.
 
 ## 구현 규칙 요약
 
