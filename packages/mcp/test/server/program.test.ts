@@ -41,6 +41,18 @@ function raw({ origin = ORIGIN, url = URL_APP, host = undefined as string | unde
   return { socket, messages, send, opened: () => until(() => socket.readyState === WebSocket.OPEN), ended: () => until(() => ended !== null && { code: ended }) }
 }
 const never = () => new Promise<ToolReply>(() => {})
+/**
+ * TCP 연결이 맺어지는지만 본다. 맺어지면 'connected', 거절되면 'refused', 제한 시간 안에 답이 없으면 'silent'.
+ * 가상 머신 브리지(예: 192.168.64.1)처럼 어느 포트로 오는 연결이든 거절하지 않고 답 없이 버리는 주소가 있어,
+ * fetch로 거절을 기다리면 시험 시간을 넘긴다. 연결이 맺어졌는지만 보므로 HTTP 응답이 늦는 경우는 'connected'로 잡힌다.
+ */
+const tcpReach = (host: string, port: number, timeout = 1000) =>
+  new Promise<'connected' | 'refused' | 'silent'>((resolve) => {
+    const socket = createConnection({ host, port })
+    const done = (result: 'connected' | 'refused' | 'silent') => { clearTimeout(timer); socket.destroy(); resolve(result) }
+    const timer = setTimeout(() => done('silent'), timeout)
+    socket.once('connect', () => done('connected')).once('error', () => done('refused'))
+  })
 
 describe.each(['legacy', 'auto'] as const)('공식 SDK의 클라이언트로 거치는 전체 과정 (%s)', (mode) => {
   it('짝짓고, 방 두 개짜리 집을 만들고, 고치고, 되돌린다', async () => {
@@ -102,8 +114,11 @@ describe('에이전트의 접속', () => {
   it('이 컴퓨터의 127.0.0.1에서만 연다', async () => {
     const { store } = await start()
     const outside = Object.values((await import('node:os')).networkInterfaces()).flat().filter((n) => n && !n.internal && n.family === 'IPv4')
-    for (const n of outside) await expect(fetch(`http://${n!.address}:${PORT}/mcp`, { headers: headersOf(store) }), n!.address).rejects.toThrow()
-    await expect(fetch(`http://[::1]:${PORT}/mcp`)).rejects.toThrow()
+    const reached = await Promise.all([...outside.map((n) => n!.address), '::1'].map(async (host) => [host, await tcpReach(host, PORT)]))
+    for (const [host, result] of reached) expect(result, host).not.toBe('connected')
+    // 서버가 켜져 있고 위 확인 방법이 연결을 알아본다는 것을 같은 방법으로 보여 둔다.
+    expect(await tcpReach('127.0.0.1', PORT)).toBe('connected')
+    expect((await post(headersOf(store))).status).toBe(200)
   })
 
   it('토큰을 새로 만들면 켜 둔 채로 앞의 토큰을 쓸 수 없고, 헤더를 다시 읽으면 된다', async () => {
