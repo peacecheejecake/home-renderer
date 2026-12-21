@@ -1,25 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { roomRegions, validateScene, type Room } from '@home-renderer/scene-core'
+import { roomRegions, validateScene } from '@home-renderer/scene-core'
 import { createFakeRecognizer, defaultSelection, draftFloorplan, type FloorplanDraft } from '../../src/recognition/index.ts'
-import { applyAll, LEVEL, recording, sceneWith } from './helpers.ts'
+import { applyAll, innerArea, LEVEL, recording, ROOMS, sceneWith } from './helpers.ts'
 
 /**
  * 직접 만든 도면 3종의 기록 응답으로 처음부터 끝까지 돌린다(기준 7).
  * 세 도면은 같은 집이다: 실제 축척 10mm/픽셀, 바깥 벽 두께 200mm, 안 벽 120mm, 방 6개.
  * 기록은 실제 API를 부르지 않고 만든 가짜 응답이다(좌표에 몇 픽셀씩 흔들림을 넣었다).
  */
-const ROOMS: { name: string; type: Room['type']; rect: [number, number, number, number]; walls: [number, number, number, number] }[] = [
-  // rect: 중심선 기준 x1, x2, y1, y2(픽셀), walls: 왼쪽, 오른쪽, 위, 아래 벽 두께(mm)
-  { name: '안방', type: 'bedroom', rect: [100, 380, 100, 400], walls: [200, 120, 200, 120] },
-  { name: '드레스 룸', type: 'dressing', rect: [380, 520, 100, 400], walls: [120, 120, 200, 120] },
-  { name: '침실1', type: 'bedroom', rect: [100, 520, 400, 700], walls: [200, 120, 120, 200] },
-  { name: '거실', type: 'living', rect: [520, 1000, 100, 430], walls: [120, 200, 200, 120] },
-  { name: '욕실 2', type: 'bathroom', rect: [520, 760, 430, 700], walls: [120, 120, 120, 200] },
-  { name: '주방', type: 'kitchen', rect: [760, 1000, 430, 700], walls: [120, 200, 120, 200] },
-]
-const innerArea = ({ rect: [x1, x2, y1, y2], walls: [l, r, t, b] }: (typeof ROOMS)[number]) =>
-  ((x2 - x1) * 10 - (l + r) / 2) * ((y2 - y1) * 10 - (t + b) / 2)
-
 async function run(name: 'clean' | 'occluded' | 'scribbled') {
   const { response, image } = recording(name)
   // 배경은 깔기만 하고 축척을 맞추지 않은 상태(그림 폭을 10m로 본 어림값)다.

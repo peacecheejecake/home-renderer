@@ -1,0 +1,87 @@
+{
+ "version": 1,
+ "drawing": "clean",
+ "description": "깨끗한 도면. 방 6개, 치수 사슬 4줄, 문·창 7개, 설비 3개. 실제 축척 10mm/픽셀",
+ "feature": "FLOORPLAN",
+ "model": "claude-sonnet-5-5",
+ "promptVersion": 2,
+ "responseVersion": 1,
+ "request": {
+  "key": "a05711e4ae7cd7695b8d72513a90810cd9a4a3751983c6f9c6de407bbfefaab6",
+  "image": {
+   "file": "packages/floorplan/test/fixtures/recognition/drawings/clean.png",
+   "sha256": "e22aaaca02365c398ada443793e785a84b51f23c7bce81ac47cf32c5822038b8",
+   "original": {
+    "width": 1200,
+    "height": 900
+   },
+   "sent": {
+    "width": 1200,
+    "height": 900
+   }
+  },
+  "maxOutputTokens": 16000,
+  "inputTokensUpper": 9491,
+  "maxMicroUsd": 357964
+ },
+ "messages": [
+  {
+   "message": {
+    "id": "msg_011CiEGc1K9k66krpCabYE1C",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5-5",
+    "content": [
+     {
+      "type": "thinking",
+      "thinking": "",
+      "signature": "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"
+     },
+     {
+      "type": "text",
+      "text": "{\"dimensions\":[{\"id\":\"d1\",\"text\":\"9,000\",\"valueMm\":9000,\"start\":{\"x\":100,\"y\":30},\"end\":{\"x\":1000,\"y\":30},\"chain\":\"top\",\"role\":\"total\",\"confidence\":0.95},{\"id\":\"d2\",\"text\":\"2,800\",\"valueMm\":2800,\"start\":{\"x\":100,\"y\":60},\"end\":{\"x\":380,\"y\":60},\"chain\":\"top\",\"role\":\"part\",\"confidence\":0.95},{\"id\":\"d3\",\"text\":\"1,400\",\"valueMm\":1400,\"start\":{\"x\":380,\"y\":60},\"end\":{\"x\":520,\"y\":60},\"chain\":\"top\",\"role\":\"part\",\"confidence\":0.95},{\"id\":\"d4\",\"text\":\"4,800\",\"valueMm\":4800,\"start\":{\"x\":520,\"y\":60},\"end\":{\"x\":1000,\"y\":60},\"chain\":\"top\",\"role\":\"part\",\"confidence\":0.95},{\"id\":\"d5\",\"text\":\"6000\",\"valueMm\":6000,\"start\":{\"x\":30,\"y\":100},\"end\":{\"x\":30,\"y\":700},\"chain\":\"left\",\"role\":\"total\",\"confidence\":0.93},{\"id\":\"d6\",\"text\":\"3000\",\"valueMm\":3000,\"start\":{\"x\":60,\"y\":100},\"end\":{\"x\":60,\"y\":400},\"chain\":\"left\",\"role\":\"part\",\"confidence\":0.93},{\"id\":\"d7\",\"text\":\"3000\",\"valueMm\":3000,\"start\":{\"x\":60,\"y\":400},\"end\":{\"x\":60,\"y\":700},\"chain\":\"left\",\"role\":\"part\",\"confidence\":0.93},{\"id\":\"d8\",\"text\":\"6000\",\"valueMm\":6000,\"start\":{\"x\":1070,\"y\":100},\"end\":{\"x\":1070,\"y\":700},\"chain\":\"right\",\"role\":\"total\",\"confidence\":0.93},{\"id\":\"d9\",\"text\":\"3300\",\"valueMm\":3300,\"start\":{\"x\":1040,\"y\":100},\"end\":{\"x\":1040,\"y\":430},\"chain\":\"right\",\"role\":\"part\",\"confidence\":0.93},{\"id\":\"d10\",\"text\":\"2700\",\"valueMm\":2700,\"start\":{\"x\":1040,\"y\":430},\"end\":{\"x\":1040,\"y\":700},\"chain\":\"right\",\"role\":\"part\",\"confidence\":0.93},{\"id\":\"d11\",\"text\":\"9000\",\"valueMm\":9000,\"start\":{\"x\":100,\"y\":770},\"end\":{\"x\":1000,\"y\":770},\"chain\":\"bottom\",\"role\":\"total\",\"confidence\":0.95},{\"id\":\"d12\",\"text\":\"4200\",\"valueMm\":4200,\"start\":{\"x\":100,\"y\":740},\"end\":{\"x\":520,\"y\":740},\"chain\":\"bottom\",\"role\":\"part\",\"confidence\":0.95},{\"id\":\"d13\",\"text\":\"2400\",\"valueMm\":2400,\"start\":{\"x\":520,\"y\":740},\"end\":{\"x\":760,\"y\":740},\"chain\":\"bottom\",\"role\":\"part\",\"confidence\":0.95},{\"id\":\"d14\",\"text\":\"2400\",\"valueMm\":2400,\"start\":{\"x\":760,\"y\":740},\"end\":{\"x\":1000,\"y\":740},\"chain\":\"bottom\",\"role\":\"part\",\"confidence\":0.95}],\"walls\":[{\"start\":{\"x\":100,\"y\":100},\"end\":{\"x\":1000,\"y\":100},\"thickness\":20,\"confidence\":0.97},{\"start\":{\"x\":100,\"y\":700},\"end\":{\"x\":1000,\"y\":700},\"thickness\":20,\"confidence\":0.97},{\"start\":{\"x\":100,\"y\":100},\"end\":{\"x\":100,\"y\":700},\"thickness\":20,\"confidence\":0.97},{\"start\":{\"x\":1000,\"y\":100},\"end\":{\"x\":1000,\"y\":700},\"thickness\":20,\"confidence\":0.97},{\"start\":{\"x\":380,\"y\":100},\"end\":{\"x\":380,\"y\":400},\"thickness\":10,\"confidence\":0.95},{\"start\":{\"x\":100,\"y\":400},\"end\":{\"x\":520,\"y\":400},\"thickness\":10,\"confidence\":0.95},{\"start\":{\"x\":520,\"y\":100},\"end\":{\"x\":520,\"y\":700},\"thickness\":12,\"confidence\":0.95},{\"start\":{\"x\":520,\"y\":430},\"end\":{\"x\":1000,\"y\":430},\"thickness\":12,\"confidence\":0.95},{\"start\":{\"x\":760,\"y\":430},\"end\":{\"x\":760,\"y\":700},\"thickness\":12,\"confidence\":0.95}],\"openings\":[{\"kind\":\"window\",\"center\":{\"x\":240,\"y\":100},\"width\":150,\"hinge\":null,\"opensToward\":null,\"confidence\":0.95},{\"kind\":\"window\",\"center\":{\"x\":760,\"y\":100},\"width\":200,\"hinge\":null,\"opensToward\":null,\"confidence\":0.95},{\"kind\":\"sliding-door\",\"center\":{\"x\":380,\"y\":250},\"width\":80,\"hinge\":null,\"opensToward\":null,\"confidence\":0.85},{\"kind\":\"door\",\"center\":{\"x\":240,\"y\":400},\"width\":90,\"hinge\":{\"x\":195,\"y\":400},\"opensToward\":{\"x\":240,\"y\":350},\"confidence\":0.9},{\"kind\":\"door\",\"center\":{\"x\":640,\"y\":430},\"width\":80,\"hinge\":{\"x\":600,\"y\":430},\"opensToward\":{\"x\":640,\"y\":480},\"confidence\":0.9},{\"kind\":\"door\",\"center\":{\"x\":520,\"y\":600},\"width\":90,\"hinge\":{\"x\":520,\"y\":645},\"opensToward\":{\"x\":470,\"y\":600},\"confidence\":0.9},{\"kind\":\"door\",\"center\":{\"x\":880,\"y\":700},\"width\":100,\"hinge\":{\"x\":830,\"y\":700},\"opensToward\":{\"x\":880,\"y\":650},\"confidence\":0.9}],\"rooms\":[{\"text\":\"안방\",\"at\":{\"x\":239,\"y\":248},\"type\":\"bedroom\",\"confidence\":0.95},{\"text\":\"드레스 룸\",\"at\":{\"x\":450,\"y\":248},\"type\":\"dressing\",\"confidence\":0.95},{\"text\":\"거실\",\"at\":{\"x\":760,\"y\":264},\"type\":\"living\",\"confidence\":0.95},{\"text\":\"침실1\",\"at\":{\"x\":310,\"y\":548},\"type\":\"bedroom\",\"confidence\":0.95},{\"text\":\"욕실 2\",\"at\":{\"x\":640,\"y\":563},\"type\":\"bathroom\",\"confidence\":0.95},{\"text\":\"주방\",\"at\":{\"x\":880,\"y\":563},\"type\":\"kitchen\",\"confidence\":0.95}],\"fixtures\":[{\"kind\":\"washbasin\",\"box\":{\"x\":700,\"y\":445,\"width\":50,\"height\":35},\"confidence\":0.9},{\"kind\":\"toilet\",\"box\":{\"x\":540,\"y\":635,\"width\":40,\"height\":50},\"confidence\":0.9},{\"kind\":\"kitchen-counter\",\"box\":{\"x\":950,\"y\":450,\"width\":40,\"height\":220},\"confidence\":0.85},{\"kind\":\"kitchen-sink\",\"box\":{\"x\":955,\"y\":490,\"width\":30,\"height\":40},\"confidence\":0.8}]}"
+     }
+    ],
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+     "input_tokens": 6288,
+     "cache_creation_input_tokens": 0,
+     "cache_read_input_tokens": 0,
+     "cache_creation": {
+      "ephemeral_5m_input_tokens": 0,
+      "ephemeral_1h_input_tokens": 0
+     },
+     "output_tokens": 3971,
+     "service_tier": "standard",
+     "inference_geo": "global",
+     "speed": "standard",
+     "output_tokens_details": {
+      "thinking_tokens": 1685
+     }
+    }
+   },
+   "elapsedMs": 23817
+  }
+ ],
+ "result": {
+  "ok": true,
+  "errorKind": null,
+  "calls": 1,
+  "usage": [
+   {
+    "model": "claude-sonnet-5-5",
+    "inputTokens": 6288,
+    "outputTokens": 3971,
+    "cacheWrite5mTokens": 0,
+    "cacheWrite1hTokens": 0,
+    "cacheReadTokens": 0
+   }
+  ],
+  "costMicroUsd": 52286,
+  "uncertainCost": false,
+  "elapsedMs": 23825
+ },
+ "at": "2026-12-21T04:51:32.327Z"
+}

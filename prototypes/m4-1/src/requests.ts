@@ -123,7 +123,8 @@ export function requestKey(model: string, request: AiRequest<unknown>): string {
   }))
 }
 
-async function buildOne(
+/** 호출 하나. 사례·모델·부분과 원래 이미지로 요청과 최대 비용을 만든다(직접 만든 도면 기록 도구도 쓴다) */
+export async function buildOne(
   c: EvalCase, model: string, part: string, sources: readonly SourceImage[], prices: PriceTable, tile?: { box: Box; zoom: number },
 ): Promise<BuiltCall> {
   const spec = featureSpec(c.feature)
