@@ -11,7 +11,7 @@ import {
   applySuggestions, loadSuggestions, missingRequired, saveSuggestions, splitChanges, suggestionRows, valueText, LIVE_BATCH_BYTES,
   type SavedSuggestions,
 } from '../src/state/ai/suggestions.ts'
-import { LOW_CONFIDENCE, uncertainEmphasis } from '../src/state/ai/uncertain.ts'
+import { LOW_CONFIDENCE, LOW_CONFIDENCE_BY_KIND, alwaysReview, isLowConfidence, uncertainEmphasis } from '../src/state/ai/uncertain.ts'
 import { placeUnderlay } from '../src/state/guide.ts'
 
 const LEVEL = 'level-1'
@@ -158,16 +158,62 @@ describe('신뢰도 낮음 표시(M4-7 기준 4)', () => {
     const saved = open(scene)
     const after = applySuggestions(scene, saved, chosen(scene, saved)).result.scene
     const marks = uncertainEmphasis(after, LEVEL)
-    // 시험 응답에서 신뢰도 0.4인 벽과 0.5인 미닫이문
+    // 시험 응답에서 신뢰도 0.4인 벽, 0.3인 미닫이문, 그리고 신뢰도와 관계없이 늘 표시하는 설비(변기 0.8)
     expect(marks.map((m) => [m.kind, m.id, m.tone]).sort()).toEqual([
-      ['openings', 'job.opening-2', 'uncertain'], ['walls', 'job.wall-5', 'uncertain'],
+      ['fixtures', 'job.fixture-0', 'uncertain'], ['openings', 'job.opening-2', 'uncertain'], ['walls', 'job.wall-5', 'uncertain'],
     ])
-    expect(LOW_CONFIDENCE).toBe(0.6)
     // 벽 두께를 고치면 그 벽만 사라진다.
     const edited = applyChanges(after, updateEntity(after, 'walls', 'job.wall-5', { thickness: 150 }))
-    expect(uncertainEmphasis(edited, LEVEL).map((m) => m.id)).toEqual(['job.opening-2'])
+    expect(uncertainEmphasis(edited, LEVEL).map((m) => m.id).sort()).toEqual(['job.fixture-0', 'job.opening-2'])
     // 다른 층에서는 보이지 않는다.
     expect(uncertainEmphasis(after, 'other')).toEqual([])
+  })
+
+  it('기준은 종류마다 다르다: 벽 0.7, 문·창 0.4, 방 0.5, 설비는 늘(M4-1 보고서 5.4)', () => {
+    expect(LOW_CONFIDENCE_BY_KIND).toEqual({ walls: 0.7, openings: 0.4, dividers: 0.5, rooms: 0.5, fixtures: Infinity })
+    expect([isLowConfidence('walls', 0.69), isLowConfidence('walls', 0.7)]).toEqual([true, false])
+    expect([isLowConfidence('openings', 0.39), isLowConfidence('openings', 0.4), isLowConfidence('openings', 0.5)]).toEqual([true, false, false])
+    expect([isLowConfidence('rooms', 0.49), isLowConfidence('rooms', 0.5)]).toEqual([true, false])
+    expect([isLowConfidence('fixtures', 0), isLowConfidence('fixtures', 1)]).toEqual([true, true])
+    // 종류별 기준이 없는 것(축척 등)은 기본 기준을 쓴다.
+    expect(LOW_CONFIDENCE).toBe(0.6)
+    expect([isLowConfidence('levels', 0.59), isLowConfidence('levels', 0.6)]).toEqual([true, false])
+    // 사진 색 필드는 방 기준(0.5, 평면도 방 이름 읽기의 근거)이 아니라 기본 기준이다. 면별 색 요약(PhotoColorReview)과 제안 행이 같은 판정을 쓴다.
+    for (const field of ['floorColor', 'wallColor', 'ceilingColor']) {
+      expect([isLowConfidence('rooms', 0.55, field), isLowConfidence('rooms', 0.6, field)]).toEqual([true, false])
+    }
+    expect([isLowConfidence('rooms', 0.55), isLowConfidence('rooms', 0.55, 'name')]).toEqual([false, false])
+    expect([alwaysReview('fixtures'), alwaysReview('walls')]).toEqual([true, false])
+
+    // 장면 표시도 같은 기준을 쓴다. 0.6인 벽은 이제 표시하고, 0.5인 문과 0.6인 방은 표시하지 않는다.
+    const base = syntheticFloorplanResponse({ width: 600, height: 450 })
+    const response: FloorplanResponse = {
+      ...base,
+      walls: base.walls.map((w) => ({ ...w, confidence: 0.6 })),
+      openings: base.openings.map((o) => ({ ...o, confidence: 0.5 })),
+      rooms: base.rooms.map((r, i) => ({ ...r, confidence: i === 0 ? 0.45 : 0.6 })),
+      fixtures: base.fixtures.map((f) => ({ ...f, confidence: 1 })),
+    }
+    const scene = sceneWithPlan()
+    const saved = open(scene, result(response))
+    const after = applySuggestions(scene, saved, chosen(scene, saved)).result.scene
+    const kinds = uncertainEmphasis(after, LEVEL).map((m) => m.kind)
+    expect(kinds.filter((k) => k === 'walls').length).toBe(Object.keys(after.walls).length)
+    expect(kinds.filter((k) => k === 'openings')).toEqual([])
+    expect(kinds.filter((k) => k === 'rooms')).toEqual(['rooms'])
+    expect(kinds.filter((k) => k === 'fixtures').length).toBe(Object.keys(after.fixtures).length)
+  })
+
+  it('AI가 만든 방에 신뢰도 0.55인 사진 색을 받으면 색 필드 기준(0.6)으로 표시한다', () => {
+    const scene = sceneWithPlan()
+    const saved = open(scene)
+    const after = applySuggestions(scene, saved, chosen(scene, saved)).result.scene
+    const room = Object.values(after.rooms).find((r) => r.name === '거실')!
+    expect(uncertainEmphasis(after, LEVEL).some((m) => m.id === room.id)).toBe(false)
+    const colored = { ...after, rooms: { ...after.rooms, [room.id]: {
+      ...room, floorColor: '#aabbcc', provenance: { ...room.provenance, floorColor: { source: 'ai' as const, confidence: 0.55 } },
+    } } }
+    expect(uncertainEmphasis(colored, LEVEL).some((m) => m.id === room.id)).toBe(true)
   })
 
   it('표시는 장면에 따로 남지 않는다. 받은 장면에 더해진 것은 출처 기록뿐이다', () => {

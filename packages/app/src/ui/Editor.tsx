@@ -850,7 +850,7 @@ export function Editor({
               </fieldset>
               <p className="hint">벽, 문, 방, 설비를 누르면 여기에서 크기와 이름을 고칠 수 있습니다.</p>
               {uncertain.length > 0 && (
-                <p className="hint ai-uncertain-hint">자주색 점무늬 {uncertain.length}개는 AI가 확실하지 않다고 본 것입니다. 확인하고 고치면 표시가 사라집니다.</p>
+                <p className="hint ai-uncertain-hint">자주색 점무늬 {uncertain.length}개는 AI가 넣은 것 가운데 확인이 필요한 것(신뢰도가 낮거나 설비)입니다. 확인하고 고치면 표시가 사라집니다.</p>
               )}
               {underlay && !readOnly && !sealed && (
                 <FloorplanAiAction server={server} home={aiHome} underlay={underlay} readOnly={readOnly}

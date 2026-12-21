@@ -3,7 +3,7 @@ import { applySceneSuggestions, type Emphasis, type Scene } from '@home-renderer
 import { useMemo } from 'react'
 import { isFloorplanDetails, type FloorplanDetails } from '../state/ai/floorplan.ts'
 import type { SavedSuggestions } from '../state/ai/suggestions.ts'
-import { LOW_CONFIDENCE } from '../state/ai/uncertain.ts'
+import { LOW_CONFIDENCE_BY_KIND, isLowConfidence } from '../state/ai/uncertain.ts'
 import type { HomeImages } from '../state/images.ts'
 import { useStore } from '../state/store.ts'
 
@@ -80,6 +80,9 @@ function Notices({ details }: { details: FloorplanDetails }) {
 }
 
 const NONE = null
+const percent = (v: number) => `${Math.round(v * 100)}%`
+// 설비는 신뢰도와 관계없이 표시하므로 글에서 따로 적는다.
+const LOW_TEXT = `신뢰도가 벽 ${percent(LOW_CONFIDENCE_BY_KIND.walls)}·방 ${percent(LOW_CONFIDENCE_BY_KIND.rooms)}·문·창 ${percent(LOW_CONFIDENCE_BY_KIND.openings)} 미만`
 const noop = () => {}
 
 function Preview({ scene, saved, chosen, levelId, images }: {
@@ -97,7 +100,7 @@ function Preview({ scene, saved, chosen, levelId, images }: {
     const marks: Emphasis[] = []
     for (const item of saved.suggestions.items) {
       if (!applied.has(item.id)) continue
-      const low = item.confidence !== undefined && item.confidence < LOW_CONFIDENCE
+      const low = item.confidence !== undefined && isLowConfidence(item.kind, item.confidence, item.type === 'update' ? item.field : undefined)
       if (item.type === 'add') {
         const id = result.created[item.key]
         // 새 방은 넓이 전체를 칠하므로 그 안의 벽 표시를 가린다. 방은 이름표로 보이니 신뢰도가 낮을 때만 칠한다.
@@ -114,7 +117,7 @@ function Preview({ scene, saved, chosen, levelId, images }: {
       <h3>고른 제안을 적용한 모습</h3>
       <p className="hint">
         <span className="ai-tone" style={{ color: emphasisTones.added.color }}>초록 빗금</span>은 새로 생기는 것,{' '}
-        <span className="ai-tone" style={{ color: emphasisTones.uncertain.color }}>자주 점무늬</span>는 AI가 확실하지 않다고 본 것(신뢰도 {Math.round(LOW_CONFIDENCE * 100)}% 미만)입니다.
+        <span className="ai-tone" style={{ color: emphasisTones.uncertain.color }}>자주 점무늬</span>는 확인이 필요한 것입니다({LOW_TEXT}이거나 설비).
       </p>
       <div className="ai-floorplan-view">
         <PlanView scene={preview} levelId={levelId} selection={NONE} onSelect={noop} emphasis={emphasis}

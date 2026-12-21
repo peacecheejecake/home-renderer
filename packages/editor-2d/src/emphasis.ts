@@ -10,7 +10,8 @@ export const emphasisTones: Record<EmphasisTone, { label: string; color: string 
   changed: { label: '변경', color: '#c2410c' },
   moved: { label: '이동', color: '#c2410c' },
   removed: { label: '삭제', color: '#b91c1c' },
-  uncertain: { label: '신뢰도 낮음', color: '#a21caf' },
+  // 신뢰도가 낮은 것과 늘 확인할 것(AI가 넣은 설비)을 함께 가리키므로 '확인 필요'라 부른다.
+  uncertain: { label: '확인 필요', color: '#a21caf' },
 }
 
 /** 강조 하나를 그릴 모양. 넓이가 있는 것은 평면 좌표의 다각형, 선은 두 점, 열린 방과 방 유령은 기준점이다. */

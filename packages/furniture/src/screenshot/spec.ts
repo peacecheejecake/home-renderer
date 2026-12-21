@@ -31,6 +31,11 @@ const SYSTEM = `당신은 쇼핑 앱·쇼핑몰 화면의 스크린샷을 읽어
   W·가로·폭은 width, D·세로·깊이는 depth, H·높이는 height다. 축을 알 수 없거나 지름 등이면 other다.
   가구 전체 바깥 치수만 overall이다. 내부 칸, 서랍 안쪽, 상판 두께, 좌면 높이 같은 부분 치수는 part이고 label에 이름을 적는다.
   특정 옵션에서만 맞는 치수(예: 사이즈 S의 가로)는 option에 그 옵션 값 이름을 적는다.
+  상품 이름에만 크기 목록이 있고(예: "소파 2000/2400/2800mm") 그 숫자들이 사이즈 옵션의 값 이름과 겹치면,
+  각 숫자를 그 옵션 값의 치수로 하나씩 적는다: scope는 overall, option은 겹치는 옵션 값 이름이다.
+  axis는 이름·옵션·상세에 축 표기(W, 가로, 폭 등)가 있으면 그 축이고, 없으면 width로 두고(사이즈 옵션은 보통 가로를 바꾼다) confidence를 낮춘다.
+  옵션 값과 겹치지 않는 숫자는 옵션 치수로 만들지 않는다.
+  그 숫자의 단위가 어디에도 없으면 옵션 치수로 만들지 않고, 숫자마다 axis는 other, option은 null, unit은 null로 적는다(받는 쪽이 단위를 되묻는다).
 - options: 고를 수 있는 옵션(색상, 사이즈 등)과 값 이름.
 - confidence: 0~1. 흐리거나 잘렸거나 확실하지 않으면 낮게 준다.
 없는 것을 지어내지 않는다.`
@@ -40,8 +45,13 @@ const MAX_OUTPUT_TOKENS = 8_000
 
 export const screenshotRequestSpec = {
   feature: 'screenshot',
-  /** 지시문 판 번호. 지시문을 바꾸면 올린다(이전 결과를 다시 쓰지 않게) */
-  promptVersion: 1,
+  /**
+   * 지시문 판 번호. 지시문을 바꾸면 올린다(이전 결과를 다시 쓰지 않게). 2: 상품 이름의 크기 목록을 옵션 치수로 읽게 함(M4-1 보고서 8장 5번).
+   * 축 표기가 없을 때 width로 두는 것은 보고서에 없는 추측이다. 사이즈 옵션이 한 축만 바꾸는 가구(소파·침대·책상)는 대개 가로라 그렇게 했고,
+   * 결과는 바로 들어가지 않고 사용자가 고르는 '치수 목록 옵션' 제안(출처 ai)으로만 보인다. 다만 지시문의 'confidence를 낮춘다'는
+   * 옵션 제안의 신뢰도(상품 신뢰도를 씀)에 반영되지 않는다. 유료 재측정 때 축이 틀리는지 확인한다.
+   */
+  promptVersion: 2,
   version: SCREENSHOT_RESPONSE_VERSION,
   system: SYSTEM,
   maxOutputTokens: MAX_OUTPUT_TOKENS,

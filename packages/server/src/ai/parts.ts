@@ -24,8 +24,8 @@ export const partsFeature = defineAiFeature({
   options: partsRequestSpec.options,
   schema: partsRequestSpec.schema,
   maxOutputTokens: partsRequestSpec.maxOutputTokens,
-  // 부품 10개 남짓의 응답 어림. M4-1 실측으로 다시 정한다.
-  typicalOutputTokens: 2000,
+  // M4-1 실측(보고서 5.1): 평균 sonnet 2,390, opus 2,254토큰.
+  typicalOutputTokens: 2400,
   prompt: (options) => ({ system: partsRequestSpec.system, text: partsRequestSpec.buildUser(options) }),
   check: (value, { options }) => partsRequestSpec.check(value, options),
   finish: (value, { options }): PartsJobResult => ({ version: partsRequestSpec.version, options, response: value }),

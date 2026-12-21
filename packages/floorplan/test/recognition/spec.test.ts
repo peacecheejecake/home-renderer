@@ -36,6 +36,13 @@ describe('응답 형식', () => {
     expect(floorplanRequestSpec.feature).toBe('floorplan')
   })
 
+  it('지시문 2판: 가려진 치수를 값 null로 빼지 않고 같은 사슬에 넣게 한다(M4-1 보고서 8장 6번)', () => {
+    // 지시문을 바꾸면 판 번호를 올려야 이전 결과를 다시 쓰지 않는다(재사용 열쇠에 판 번호가 들어간다).
+    expect(floorplanRequestSpec.promptVersion).toBe(2)
+    expect(floorplanRequestSpec.system).toContain('가려지거나 지워지거나 낙서로 읽을 수 없는 치수도 빼지 않는다')
+    expect(floorplanRequestSpec.system).toContain('값이 null인 치수도, 그 줄 전체를 재는 치수도 같은 chain에 넣는다')
+  })
+
   it('이미지 밖 좌표, 이미지보다 긴 길이, 길이 0인 벽, 겹친 치수 id를 문제로 알린다', () => {
     const value: FloorplanResponse = {
       ...empty(),

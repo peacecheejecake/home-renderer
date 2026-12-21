@@ -1,7 +1,7 @@
 import { skipReasonText, type Surface } from '@home-renderer/photo-analysis'
 import { isPhotoColorDetails, type PhotoColorDetails } from '../state/ai/photo.ts'
 import type { SavedSuggestions } from '../state/ai/suggestions.ts'
-import { LOW_CONFIDENCE } from '../state/ai/uncertain.ts'
+import { isLowConfidence } from '../state/ai/uncertain.ts'
 
 export const SURFACE_NAMES: Record<Surface, string> = { floor: '바닥', wall: '벽', ceiling: '천장' }
 
@@ -9,6 +9,7 @@ export const SURFACE_NAMES: Record<Surface, string> = { floor: '바닥', wall: '
  * 사진 색 제안 화면의 사진 부분(M4-9): 면마다 합친 색과 사진별 색(사진마다 크게 다르면 강조), 건너뛴 면과 그 이유,
  * 아직 분석하지 않은 사진. 근거 영역은 제안 목록의 '근거 보기'가 사진 위에 그린다.
  */
+// 면별 색의 '신뢰도 낮음'은 제안 행(Ai.tsx)과 같은 판정을 쓴다(방의 색 필드 기준).
 export function PhotoColorReview({ saved }: { saved: SavedSuggestions }) {
   const details = isPhotoColorDetails(saved.details) ? saved.details : null
   if (!details) return null
@@ -22,7 +23,7 @@ export function PhotoColorReview({ saved }: { saved: SavedSuggestions }) {
           {details.surfaces.map((s) => (
             <li key={s.surface} data-inconsistent={s.inconsistent || undefined}>
               <span className="ai-value"><span className="swatch" style={{ background: s.hex }} aria-hidden="true" />{SURFACE_NAMES[s.surface]} {s.hex}</span>
-              {s.confidence < LOW_CONFIDENCE && <span className="badge soft" data-low="">신뢰도 낮음</span>}
+              {isLowConfidence('rooms', s.confidence, `${s.surface}Color`) && <span className="badge soft" data-low="">신뢰도 낮음</span>}
               {s.inconsistent && <span className="badge" data-kind="changed">사진마다 다름</span>}
               {(s.inconsistent || s.photos.length > 1) && (
                 <span className="ai-photo-each" aria-label={`${SURFACE_NAMES[s.surface]} 사진별 색`}>

@@ -139,8 +139,8 @@ async function acceptFloorplan(page: Page, home: Home) {
   // 축척 제안을 받아 배경의 축척이 처음(기본 10mm/픽셀이 아님)과 달라졌다.
   const underlay = Object.values(scene.levels)[0]!.underlay!
   expect(underlay.mmPerPixel).not.toBe(10_000 / 800)
-  // 신뢰도 낮음 표시가 2D 평면도에 남는다.
-  await expect(page.locator('.pane.plan').getByRole('application', { name: '평면도' }).locator('[data-part=emphasis][data-tone=uncertain]')).toHaveCount(2)
+  // 신뢰도 낮음 표시가 2D 평면도에 남는다(벽 0.4, 미닫이문 0.3, 늘 표시하는 설비 하나).
+  await expect(page.locator('.pane.plan').getByRole('application', { name: '평면도' }).locator('[data-part=emphasis][data-tone=uncertain]')).toHaveCount(3)
   await shot(page, 'flow-floorplan')
   return scene
 }

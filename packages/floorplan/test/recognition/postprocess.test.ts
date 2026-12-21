@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { computeTopology, distance, type Point } from '@home-renderer/scene-core'
 import {
-  checkChains, estimateScale, fixWalls, matchRoomName, roomTypeOfFixture,
+  DEFAULT_SCALE_TOLERANCE, checkChains, estimateScale, fixWalls, matchRoomName, roomTypeOfFixture,
   type DimensionReading, type DraftWall,
 } from '../../src/recognition/index.ts'
 
@@ -43,9 +43,36 @@ describe('축척 (FP-5, 기준 1)', () => {
     // 맞는 둘이 있어도 과반이 아니면 제안하지 않는다.
     expect(estimateScale([dim('a', 3000, 0, 300), dim('b', 1500, 0, 150), dim('c', 3000, 0, 200), dim('d', 3000, 0, 100)]))
       .toMatchObject({ ok: false, reason: 'disagree' })
-    // 크기가 같은 두 무리는 고를 수 없다.
+    // 크기가 같고 서로 다른 축척의 두 무리는 어느 쪽도 과반이 아니라 고르지 않는다.
     expect(estimateScale([dim('a', 3000, 0, 300), dim('b', 1500, 0, 150), dim('c', 3000, 0, 200), dim('d', 1500, 0, 100)]))
       .toMatchObject({ ok: false, reason: 'disagree' })
+  })
+
+  it('허용 차이 경계에 걸려 크기가 같은 무리가 여럿이면 중앙값에 가까운 무리를 고른다(M4-1 실측)', () => {
+    // 실측 응답(opus, 3543)과 같은 모양: 축척 후보 7개가 정답(약 5.73)의 0.98~1.04배 안에 있지만 3% 안에서는
+    // 양 끝(5.620과 5.935)이 함께 들지 못해 {d0..d5}와 {d1..d6} 두 무리가 6개씩으로 갈린다. 예전 규칙은 축척을 내지 못했다.
+    const values = [5620, 5730, 5733, 5751, 5753, 5798, 5935]
+    const dims = values.map((v, i) => dim(`d${i}`, v, 0, 1000))
+    for (const order of [dims, [...dims].reverse()]) {
+      const result = estimateScale(order)
+      expect(result.ok).toBe(true)
+      if (!result.ok) continue
+      // 중앙값 5.751에 가까운 쪽은 {d0..d5}(5.731)이고 {d1..d6}(5.783)이 아니다.
+      expect([...result.used].sort()).toEqual(['d0', 'd1', 'd2', 'd3', 'd4', 'd5'])
+      expect(result.mmPerPixel).toBeCloseTo((5620 + 5730 + 5733 + 5751 + 5753 + 5798) / 6000, 9)
+      expect(result.mismatches.map((m) => m.id)).toEqual(['d6'])
+    }
+    // 크게 틀린 치수가 섞여도 중앙값이 바른 무리 쪽에 있으면 같은 무리를 고른다.
+    const noisy = estimateScale([...dims, dim('x', 8000, 0, 1000), dim('y', 12_600, 0, 1000)])
+    expect(noisy.ok && [...noisy.used].sort()).toEqual(['d0', 'd1', 'd2', 'd3', 'd4', 'd5'])
+  })
+
+  it('기본 허용 차이는 DEFAULT_SCALE_TOLERANCE(3%)다', () => {
+    expect(DEFAULT_SCALE_TOLERANCE).toBe(0.03)
+    // 3% 안은 맞고, 넘으면 맞지 않는다.
+    expect(estimateScale([dim('a', 3000, 0, 300), dim('b', 3080, 0, 300)])).toMatchObject({ ok: true })
+    expect(estimateScale([dim('a', 3000, 0, 300), dim('b', 3100, 0, 300)])).toMatchObject({ ok: false, reason: 'disagree' })
+    expect(estimateScale([dim('a', 3000, 0, 300), dim('b', 3100, 0, 300)], { tolerance: 0.04 })).toMatchObject({ ok: true })
   })
 
   it('맞는 치수 2개면 제안한다', () => {

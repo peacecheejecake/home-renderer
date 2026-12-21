@@ -26,6 +26,25 @@ describe('SCREENSHOT 기능', () => {
     expect(SERVER_AI_FEATURES.map((f) => f.name)).toContain('SCREENSHOT')
   })
 
+  it('지시문 판 번호는 furniture 명세를 따른다(2판에서 재사용 열쇠가 달라진다)', () => {
+    expect(screenshotFeature.promptVersion).toBe(2)
+  })
+
+  it('보통 출력 토큰은 M4-1 실측으로 정한 값이다(보고서 5.1)', () => {
+    const typical = Object.fromEntries(SERVER_AI_FEATURES.map((f) => [f.name, f.typicalOutputTokens]))
+    expect(typical).toMatchObject({ FLOORPLAN: 5000, PARTS: 2400, SCREENSHOT: 1100 })
+  })
+
+  it('비용 어림에 보통 비용이 나온다(최대보다 작다)', async () => {
+    t = await startAi({ transport: answeringTransport({}), features: [screenshotFeature] })
+    const f = await fixture(t.h)
+    const inputs = [await upload(f.owner, bigPng(600, 800, 5))]
+    const estimate = await f.owner.request('POST', '/api/ai/estimate', { json: { feature: 'SCREENSHOT', source: { kind: 'upload', inputs }, options: {} } })
+    expect(estimate.status).toBe(200)
+    expect(estimate.data.typicalUsd).toBeGreaterThan(0)
+    expect(estimate.data.typicalUsd).toBeLessThan(estimate.data.maxUsd)
+  })
+
   it('여러 장을 한 요청으로 보내고, 상자 좌표를 원래 스크린샷 크기로 옮긴 읽기 결과를 돌려준다', async () => {
     // 휴대폰 세로 스크린샷(모델 한도보다 커서 줄여 보낸다)과 작은 스크린샷
     const tall = { width: 1290, height: 2796 }

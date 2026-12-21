@@ -20,8 +20,8 @@ describe('시험용 가짜 인식 응답', () => {
       expect(validateScene(applied.scene).filter((i) => i.severity === 'error')).toEqual([])
       expect(Object.values(applied.scene.rooms).map((r) => r.name).sort()).toEqual(['거실', '욕실', '침실'])
       expect(roomRegions(applied.scene, LEVEL).regions.size).toBe(3)
-      // 신뢰도가 낮은 벽 하나와 미닫이문 하나가 들어 있다.
-      expect(draft.suggestions.items.filter((i) => (i.confidence ?? 1) < 0.6).map((i) => i.kind).sort()).toEqual(['openings', 'walls'])
+      // 신뢰도가 낮은 벽(0.4) 하나와 미닫이문(0.3) 하나가 들어 있다. 앱의 종류별 기준(벽 0.7, 문·창 0.4)에서 둘 다 낮음이다.
+      expect(draft.suggestions.items.filter((i) => (i.confidence ?? 1) <= 0.4).map((i) => i.kind).sort()).toEqual(['openings', 'walls'])
     })
   }
 

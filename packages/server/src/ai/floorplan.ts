@@ -20,15 +20,15 @@ export interface FloorplanJobResult {
  */
 export const floorplanFeature = defineAiFeature({
   name: 'FLOORPLAN',
-  promptVersion: 1,
+  promptVersion: floorplanRequestSpec.promptVersion,
   schemaVersion: floorplanRequestSpec.version,
   minImages: 1,
   maxImages: 1,
   options: z.strictObject({}),
   schema: floorplanRequestSpec.schema,
   maxOutputTokens: floorplanRequestSpec.maxOutputTokens,
-  // 벽 40개·치수 20개 정도의 평면도 응답 어림. M4-1 실측으로 다시 정한다.
-  typicalOutputTokens: 6000,
+  // M4-1 실측(보고서 5.1): 전체 한 장 응답이 sonnet 4,912, opus 2,095토큰. 기본 모델(sonnet) 쪽으로 잡는다.
+  typicalOutputTokens: 5000,
   prompt: (_options, { images }) => ({
     system: floorplanRequestSpec.system,
     text: floorplanRequestSpec.buildUser({ image: images[0] ?? { width: 0, height: 0 } }),

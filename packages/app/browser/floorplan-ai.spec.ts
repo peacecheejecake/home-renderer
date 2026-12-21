@@ -4,7 +4,7 @@ import { button, choose, planImage, saved, shot, side, storedScene, watch } from
 /**
  * 평면도 자동 인식(M4-7). 시험 서버는 개발 설정의 가짜 AI(HOME_RENDERER_AI_FAKE)라 바깥으로 요청하지 않는다.
  * 가짜 전송은 FLOORPLAN에 보낸 이미지 크기에 맞춘 시험 평면도(floorplan/testing의 syntheticFloorplanResponse)를 답한다:
- * 9000×6000mm 집, 방 3개(거실, 침실, 욕실), 치수 5개(아래쪽 8500은 맞지 않음), 신뢰도가 낮은 벽 하나(0.4)와 미닫이문 하나(0.5).
+ * 9000×6000mm 집, 방 3개(거실, 침실, 욕실), 치수 5개(아래쪽 8500은 맞지 않음), 신뢰도가 낮은 벽 하나(0.4)와 미닫이문 하나(0.3). 설비(변기)는 신뢰도와 관계없이 늘 '확인 필요'로 표시한다.
  */
 
 const dialog = (page: Page) => page.getByRole('dialog')
@@ -63,8 +63,13 @@ test('배경을 깐 빈 집에서 인식하고, 제안 층을 보며 골라 적�
   // 초안이 제안 층으로 보인다. 신뢰도 낮음은 다른 색과 무늬(기준 1)
   const preview = result.getByRole('application', { name: '평면도' })
   await expect(preview.locator('[data-part=emphasis][data-tone=added]').first()).toBeAttached()
-  await expect(preview.locator('[data-part=emphasis][data-tone=uncertain]')).toHaveCount(2)
+  // 벽 0.4(기준 0.7), 미닫이문 0.3(기준 0.4), 변기(설비는 늘). 여닫이문 0.85와 창 0.9는 아니다.
+  await expect(preview.locator('[data-part=emphasis][data-tone=uncertain]')).toHaveCount(3)
   await expect(suggestionRow(page, /신뢰도 \d+%\(낮음\)/)).toHaveCount(2)
+  // 설비는 높은 신뢰도 옆에 '낮음'이 붙어 모순으로 읽히지 않게 '확인 필요'로 적는다.
+  await expect(suggestionRow(page, '새 설비: 변기')).toContainText(/신뢰도 \d+%\(확인 필요\)/)
+  await expect(suggestionRow(page, '새 여닫이문: 폭 900mm')).not.toContainText('(낮음)')
+  await expect(result.getByText('벽 70%·방 50%·문·창 40% 미만', { exact: false })).toBeVisible()
   await shot(page, 'floorplan-suggestions')
 
   // 축척 항목을 빼면 경고한다(M4-6에서 넘어온 것).
@@ -93,7 +98,7 @@ test('배경을 깐 빈 집에서 인식하고, 제안 층을 보며 골라 적�
   const marks = mainPlan(page).locator('[data-part=emphasis][data-tone=uncertain]')
   await expect(marks).toHaveCount(2)
   await shot(page, 'floorplan-applied')
-  await expect(side(page).getByText('자주색 점무늬 2개는 AI가 확실하지 않다고 본 것입니다.', { exact: false })).toBeVisible()
+  await expect(side(page).getByText('자주색 점무늬 2개는 AI가 넣은 것 가운데 확인이 필요한 것(신뢰도가 낮거나 설비)입니다.', { exact: false })).toBeVisible()
   // 3D는 같은 장면을 그리며 표시를 받지 않는다.
   await expect(page.locator('.pane:not(.plan) [data-part=emphasis]')).toHaveCount(0)
 

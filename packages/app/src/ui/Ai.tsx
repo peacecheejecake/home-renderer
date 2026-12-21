@@ -14,7 +14,7 @@ import {
   applySuggestions, fieldName, isColor, loadSuggestions, missingRequired, rebase, resultText, saveSuggestions, splitChanges, suggestionRows,
   valueText, type SavedSuggestions, type SuggestionRow,
 } from '../state/ai/suggestions.ts'
-import { LOW_CONFIDENCE } from '../state/ai/uncertain.ts'
+import { alwaysReview, isLowConfidence } from '../state/ai/uncertain.ts'
 import { imagePixels } from '../state/ai/pixels.ts'
 import type { HomeImages } from '../state/images.ts'
 import { elementName } from '../state/names.ts'
@@ -650,6 +650,10 @@ const STATUS_TEXT: Partial<Record<SuggestionRow['status'], string>> = {
   changed: '그사이 바뀜', gone: '대상 없음', applied: '이미 만듦',
 }
 
+/** 제안 행의 신뢰도 낮음 판정. 갱신 제안은 바꾸는 필드의 기준을 쓴다(사진 색은 방 이름과 기준이 다르다) */
+const lowOf = (item: { type: string; kind: string; confidence?: number | undefined; field?: string | undefined }) =>
+  item.confidence !== undefined && isLowConfidence(item.kind, item.confidence, item.type === 'update' ? item.field : undefined)
+
 const OPENING_NAMES: Record<string, string> = { door: '여닫이문', 'sliding-door': '미닫이문', window: '창', passage: '개구부' }
 
 function rowTitle(scene: Scene, row: SuggestionRow): string {
@@ -815,8 +819,8 @@ export function AiSuggestionsDialog({ server, home, jobId, session, images, read
                   {row.note && row.status === 'ready' && <span className="badge" data-kind="note">{row.note}</span>}
                   {badge && <span className="badge" data-kind={row.status}>{badge}</span>}
                   {row.item.confidence !== undefined && (
-                    <span className="badge soft" data-low={row.item.confidence < LOW_CONFIDENCE ? '' : undefined}>
-                      신뢰도 {Math.round(row.item.confidence * 100)}%{row.item.confidence < LOW_CONFIDENCE ? '(낮음)' : ''}
+                    <span className="badge soft" data-low={lowOf(row.item) ? '' : undefined}>
+                      신뢰도 {Math.round(row.item.confidence * 100)}%{lowOf(row.item) ? (alwaysReview(row.item.kind) ? '(확인 필요)' : '(낮음)') : ''}
                     </span>
                   )}
                 </div>

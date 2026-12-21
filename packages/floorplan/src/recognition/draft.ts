@@ -10,13 +10,13 @@ import {
   FLOORPLAN_RESPONSE_VERSION,
   RECOGNITION_LIMITS, type DimensionReading, type FixtureSymbol, type FloorplanResponse, type ImageSize,
 } from './response.ts'
-import { estimateScale, type ScaleOptions } from './scale.ts'
+import { DEFAULT_SCALE_TOLERANCE, estimateScale, type ScaleOptions } from './scale.ts'
 import { fixWalls, type AxisGuide, type DraftWall, type WallOptions } from './walls.ts'
 
 type RoomType = Room['type']
 
 export interface DraftOptions extends WallOptions, ChainOptions {
-  /** 축척 무리의 허용 차이(ScaleOptions.tolerance) */
+  /** 축척 무리의 허용 차이(ScaleOptions.tolerance). 맞춘 축척과 제안 축척의 비교(SCALE_DIFFERS)에도 쓴다. 기본 DEFAULT_SCALE_TOLERANCE */
   readonly scaleTolerance?: number
   /** 문·창 가운데가 벽 중심선에서 이만큼(mm)보다 멀면 붙이지 않는다. 벽 두께가 더 크면 두께를 쓴다. 기본 300 */
   readonly attachMm?: number
@@ -160,7 +160,7 @@ export function draftFloorplan(input: DraftInput): FloorplanDraft {
           : '읽은 치수가 서로 맞지 않아 축척을 제안하지 않았습니다. 두 점과 실제 거리로 축척을 맞춰 주세요.',
       })
     }
-  } else if (calibrated && Math.abs(suggested - current.mmPerPixel) > (options.scaleTolerance ?? 0.03) * current.mmPerPixel) {
+  } else if (calibrated && Math.abs(suggested - current.mmPerPixel) > (options.scaleTolerance ?? DEFAULT_SCALE_TOLERANCE) * current.mmPerPixel) {
     notices.push({
       code: 'SCALE_DIFFERS', suggested, current: current.mmPerPixel,
       message: `맞춘 축척(${round3(current.mmPerPixel)}mm/픽셀)이 치수로 낸 축척(${round3(suggested)}mm/픽셀)과 다릅니다.`,

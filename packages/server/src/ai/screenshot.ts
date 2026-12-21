@@ -19,6 +19,8 @@ export const screenshotFeature = defineAiFeature<ScreenshotResponse, Record<stri
   options: z.strictObject({}),
   schema: screenshotRequestSpec.schema,
   maxOutputTokens: screenshotRequestSpec.maxOutputTokens,
+  // M4-1 실측(보고서 5.1): 평균 sonnet 1,020토큰(장 수에 따라 150~3,077). 없으면 '보통' 비용이 보이지 않는다.
+  typicalOutputTokens: 1100,
   prompt: () => ({ system: screenshotRequestSpec.system, text: screenshotRequestSpec.buildUser() }),
   check: (value, { images }) => screenshotRequestSpec.check(value, { images }),
   finish: (value, { images }) => scaleScreenshotResponse(value, images.map((i) => ({ sent: i.sent, original: i.original }))),

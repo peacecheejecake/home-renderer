@@ -303,12 +303,14 @@ test('서버 집: 다른 편집자가 그사이 고치거나 지운 항목은 �
   const toast = page.locator('.toast').filter({ hasText: '제안 2개를 적용했습니다.' })
   await expect(toast).toBeVisible()
   // 다른 편집자에게도 보인다.
-  await expect(plan(other).getByText('AI 시험 설비')).toBeVisible({ timeout: 10_000 })
+  await expect(plan(other).getByText('AI 시험 설비', { exact: true })).toBeVisible({ timeout: 10_000 })
+  // AI가 넣은 설비는 신뢰도와 관계없이 늘 '확인 필요'로 표시한다(M4-1 보고서 5.4).
+  await expect(plan(other).getByText('확인 필요: AI 시험 설비')).toHaveCount(1)
   await expect(plan(other).locator('[data-label^="room:"]').filter({ hasText: '작은 방' })).toBeVisible()
 
   // 알림의 실행 취소로 한 번에 되돌린다(알림은 확정 뒤에 뜬다. 확정 뒤 판정은 live.spec의 알림 실행 취소 시험이 본다).
   await toast.getByRole('button', { name: '실행 취소' }).click()
-  await expect(plan(other).getByText('AI 시험 설비')).toHaveCount(0, { timeout: 10_000 })
+  await expect(plan(other).getByText('AI 시험 설비', { exact: true })).toHaveCount(0, { timeout: 10_000 })
   await expect(suggestionRow(page, '새 설비: AI 시험 설비').getByRole('checkbox')).toBeEnabled()
 
   // 보낸 묶음이 서버에서 거절되면(그사이 대상이 지워짐) 적용 기록과 성공 알림을 남기지 않는다.

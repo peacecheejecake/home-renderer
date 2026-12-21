@@ -24,6 +24,12 @@ describe('평면도 인식 작업(M4-7)', () => {
     expect(SERVER_AI_FEATURES.map((f) => f.name)).toContain('FLOORPLAN')
   })
 
+  it('지시문 판 번호는 floorplan 명세를 따른다. 지시문을 바꿔 판이 오르면 재사용 열쇠가 달라진다', () => {
+    // 재사용 열쇠에는 지시문 글이 아니라 판 번호가 들어가므로, 서버가 판 번호를 따로 적어 두면 바뀐 지시문에도 예전 결과를 다시 쓴다.
+    expect(floorplanFeature.promptVersion).toBe(floorplanRequestSpec.promptVersion)
+    expect(floorplanFeature.promptVersion).toBe(2)
+  })
+
   it('줄여 보낸 크기를 지시문에 적고, 결과는 보낸 크기와 원래 크기, 이미지 해시와 함께 돌려준다', async () => {
     const sent = (size: { width: number; height: number }) => syntheticFloorplanResponse(size)
     // 보낸 크기를 아직 모르므로 받은 요청의 글에서 읽어 답한다(가짜 전송과 같은 방법).

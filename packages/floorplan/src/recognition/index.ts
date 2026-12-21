@@ -5,7 +5,7 @@ export {
   type OpeningReading, type RoomReading, type WallReading,
 } from './response.ts'
 export { floorplanRequestSpec, type FloorplanRequestInput, type ParseResult } from './spec.ts'
-export { estimateScale, type DimensionMismatch, type ScaleEstimate, type ScaleOptions } from './scale.ts'
+export { DEFAULT_SCALE_TOLERANCE, estimateScale, type DimensionMismatch, type ScaleEstimate, type ScaleOptions } from './scale.ts'
 export { checkChains, type ChainOptions, type ChainResult, type ChainStatus } from './chains.ts'
 export { fixWalls, type AxisGuide, type DraftWall, type WallFixResult, type WallOptions } from './walls.ts'
 export { displayRoomName, matchRoomName, normalizeRoomName, roomTypeOfFixture, type RoomNameMatch } from './rooms.ts'

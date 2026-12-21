@@ -129,7 +129,8 @@ test('신뢰도 낮음(M4-7)도 같은 속성으로 점선과 점무늬로 그�
   await open(page, '/?scene=furnished')
   await page.getByTestId('marking').selectOption('uncertain')
   await expect(canvas(page).locator('[data-tone=uncertain]')).toHaveCount(6)
-  await expect(mark(page, 'emphasis', 'openings', 'window-utility')).toContainText('신뢰도 낮음: 창')
+  // 신뢰도 낮음과 늘 확인할 설비를 함께 가리키므로 이름은 '확인 필요'다(M4-1 보고서 5.4).
+  await expect(mark(page, 'emphasis', 'openings', 'window-utility')).toContainText('확인 필요: 창')
   const dash = await mark(page, 'emphasis', 'walls', 'wall-shaft-lower').locator('path').last().getAttribute('stroke-dasharray')
   expect(dash).toBe('1 4')
   await expect(canvas(page).locator('pattern circle')).toHaveCount(1)

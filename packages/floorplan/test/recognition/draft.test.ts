@@ -76,6 +76,11 @@ describe('축척 제안과 좌표', () => {
     expect(wall.start.y).toBe(1200)
     // 비슷하면 알리지 않는다.
     expect(draft(sceneWith({ mmPerPixel: 10.1 }), room(), { calibrated: true }).notices.map((n) => n.code)).not.toContain('SCALE_DIFFERS')
+    // 비교 기준은 축척 무리의 허용 차이와 같다(기본 3%, scaleTolerance로 바꾸면 함께 바뀐다).
+    const codes = (mmPerPixel: number, options?: DraftInput['options']) =>
+      draft(sceneWith({ mmPerPixel }), room(), { calibrated: true, ...(options && { options }) }).notices.map((n) => n.code)
+    expect(codes(10.35)).toContain('SCALE_DIFFERS')
+    expect(codes(10.35, { scaleTolerance: 0.04 })).not.toContain('SCALE_DIFFERS')
   })
 
   it('치수가 모자라면 축척을 제안하지 않고 수동 축척(FP-3)을 안내한다. 좌표는 지금 배경 축척으로 바꾼다', () => {

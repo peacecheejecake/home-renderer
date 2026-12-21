@@ -6,7 +6,7 @@ import type { FloorplanResponse, ImageSize } from './response.ts'
  *
  * - 바깥 벽 4개(200mm), 거실과 오른쪽을 나누는 벽(120mm), 오른쪽을 침실·욕실로 나누는 벽(120mm, 신뢰도 0.4)
  * - 위쪽 치수 사슬(전체 9000 = 5000 + 4000)과 왼쪽 치수 6000으로 축척이 제안된다. 아래쪽 치수 8500은 실제 9000이라 '맞지 않는 치수'다.
- * - 여닫이문(거실-침실), 창(위쪽 바깥 벽), 미닫이문(신뢰도 0.5, 침실-욕실), 방 이름 3개, 변기 하나
+ * - 여닫이문(거실-침실), 창(위쪽 바깥 벽), 미닫이문(신뢰도 0.3, 침실-욕실), 방 이름 3개, 변기 하나
  */
 export const SYNTHETIC_HOUSE = { width: 9000, depth: 6000 } as const
 
@@ -39,7 +39,7 @@ export function syntheticFloorplanResponse(image: ImageSize): FloorplanResponse 
     openings: [
       { kind: 'door', center: p(5000, 1500), width: len(900), hinge: p(5000, 1050), opensToward: p(5600, 1200), confidence: 0.85 },
       { kind: 'window', center: p(2500, 0), width: len(1500), hinge: null, opensToward: null, confidence: 0.9 },
-      { kind: 'sliding-door', center: p(6200, 3000), width: len(800), hinge: null, opensToward: null, confidence: 0.5 },
+      { kind: 'sliding-door', center: p(6200, 3000), width: len(800), hinge: null, opensToward: null, confidence: 0.3 },
     ],
     rooms: [
       { text: '거실', at: p(2500, 3000), type: 'living', confidence: 0.95 },
