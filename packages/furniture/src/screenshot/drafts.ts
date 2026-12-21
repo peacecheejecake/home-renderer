@@ -14,6 +14,8 @@ import type { ScreenshotReading } from './scale.ts'
  *   그 장에서 읽은 치수도 함께 옮겨 간다. 치수의 근거가 그 장이기 때문이다.
  * - 단위: 단위 표기가 분명한 값만 mm로 바꿔 제안한다. 단위가 없거나, 값이 종류에 비해 이상하거나(unusualLengths),
  *   장마다 다르게 읽혔으면 값을 채우지 않고 되묻는다(questions).
+ * - 옵션 값에 딸린 치수도 단위가 분명하지 않으면 보통 치수와 같은 규칙·같은 형태로 되묻는다(target.option).
+ *   묻는 동안 그 옵션의 그 축은 치수 목록 옵션으로 만들지 않고, 답하면 처음부터 그 단위로 적힌 것처럼 다시 만든다.
  * - 부분 치수(내부 칸 등)와 세 축이 아닌 치수는 참고 치수(references)로만 넣는다. 전체 치수로 쓰지 않는다.
  * - 전체 치수인데 축을 모르는 값(상품 이름에만 적힌 크기 등)은 축을 짐작하지 않고 늘 되묻는다(UNKNOWN_AXIS, M4-1 뒤 사용자 결정).
  * - 치수 제안의 출처는 'ai'라 적용해도 '확인 필요'로 남는다.
@@ -32,7 +34,12 @@ export interface DimensionChoice {
 export interface DimensionQuestion {
   /** 묶음 안에서 겹치지 않는다 */
   readonly id: string
-  readonly target: { readonly kind: 'size'; readonly axis: Axis } | { readonly kind: 'reference'; readonly name: string }
+  /**
+   * size에 option이 있으면 그 옵션 값의 치수다. 답은 축 칸이 아니라 옵션 치수(치수 목록 옵션 또는 비고)에 들어간다.
+   */
+  readonly target:
+    | { readonly kind: 'size'; readonly axis: Axis; readonly option?: { readonly name: string; readonly value: string } }
+    | { readonly kind: 'reference'; readonly name: string }
   /**
    * NO_UNIT: 단위 표기가 없다. UNKNOWN_UNIT: 단위 표기는 있지만 모르는 단위다(선택지 없이 직접 넣는다).
    * UNUSUAL: 종류에 비해 너무 작거나 크다(단위를 잘못 읽었을 수 있다).
@@ -256,16 +263,21 @@ function decideAxis(axis: Axis, reads: readonly Read[], category: FurnitureCateg
       },
     }
   }
+  return { question: unitQuestion(id, target, axisNames[axis], reads, axis, category) }
+}
+
+/** 단위가 분명한 읽기가 하나도 없는 축의 질문. 보통 치수와 옵션 값의 치수가 함께 쓴다 */
+function unitQuestion(
+  id: string, target: DimensionQuestion['target'], what: string, reads: readonly Read[], axis: Axis, category: FurnitureCategory,
+): DimensionQuestion {
   const choices = [...new Set(reads.flatMap((r) => (r.resolved.kind === 'ok' ? [] : r.resolved.choices)))]
   const unknown = reads.find((r) => r.resolved.kind === 'UNKNOWN_UNIT')?.resolved as { unit: string } | undefined
   const reason = reads.some((r) => r.resolved.kind === 'NO_UNIT') ? 'NO_UNIT' : unknown ? 'UNKNOWN_UNIT' : 'INVALID'
   const options = choicesOf(choices.map((mm) => ({ mm })), axis, category)
   return {
-    question: {
-      id, target, reason, readings: evidence(reads), confidence: maxConfidence(reads),
-      message: questionMessage(reason, axisNames[axis], unknown?.unit, options.choices),
-      ...options,
-    },
+    id, target, reason, readings: evidence(reads), confidence: maxConfidence(reads),
+    message: questionMessage(reason, what, unknown?.unit, options.choices),
+    ...options,
   }
 }
 
@@ -289,9 +301,23 @@ function mergeOptions(sources: readonly ScreenshotProductReading[]): MergedOptio
   return [...merged.values()].filter((o) => o.values.length > 0)
 }
 
+/**
+ * 옵션 값 치수의 답을 넣어 묶음을 다시 만드는 데 필요한 것. 옵션 치수는 옵션의 모든 값을 함께 보아야 정해지므로
+ * (치수 목록 옵션, 보통 치수, 비고) 답 하나만 초안에 끼워 넣을 수 없어 처음부터 다시 만든다.
+ * 묶음 객체의 모양(공개 타입)을 바꾸지 않으려고 따로 둔다.
+ */
+interface Rebuild {
+  build(optionAnswers: ReadonlyMap<string, number>): ScreenshotProduct
+  /** 지금까지 받은 옵션 값 치수의 답(질문 id → mm) */
+  readonly optionAnswers: ReadonlyMap<string, number>
+  /** 지금까지 받은 보통 치수·참고 치수의 답. 다시 만든 뒤 아직 그 질문이 있으면 다시 넣는다 */
+  readonly otherAnswers: readonly (readonly [string, number])[]
+}
+const rebuilds = new WeakMap<ScreenshotProduct, Rebuild>()
+
 function buildProduct(
   key: string, images: readonly number[], sources: readonly ScreenshotProductReading[], reading: ScreenshotReading,
-  categoryOption: FurnitureCategory | undefined, source: string | undefined,
+  categoryOption: FurnitureCategory | undefined, source: string | undefined, optionAnswers: ReadonlyMap<string, number>,
 ): ScreenshotProduct {
   const notices: string[] = []
   const imageSet = new Set(images)
@@ -327,6 +353,15 @@ function buildProduct(
   const optionNotes: string[] = []
   /** 옵션 → 축 → 옵션 값 → 읽은 값들(단위가 분명한 것만) */
   const optionDims = new Map<MergedOption, Map<Axis, Map<string, Read[]>>>()
+  /** 단위가 분명하지 않은 옵션 값 치수. 옵션·축·옵션 값마다 모아 되묻는다 */
+  const optionUnclear: { option: MergedOption; axis: Axis; value: string; reads: Read[] }[] = []
+  const addOptionRead = (option: MergedOption, axis: Axis, value: string, read: Read) => {
+    const byAxis = optionDims.get(option) ?? new Map<Axis, Map<string, Read[]>>()
+    optionDims.set(option, byAxis)
+    const byValue = byAxis.get(axis) ?? new Map<string, Read[]>()
+    byAxis.set(axis, byValue)
+    byValue.set(value, [...(byValue.get(value) ?? []), read])
+  }
   for (const d of dims) {
     const axis = (axes as readonly string[]).includes(d.axis) ? d.axis as Axis : undefined
     if (d.scope === 'part' || !axis) {
@@ -340,15 +375,36 @@ function buildProduct(
       continue
     }
     const matched = optionOf(d)
-    if (!matched || read.resolved.kind !== 'ok') {
+    if (!matched) {
+      // 옵션 목록에 없는 값이라 답을 넣을 옵션이 없다. 비고로만 남긴다.
       optionNotes.push(`${clean(d.option) ?? '옵션'}: ${read.text || axisNames[axis]}${read.resolved.kind === 'ok' ? '' : '(단위 확인 필요)'}`)
       continue
     }
-    const byAxis = optionDims.get(matched.option) ?? new Map<Axis, Map<string, Read[]>>()
-    optionDims.set(matched.option, byAxis)
-    const byValue = byAxis.get(axis) ?? new Map<string, Read[]>()
-    byAxis.set(axis, byValue)
-    byValue.set(matched.value, [...(byValue.get(matched.value) ?? []), read])
+    if (read.resolved.kind !== 'ok') {
+      const same = optionUnclear.find((u) => u.option === matched.option && u.axis === axis && u.value === matched.value)
+      if (same) same.reads.push(read)
+      else optionUnclear.push({ option: matched.option, axis, value: matched.value, reads: [read] })
+      continue
+    }
+    addOptionRead(matched.option, axis, matched.value, read)
+  }
+
+  // 단위가 분명하지 않은 옵션 값 치수: 보통 치수(decideAxis)와 같이, 같은 옵션 값·축에 단위가 분명한 값이 있으면 그것을 쓰고
+  // 없으면 되묻는다. 답한 것은 그 단위로 적혀 있던 것처럼 넣는다. 묻는 동안 그 옵션의 그 축은 정해지지 않은 것으로 둔다.
+  const optionQuestions: DimensionQuestion[] = []
+  const pendingAxes = new Map<MergedOption, Set<Axis>>()
+  for (const { option, axis, value, reads } of optionUnclear) {
+    if ((optionDims.get(option)?.get(axis)?.get(value) ?? []).length > 0) continue
+    const id = `option.${options.indexOf(option)}.${option.values.indexOf(value)}.${axis}`
+    const answer = optionAnswers.get(id)
+    if (answer !== undefined) {
+      const first = reads[0]!
+      addOptionRead(option, axis, value, { image: first.image, text: first.text, confidence: maxConfidence(reads), resolved: { kind: 'ok', mm: answer } })
+      continue
+    }
+    const target = { kind: 'size' as const, axis, option: { name: option.name, value } }
+    optionQuestions.push(unitQuestion(id, target, `'${cut(`${option.name} ${value}`, LIBRARY_LIMITS.text)}' ${axisNames[axis]}`, reads, axis, category))
+    pendingAxes.set(option, (pendingAxes.get(option) ?? new Set<Axis>()).add(axis))
   }
 
   // 옵션별 치수: 한 축만 옵션 값마다 달라지면 치수 목록 옵션으로 둔다. 모든 값에서 같으면 보통 치수로 본다.
@@ -358,8 +414,9 @@ function buildProduct(
   for (const [option, byAxis] of optionDims) {
     const varying: { axis: Axis; values: number[] }[] = []
     /** 옵션 값마다 하나씩 정해지지 않은 축(비고로 남긴다) */
-    const unsettled = new Set<Axis>()
+    const unsettled = new Set<Axis>(pendingAxes.get(option))
     for (const [axis, byValue] of byAxis) {
+      if (unsettled.has(axis)) continue
       const perValue = option.values.map((v) => new Set((byValue.get(v) ?? []).map((r) => mmOf(r))))
       if (perValue.some((s) => s.size !== 1)) {
         unsettled.add(axis)
@@ -382,7 +439,7 @@ function buildProduct(
       continue
     }
     for (const axis of [...unsettled, ...varying.map((v) => v.axis)]) {
-      for (const [value, reads] of byAxis.get(axis)!) {
+      for (const [value, reads] of byAxis.get(axis) ?? []) {
         optionNotes.push(`${option.name} ${value}: ${axisNames[axis]} ${[...new Set(reads.map(mmOf))].map(mmLabel).join(', ')}`)
       }
     }
@@ -399,6 +456,7 @@ function buildProduct(
     if (decided.draft) add(`size.${axis}`, { mm: decided.draft.mm, estimated: false }, decided.draft.confidence)
     if (decided.question) questions.push(decided.question)
   }
+  questions.push(...optionQuestions)
 
   const choiceOptions: FurnitureOption[] = options.filter((o) => !consumed.has(o)).map((o, i) => ({
     id: `screenshot-choice-${i + 1}`, name: o.name, type: 'choice',
@@ -513,19 +571,40 @@ export function groupScreenshots(reading: ScreenshotReading, options: Screenshot
     }
     groups.set(key, [...(groups.get(key) ?? []), i])
   }
-  const products = [...groups].map(([key, images]) =>
-    buildProduct(key, images, reading.products.filter((p) => canonical(p.key) === key), reading, options.category, options.source))
+  const products = [...groups].map(([key, images]) => {
+    const sources = reading.products.filter((p) => canonical(p.key) === key)
+    const build = (optionAnswers: ReadonlyMap<string, number>) =>
+      buildProduct(key, images, sources, reading, options.category, options.source, optionAnswers)
+    const product = build(new Map())
+    rebuilds.set(product, { build, optionAnswers: new Map(), otherAnswers: [] })
+    return product
+  })
   return { products, unassigned }
 }
 
 /**
  * 되묻기에 답한다. 고른 값(mm)을 그 축의 치수 제안이나 참고 치수 제안에 넣고 질문을 지운 새 묶음을 돌려준다.
+ * 옵션 값의 치수 질문(target.option)이면 그 값이 처음부터 mm로 적혀 있던 것처럼 묶음을 다시 만든다(치수 목록 옵션이 되거나
+ * 비고에 남는다). 앞서 넣은 다른 답은 이어진다. 이런 질문은 groupScreenshots나 이 함수가 돌려준 묶음에만 답할 수 있다.
  * 값은 여전히 스크린샷에서 읽은 것이라 출처는 'ai'('확인 필요')다. 잘못된 값이나 없는 질문이면 FurnitureError(INVALID).
  */
 export function answerDimensionQuestion(product: ScreenshotProduct, questionId: string, mm: number): ScreenshotProduct {
   const question = product.questions.find((q) => q.id === questionId)
   if (!question) throw new FurnitureError('INVALID', `없는 질문입니다: ${questionId}`)
   if (!validMm(mm)) throw new FurnitureError('INVALID', `${mm}: 1mm부터 10km까지의 정수만 됩니다`)
+  const rebuild = rebuilds.get(product)
+  if (question.target.kind === 'size' && question.target.option) {
+    if (!rebuild) throw new FurnitureError('INVALID', '옵션 치수의 답은 groupScreenshots가 만든 묶음에만 넣을 수 있습니다')
+    const optionAnswers = new Map(rebuild.optionAnswers).set(questionId, mm)
+    let next = rebuild.build(optionAnswers)
+    rebuilds.set(next, { ...rebuild, optionAnswers, otherAnswers: [] })
+    // 다시 만들면 앞서 답한 보통 치수·참고 치수의 질문도 되살아나므로 그 답을 다시 넣는다. 그 질문이 없어졌으면(옵션 답으로
+    // 정해진 경우 등) 버린다.
+    for (const [id, answer] of rebuild.otherAnswers) {
+      if (next.questions.some((q) => q.id === id)) next = answerDimensionQuestion(next, id, answer)
+    }
+    return next
+  }
   let drafts: LibrarySuggestionDraft[]
   if (question.target.kind === 'size') {
     const field = `size.${question.target.axis}` as const
@@ -545,5 +624,7 @@ export function answerDimensionQuestion(product: ScreenshotProduct, questionId: 
     }
     drafts = existing ? product.drafts.map((d) => (d === existing ? draft : d)) : [...product.drafts, draft]
   }
-  return { ...product, drafts: validDrafts(drafts), questions: product.questions.filter((q) => q !== question) }
+  const next = { ...product, drafts: validDrafts(drafts), questions: product.questions.filter((q) => q !== question) }
+  if (rebuild) rebuilds.set(next, { ...rebuild, otherAnswers: [...rebuild.otherAnswers, [questionId, mm]] })
+  return next
 }

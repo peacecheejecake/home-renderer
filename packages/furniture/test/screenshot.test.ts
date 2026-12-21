@@ -5,7 +5,7 @@ import {
   SCREENSHOT_LIMITS, SCREENSHOT_RESPONSE_VERSION, answerDimensionQuestion, applyLibrarySuggestions, applyUpdate, createItem,
   createLibrarySuggestions, defaultScreenshotAssignment, groupScreenshots, moveScreenshot, parseScreenshotReading, readUnit,
   reviewLibrarySuggestions, scaleBox, scaleScreenshotResponse, screenshotRequestSpec, screenshotResponseSchema,
-  type DimensionReading, type ScreenshotProductReading, type ScreenshotReading, type ScreenshotResponse,
+  type DimensionReading, type ScreenshotProduct, type ScreenshotProductReading, type ScreenshotReading, type ScreenshotResponse,
 } from '../src/index.ts'
 
 /** 상품 스크린샷 읽기(M4-10 기준 2~6의 화면 없는 부분). 응답은 손으로 만든 합성 자료다. */
@@ -482,8 +482,135 @@ describe('옵션', () => {
     const note = p.drafts.find((d) => d.field === 'note')!.value as string
     expect(note).toContain('옵션 치수: 크기 소: 너비 800mm')
     expect(note).toContain('옵션 치수: 크기 대: 깊이 800mm')
-    expect(note).toContain('옵션 치수: 대: H72(단위 확인 필요)')
+    // 단위 없는 옵션 값 치수는 비고에 넣지 않고 되묻는다(아래 '옵션 값의 치수 단위' 시험).
+    expect(note).not.toContain('H72')
+    expect(p.questions).toMatchObject([{ id: 'option.0.1.height', target: { kind: 'size', axis: 'height', option: { name: '크기', value: '대' } }, reason: 'NO_UNIT' }])
     expect(p.drafts.some((d) => d.field.startsWith('size.'))).toBe(false)
+  })
+})
+
+describe('옵션 값의 치수 단위(FN-11, 보통 치수와 같은 되묻기)', () => {
+  /** 침대 사이즈 SS·Q. 너비만 옵션마다 다르고 깊이는 같다. q 너비는 bedQ로 바꾼다 */
+  const bed = (bedQ: Partial<DimensionReading>, extra: DimensionReading[] = []): ScreenshotResponse => ({
+    screenshots: [{ image: 0, product: 'p', box }],
+    products: [product({
+      key: 'p', name: '침대', category: 'bed', options: [{ name: '사이즈', values: ['SS', 'Q'] }],
+      dimensions: [
+        dim({ axis: 'width', value: 1100, unit: 'mm', option: 'SS', text: 'SS 1100mm' }),
+        dim({ axis: 'width', option: 'Q', ...bedQ }),
+        dim({ axis: 'depth', value: 2000, unit: 'mm', option: 'SS' }),
+        dim({ axis: 'depth', value: 2000, unit: 'mm', option: 'Q' }),
+        ...extra,
+      ],
+    })],
+  })
+  const optionsOf = (p: ScreenshotProduct) => p.drafts.find((d) => d.field === 'options')?.value
+  const noteOf = (p: ScreenshotProduct) => (p.drafts.find((d) => d.field === 'note')?.value as string | undefined) ?? ''
+
+  it('단위 없는 옵션 값 치수는 보통 치수와 같은 질문 형태(까닭, 문장, mm·cm 선택지, 흔한 범위 표시)로 묻는다', () => {
+    const p = draftsOf(reading(bed({ value: 150, text: 'Q 150' })))
+    expect(p.questions).toEqual([{
+      id: 'option.0.1.width', target: { kind: 'size', axis: 'width', option: { name: '사이즈', value: 'Q' } }, reason: 'NO_UNIT',
+      readings: [{ image: 0, text: 'Q 150' }], confidence: 0.9,
+      message: "'사이즈 Q' 너비의 단위가 보이지 않습니다. mm인지 cm인지 골라 주세요",
+      choices: [{ mm: 150, label: '150mm', unusual: true }, { mm: 1500, label: '1,500mm', unusual: false }], manual: false,
+    }])
+    // 같은 값을 옵션 없이 읽었을 때의 보통 치수 질문과 선택지·직접 입력 여부가 같다.
+    const plain = draftsOf(reading({
+      screenshots: [{ image: 0, product: 'p', box }],
+      products: [product({ key: 'p', name: '침대', category: 'bed', dimensions: [dim({ axis: 'width', value: 150, text: 'Q 150' })] })],
+    }))
+    const { id: _a, target: _b, message: plainMessage, ...plainRest } = plain.questions[0]!
+    const { id: _c, target: _d, message, ...rest } = p.questions[0]!
+    expect(rest).toEqual(plainRest)
+    expect(message.replace("'사이즈 Q' 너비", '너비')).toBe(plainMessage)
+  })
+
+  it('묻는 동안에는 그 값으로 초안을 만들지 않는다: 치수 목록 옵션도, 비고의 그 값도 없다', () => {
+    const p = draftsOf(reading(bed({ value: 150, text: 'Q 150' })))
+    expect(optionsOf(p)).toEqual([
+      { id: 'screenshot-choice-1', name: '사이즈', type: 'choice', values: [{ id: 'v1', name: 'SS' }, { id: 'v2', name: 'Q' }] },
+    ])
+    expect(JSON.stringify(p.drafts)).not.toContain('150')
+    expect(noteOf(p)).not.toContain('Q 150')
+    expect(p.drafts.some((d) => d.field === 'size.width')).toBe(false)
+    // 옵션마다 같은 다른 축(깊이)은 그대로 보통 치수다.
+    expect(p.drafts.find((d) => d.field === 'size.depth')!.value).toEqual({ mm: 2000, estimated: false })
+  })
+
+  it('답하면 옵션 치수에 들어가고, 처음부터 그 값이 mm로 적혀 있던 것과 같은 초안이 된다', () => {
+    const p = draftsOf(reading(bed({ value: 150, text: 'Q 150' })))
+    const answered = answerDimensionQuestion(p, 'option.0.1.width', 1500)
+    expect(answered.questions).toEqual([])
+    expect(optionsOf(answered)).toEqual([{ id: 'screenshot-option-1', name: '사이즈', type: 'dimension', axis: 'width', values: [1100, 1500] }])
+    expect(answered.drafts.find((d) => d.field === 'options')!.source).toBe('ai')
+    const written = draftsOf(reading(bed({ value: 1500, unit: 'mm', text: 'Q 150' })))
+    expect(answered.drafts).toEqual(written.drafts)
+    // 원래 묶음은 바뀌지 않는다.
+    expect(p.questions).toHaveLength(1)
+  })
+
+  it('답을 넣어도 다른 옵션 값이 빠져 정해지지 않으면 비고로 남는다(단위를 적은 경우와 같다)', () => {
+    const extra = [dim({ axis: 'height', value: 40, option: 'Q', text: 'H40' })]
+    const p = draftsOf(reading(bed({ value: 1500, unit: 'mm' }, extra)))
+    expect(p.questions.map((q) => q.id)).toEqual(['option.0.1.height'])
+    // 묻는 동안: 높이를 모르는 채로 너비는 치수 목록 옵션이 되지 않는다(답에 따라 달라질 수 있다).
+    expect(optionsOf(p)).toMatchObject([{ type: 'choice' }])
+    const answered = answerDimensionQuestion(p, 'option.0.1.height', 400)
+    const written = draftsOf(reading(bed({ value: 1500, unit: 'mm' }, [dim({ axis: 'height', value: 400, unit: 'mm', option: 'Q', text: 'H40' })])))
+    expect(answered.drafts).toEqual(written.drafts)
+    expect(noteOf(answered)).toContain('옵션 치수: 사이즈 Q: 높이 400mm')
+  })
+
+  it('같은 옵션 값·축에 단위가 분명한 값이 있으면 단위 없는 값은 묻지 않는다(보통 치수와 같은 규칙)', () => {
+    const p = draftsOf(reading(bed({ value: 1500, unit: 'mm' }, [dim({ axis: 'width', value: 150, option: 'Q', text: '150' })])))
+    expect(p.questions).toEqual([])
+    expect(optionsOf(p)).toEqual([{ id: 'screenshot-option-1', name: '사이즈', type: 'dimension', axis: 'width', values: [1100, 1500] }])
+  })
+
+  it('모르는 단위는 선택지 없이 직접 넣게 하고, 1mm보다 작은 자리는 반올림한 값을 묻는다', () => {
+    const unknown = draftsOf(reading(bed({ value: 15, unit: '자', text: '15자' })))
+    expect(unknown.questions).toMatchObject([{
+      id: 'option.0.1.width', reason: 'UNKNOWN_UNIT', choices: [], manual: true,
+      message: "'사이즈 Q' 너비의 단위 '자'를 알 수 없습니다. mm로 바꾼 값을 직접 넣어 주세요",
+    }])
+    const fraction = draftsOf(reading(bed({ value: 150.04, unit: 'cm' })))
+    expect(fraction.questions).toMatchObject([{ id: 'option.0.1.width', reason: 'INVALID', choices: [{ mm: 1500 }] }])
+    expect(optionsOf(fraction)).toMatchObject([{ type: 'choice' }])
+  })
+
+  it('단위가 있는 옵션 값 치수와 옵션 목록에 없는 값의 치수는 예전처럼 다룬다', () => {
+    const withUnit = draftsOf(reading(bed({ value: 150, unit: 'cm' })))
+    expect(withUnit.questions).toEqual([])
+    expect(optionsOf(withUnit)).toEqual([{ id: 'screenshot-option-1', name: '사이즈', type: 'dimension', axis: 'width', values: [1100, 1500] }])
+    // 옵션 목록에 없는 값은 답을 넣을 곳이 없어 비고로만 남긴다.
+    const stray = draftsOf(reading(bed({ value: 1500, unit: 'mm' }, [dim({ axis: 'height', value: 40, option: 'K', text: 'K H40' })])))
+    expect(stray.questions).toEqual([])
+    expect(noteOf(stray)).toContain('옵션 치수: K: K H40(단위 확인 필요)')
+  })
+
+  it('보통 치수의 답과 옵션 값 치수의 답은 어느 순서로 넣어도 함께 남는다', () => {
+    const p = draftsOf(reading(bed({ value: 150, text: 'Q 150' }, [dim({ axis: 'height', value: 30, text: 'H30' })])))
+    expect(p.questions.map((q) => q.id)).toEqual(['size.height', 'option.0.1.width'])
+    const a = answerDimensionQuestion(answerDimensionQuestion(p, 'size.height', 300), 'option.0.1.width', 1500)
+    const b = answerDimensionQuestion(answerDimensionQuestion(p, 'option.0.1.width', 1500), 'size.height', 300)
+    for (const answered of [a, b]) {
+      expect(answered.questions).toEqual([])
+      expect(answered.drafts.find((d) => d.field === 'size.height')!.value).toEqual({ mm: 300, estimated: false })
+      expect(optionsOf(answered)).toMatchObject([{ type: 'dimension', axis: 'width', values: [1100, 1500] }])
+    }
+    expect(a.drafts).toEqual(b.drafts)
+    expect(() => answerDimensionQuestion(p, 'option.0.1.width', 1.5)).toThrow(/정수/)
+    // 묶음을 복사하면 다시 만들 근거가 없어 옵션 값 치수의 답은 받지 않는다.
+    expect(() => answerDimensionQuestion({ ...p }, 'option.0.1.width', 1500)).toThrow(/groupScreenshots/)
+  })
+
+  it('답한 옵션 치수도 사용자가 정한 옵션을 덮어쓰지 않는다', () => {
+    const p = answerDimensionQuestion(draftsOf(reading(bed({ value: 150, text: 'Q 150' }))), 'option.0.1.width', 1500)
+    const mine = [{ id: 'mine', name: '내 옵션', type: 'choice' as const, values: [{ id: 'a', name: '가' }] }]
+    const item = applyUpdate(createItem({ id: 'b1', name: '침대' }), { options: mine }).item
+    const reviewed = reviewLibrarySuggestions(item, createLibrarySuggestions(item, { items: p.drafts }))
+    expect(reviewed.find((r) => r.item.field === 'options')).toMatchObject({ userValue: true, selected: false })
   })
 })
 
