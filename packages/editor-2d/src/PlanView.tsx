@@ -1,6 +1,6 @@
 import { findEntity, type ElementRef, type Emphasis, type EmphasisGhost, type Scene, type Selection } from '@home-renderer/scene-core'
 import { createContext, use, useId, useMemo, useRef, type KeyboardEvent, type ReactNode, type Ref } from 'react'
-import type { PlanViewport } from './camera.ts'
+import type { Camera as PlanCamera, PlanViewport } from './camera.ts'
 import { EmphasisDrawing, EmphasisPatterns, EmphasisPoints } from './Emphasis.tsx'
 import { emphasisMarks, ghostPoints } from './emphasis.ts'
 import { hitTest } from './hit.ts'
@@ -79,6 +79,12 @@ export interface PlanViewProps {
    * 문·창은 같은 목록에 그 벽의 옛 모습이 있으면 그 위에, 없으면 지금 벽 위에 그린다.
    */
   ghosts?: readonly EmphasisGhost[] | undefined
+  /**
+   * 밖에서 맞추는 확대·이동. 두 평면도가 시점을 함께 쓸 때(나란히 비교) 한쪽의 onCameraChange를 양쪽의 camera로 넘긴다.
+   * 받은 값으로 옮길 때는 onCameraChange를 부르지 않는다. 층을 바꾸면 각자 전체 보기로 돌아간다.
+   */
+  camera?: PlanCamera | null | undefined
+  onCameraChange?: ((camera: PlanCamera) => void) | undefined
   ref?: Ref<ViewportHandle> | undefined
 }
 
@@ -107,7 +113,7 @@ const REACH = { mouse: 6, pen: 6, touch: 10, keyboard: 6 }
 
 export function PlanView({
   scene, levelId, selection, onSelect, underlayUrl, underlayOpacity = 0.5, tool, children, ref, insetTop, settle, controls, holdRoomLabels = false,
-  emphasis, ghosts,
+  emphasis, ghosts, camera, onCameraChange,
   hint = '방향키 이동, +/- 확대·축소, 0 전체 보기, Enter 선택, Esc 선택 해제',
 }: PlanViewProps) {
   const plan = usePlan(scene, levelId)
@@ -159,7 +165,7 @@ export function PlanView({
   return (
     <Viewport ref={ref} label="평면도" resetKey={levelId} bounds={bounds} holdBounds handler={handler}
       status={name ? `선택: ${name}` : ''}
-      hint={hint} settle={settle} controls={controls} {...(insetTop !== undefined && { insetTop })}>
+      hint={hint} settle={settle} controls={controls} camera={camera} onCameraChange={onCameraChange} {...(insetTop !== undefined && { insetTop })}>
       {(view) => (
         <>
           <EmphasisPatterns prefix={patternPrefix} marks={marks} scale={view.scale} />

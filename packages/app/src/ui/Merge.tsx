@@ -2,7 +2,7 @@ import {
   CommitForm, MAIN_BRANCH, MergePanel, defaultChoices, type MergeChoice, type MergeConflict, type MergeRequest,
 } from '@home-renderer/history'
 import { createId, type Issue, type Kind } from '@home-renderer/scene-core'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { UserError } from '../state/errors.ts'
 import { isServerError, type MergePreview, type MergePreviewReady, type ServerApi, type ServerRole } from '../state/server/api.ts'
 import { commitMine } from '../state/server/history.ts'
@@ -219,7 +219,7 @@ export function useMergeFlow({ api, live, role, onOpenBranch, onOpened, onClosed
 export type MergeFlow = ReturnType<typeof useMergeFlow>
 
 /** 병합 화면을 보는 동안 위쪽에 계속 보이는 안내. 편집은 모두 막힌다. */
-export function MergeBanner({ state, onClose }: { state: MergeState; onClose(): void }) {
+export function MergeBanner({ state, onClose, pair }: { state: MergeState; onClose(): void; pair?: ReactNode }) {
   const { source, target } = state.direction
   return (
     <div className="notice past merge" role="status">
@@ -230,6 +230,7 @@ export function MergeBanner({ state, onClose }: { state: MergeState; onClose(): 
           : `충돌을 모두 고르면 결과를 그립니다. 지금은 ${target.name} 작업본입니다.`}
       </p>
       <div>
+        {pair}
         <button type="button" className="main" onClick={onClose}>병합 그만두기</button>
       </div>
     </div>

@@ -68,6 +68,14 @@ interface Props {
   controls?: ReactNode
   /** 화면 낭독기에 알릴 현재 상태 */
   status?: string
+  /**
+   * 밖에서 맞추는 카메라. 두 화면이 확대·이동을 함께 쓸 때 준다(나란히 비교). undefined면 이 화면만의 카메라다.
+   * 처음 그릴 때 값이 있으면 그 카메라에서 시작하고, 값이 바뀌면 그리로 옮긴다. 이때는 onCameraChange를 부르지 않는다(되울림 없음).
+   * null은 아직 정하지 않음이다. resetKey가 바뀌면 전체 보기로 돌아간다(받은 값이 그대로면 따라가지 않는다).
+   */
+  camera?: Camera | null | undefined
+  /** 사용자가 옮기거나 확대했거나 전체 보기를 눌렀다. 받은 값을 그대로 camera로 돌려줘도 된다. */
+  onCameraChange?: ((camera: Camera) => void) | undefined
   ref?: Ref<ViewportHandle> | undefined
   children: (view: PlanViewport) => ReactNode
 }
@@ -120,7 +128,7 @@ export function IconButton({ label, path, onClick, pressed }: { label: string; p
 
 /** 확대·축소·이동과 포인터, 키보드 입력을 맡는 SVG 화면. 평면도와 미니맵이 함께 쓴다. */
 export function Viewport({
-  label, hint, resetKey, bounds, holdBounds, handler, compact = false, insetTop = 0, settle, controls, status, ref, children,
+  label, hint, resetKey, bounds, holdBounds, handler, compact = false, insetTop = 0, settle, controls, status, camera: shared, onCameraChange, ref, children,
 }: Props) {
   const root = useRef<HTMLDivElement>(null)
   const svg = useRef<SVGSVGElement>(null)
@@ -128,12 +136,19 @@ export function Viewport({
   const [size, setSize] = useState<ScreenSize | null>(null)
   const [keyboard, setKeyboard] = useState(false)
   const [panning, setPanning] = useState(false)
-  const [stored, setState] = useState<ViewState>({ key: resetKey, camera: null, bounds: null })
+  // 함께 쓰는 카메라가 이미 있으면 그 자리에서 시작한다(휴대폰에서 이전·이후를 바꾸며 다시 그릴 때).
+  const [stored, setState] = useState<ViewState>({ key: resetKey, camera: shared ?? null, bounds: null })
 
   let state = stored
   if (state.key !== resetKey) state = { key: resetKey, camera: null, bounds: null }
   // 내용이 생긴 뒤에 처음 그릴 때의 범위를 잡아 둔다.
   if (holdBounds && size && !state.camera && !state.bounds && bounds) state = { ...state, bounds }
+  // 밖에서 준 카메라가 바뀌었으면 그리로 옮긴다. 같은 값을 다시 받으면(내가 알린 것) 아무것도 하지 않는다.
+  const followed = useRef(shared)
+  if (shared !== followed.current) {
+    followed.current = shared
+    if (shared && shared !== state.camera) state = { ...state, camera: shared }
+  }
   if (state !== stored) setState(state)
 
   // 작은 화면에서는 아래쪽 버튼 줄이 그림을 가리지 않게 한다.
@@ -143,7 +158,7 @@ export function Viewport({
   const view = camera && createViewport(camera, size)
 
   // 한 번 그리기 전에 입력이 여러 번 들어올 수 있으므로 최신 값은 ref로 이어서 계산한다.
-  const live = useRef({ camera, size, bounds, handler, resetKey, reserved, insetTop, settle })
+  const live = useRef({ camera, size, bounds, handler, resetKey, reserved, insetTop, settle, onCameraChange })
   const gesture = useRef<Gesture>({ mode: 'idle' })
   const pointers = useRef(new Map<number, Point>())
   /** 화면 아래쪽 가장자리의 자리(페이지의 px) */
@@ -163,7 +178,7 @@ export function Viewport({
   const held = useRef(false)
   useLayoutEffect(() => {
     held.current = state.camera !== null
-    live.current = { camera, size, bounds, handler, resetKey, reserved, insetTop, settle }
+    live.current = { camera, size, bounds, handler, resetKey, reserved, insetTop, settle, onCameraChange }
   })
 
   const holdTop = (next: ScreenSize) => {
@@ -201,8 +216,10 @@ export function Viewport({
   }, [])
 
   const setCamera = (next: Camera) => {
+    const changed = live.current.camera !== next
     live.current.camera = next
     setState((old) => ({ ...old, camera: next }))
+    if (changed) live.current.onCameraChange?.(next)
   }
   const transform = (from: Point, to: Point, factor = 1) => {
     const { camera, size, bounds } = live.current
@@ -221,6 +238,8 @@ export function Viewport({
     const { bounds, size, resetKey } = live.current
     if (size) live.current.camera = fitCamera(bounds, size, live.current.reserved, live.current.insetTop)
     setState({ key: resetKey, camera: null, bounds })
+    // 함께 쓰는 화면은 이 화면의 전체 보기 카메라로 맞춘다. 돌려받으면 그 카메라에 머문다.
+    if (live.current.camera) live.current.onCameraChange?.(live.current.camera)
   }
   useImperativeHandle(ref, () => ({ fitAll, zoomBy, getView: currentView }), [])
 

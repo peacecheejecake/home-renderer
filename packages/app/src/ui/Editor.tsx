@@ -8,7 +8,7 @@ import {
 import { placeOf } from '@home-renderer/mcp'
 import type { MemoNavigation, MemoStore } from '@home-renderer/memo/core'
 import { createHttpMemoStore } from '@home-renderer/server/memo-client'
-import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { threeViewSize } from '../state/capture.ts'
 import type { HomeLibrary, OpenHome, Workspace } from '../state/desk.ts'
 import { errorMessage } from '../state/errors.ts'
@@ -16,6 +16,7 @@ import { guideSteps, placeUnderlay, type GuideStep } from '../state/guide.ts'
 import { uncertainEmphasis } from '../state/ai/uncertain.ts'
 import { MAX_TITLE, saveCopy } from '../state/homes.ts'
 import { levelOfEntity, sceneOfEntry, type CompareView } from '../state/compare.ts'
+import { comparePair, mergePair, pairLevel } from '../state/pair.ts'
 import type { HomeImages } from '../state/images.ts'
 import { newConflicts, placementsUsing, replaceAll } from '../state/library-sync.ts'
 import { elementName, isFurnitureIssue, isSelectable, issueText, type IssueText } from '../state/names.ts'
@@ -46,6 +47,8 @@ import { CompareBanner, ComparePanel, CompareSetup, LocalCompareSetup, type Comp
 import { CommitSourceDialog, DeleteBranchQuestion, MergeBanner, MergeSidePanel, useMergeFlow } from './Merge.tsx'
 import { conflictRefs, focusMarks, issueRefs, mergeBlockedReason, mergeMarks, mergeScene } from '../state/server/merge.ts'
 import { Icon } from './icons.tsx'
+import { PairStage, PairToggle } from './Pair.tsx'
+import { useMatch, WIDE } from './media.ts'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { LicensesDialog } from './Licenses.tsx'
 import { ForbiddenScreen, LiveNotices, LiveStatus, PeopleMenu, useLive, usePresence } from './Live.tsx'
@@ -80,24 +83,11 @@ type Dialog =
   | AiDialog
   | null
 
-/** 나란히 보려면 두 화면이 모두 쓸 만한 폭이어야 한다. CSS의 경계와 같다. */
-const WIDE = '(min-width: 1100px)'
 /** 속성이 아래에서 펼쳐지는 화면. app.css의 '좁은 화면'과 같은 조건이다. 휴대폰을 눕히면 펼쳐 두었어도 속성이 옆으로 옮겨 간다. */
 const SHEET = '(max-width: 800px) and (min-height: 481px), (max-width: 560px)'
 const MAX_ISSUES = 100
 /** 서버 쪽이 없을 때(시험 등) 쓰는 로그아웃 상태 */
 const NO_ACCOUNT = new Store<AccountState>({ status: 'signedOut' })
-
-function useMatch(query: string) {
-  const list = useMemo(() => matchMedia(query), [query])
-  return useSyncExternalStore(
-    useCallback((notify) => {
-      list.addEventListener('change', notify)
-      return () => list.removeEventListener('change', notify)
-    }, [list]),
-    () => list.matches,
-  )
-}
 
 /** 글자를 고치는 곳에서는 실행 취소와 삭제 키가 글자에 먼저 쓰여야 한다. */
 const isTextInput = (target: EventTarget | null) =>
@@ -157,6 +147,7 @@ export function Editor({
     onOpenBranch: (branchId) => { if (live) onOpenBranch?.(live.spaceId, branchId) },
     onOpened: () => {
       beforeMerge.current = { past, pastSelection, level: chosenLevel, view: chosenView }
+      setPaired(false)
       setCompare(null)
       beforeCompare.current = null
       setPast(null)
@@ -173,6 +164,7 @@ export function Editor({
       const back = beforeMerge.current
       beforeMerge.current = null
       setMergeFocus(null)
+      setPaired(false)
       setPast(back?.past ?? null)
       setPastSelection(back?.pastSelection ?? null)
       if (back) {
@@ -184,6 +176,11 @@ export function Editor({
     },
   })
   const merging = mergeFlow.state
+  /**
+   * 나란히 비교(VC-8, M5-9). 비교나 병합 화면에서 두 장면을 옆에 두고 시점을 함께 쓴다. 겹쳐 보기와 바꿔 가며 본다.
+   * 비교·병합 화면을 닫으면 꺼진다.
+   */
+  const [paired, setPaired] = useState(false)
   /** 병합 창에서 '자리 보기'로 고른 충돌 묶음이나 문제의 대상. 2D·3D에서 이것만 칠한다. */
   const [mergeFocus, setMergeFocus] = useState<readonly { kind: Kind; id: string }[] | null>(null)
   const mergeShown = merging ? mergeScene(merging.preview) : null
@@ -196,6 +193,11 @@ export function Editor({
   /** 2D·3D에 칠할 것: 병합 화면, 비교 화면 순 */
   const overlay = mergeOverlay ?? compare
   const frozenScene: Scene | null = mergeShown ?? compare?.after ?? past?.scene ?? null
+  const pair = useMemo(() => {
+    if (!paired) return null
+    if (merging) return mergePair(merging.preview, merging.direction.target.name, mergeFocus)
+    return compare ? comparePair(compare) : null
+  }, [paired, merging, mergeFocus, compare])
   const scene = frozenScene ?? snapshot.scene
   const selection = frozenScene ? (pastSelection && findEntity(frozenScene, pastSelection.kind, pastSelection.id) ? pastSelection : null) : snapshot.selection
   /** 끊겼거나 권한이 없거나(M3-14) 과거 시점이거나 비교 중이면 고칠 수 없다. 속성 창, 단축키, 도구를 모두 막는다. */
@@ -297,6 +299,7 @@ export function Editor({
     beforeCompare.current = null
     setCompare(null)
     setCompareFocus(null)
+    setPaired(false)
     setPast(back?.past ?? null)
     setPastSelection(back?.pastSelection ?? null)
     if (back) {
@@ -312,7 +315,8 @@ export function Editor({
     const at = sceneOfEntry(compare, entry)
     const target = { kind: entry.kind, id: entry.id } as ElementRef
     const level = levelOfEntity(at, target)
-    if (level && findEntity(compare.after, 'levels', level)) setChosenLevel(level)
+    // 나란히 보면 지운 층도 이전 쪽에서 볼 수 있다.
+    if (level && (findEntity(compare.after, 'levels', level) || (paired && findEntity(compare.before, 'levels', level)))) setChosenLevel(level)
     setTool({ type: 'select' })
     if (entry.type === 'removed' || !findEntity(compare.after, entry.kind, entry.id) || entry.kind === 'levels' || entry.kind === 'furnitureVersions') {
       setPastSelection(null)
@@ -659,8 +663,8 @@ export function Editor({
         <TitleInput title={title} onRename={session.rename} readOnly={readOnly}
           hint={merging ? '병합을 확인하는 동안에는 이름을 바꿀 수 없습니다' : compare ? '비교하는 동안에는 이름을 바꿀 수 없습니다' : past ? '과거 시점에서는 이름을 바꿀 수 없습니다' : readOnly ? '지금은 이 집을 고칠 수 없어 이름도 바꿀 수 없습니다' : undefined} />
         {!sealed && <div className="segments views" role="group" aria-label="보기">
-          <button type="button" aria-pressed={view === 'plan'} onClick={() => setView('plan')}>평면도</button>
-          {wide && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
+          <button type="button" aria-pressed={pair ? view !== '3d' : view === 'plan'} onClick={() => setView('plan')}>평면도</button>
+          {wide && !pair && <button type="button" aria-pressed={view === 'split'} onClick={() => setView('split')}>나란히</button>}
           <button type="button" aria-pressed={view === '3d'} onClick={() => { setSheet(false); setView('3d') }}>3D</button>
         </div>}
         {liveState ? <LiveStatus live={liveState} /> : (
@@ -736,8 +740,8 @@ export function Editor({
         <LiveNotices live={liveState} controls={live} title={title} saver={workspace.platform.saver} onLeave={onLeave} onSignIn={onSignIn}
           onOpenBranch={onOpenBranch && ((branchId) => onOpenBranch(live.spaceId, branchId))} />
       )}
-      {merging ? <MergeBanner state={merging} onClose={mergeFlow.close} />
-        : compare ? <CompareBanner view={compare} onChange={() => setDialog({ type: 'compare' })} onClose={closeCompare} />
+      {merging ? <MergeBanner state={merging} onClose={mergeFlow.close} pair={<PairToggle paired={paired} onChange={setPaired} />} />
+        : compare ? <CompareBanner view={compare} onChange={() => setDialog({ type: 'compare' })} onClose={closeCompare} pair={<PairToggle paired={paired} onChange={setPaired} />} />
         : past && <PastBanner past={past} onClose={() => { setPast(null); setPastSelection(null) }} onHistory={() => setDialog({ type: 'history' })} />}
       </div>
 
@@ -746,6 +750,18 @@ export function Editor({
           onView={readerNow ? () => { location.hash = viewRouteOf(live.spaceId) } : undefined} />
       ) : (<>
       <div className="stage">
+        {pair ? (
+          <PairStage pair={pair} view={view === '3d' ? '3d' : 'plan'} levelId={pairLevel(pair, chosenLevel, levelId)}
+            onLevel={(id) => { select(null); setChosenLevel(id) }}
+            selected={compareFocus ?? pastSelection} three={three} onMode={setMode} underlayUrl={getImage} underlayOpacity={underlayOpacity} planRef={plan}
+            onSelect={(next, side) => {
+              // 이전 쪽에만 있는 것(지운 것)은 이후 장면에서 고를 수 없으므로 목록에서 눌린 것처럼 둔다.
+              if (side === 'before' && next && frozenScene && !findEntity(frozenScene, next.kind, next.id)) {
+                setPastSelection(null)
+                setCompareFocus(next)
+              } else select(next)
+            }} />
+        ) : <>
         <div className="pane plan" hidden={view === '3d'}>
           <Guard what="평면도">
           {underlay && underlayUrl === undefined ? <p className="part-message" role="status">평면도를 불러오는 중입니다…</p> : (
@@ -775,6 +791,7 @@ export function Editor({
             </LazyPart>
           </div>
         )}
+        </>}
       </div>
 
       {view !== '3d' && !readOnly && (
@@ -803,7 +820,7 @@ export function Editor({
               onShowConflict={(conflict) => showMergeRefs(conflictRefs(conflict))} onShowIssue={(issue) => showMergeRefs(issueRefs(issue))}
               onShowEntity={(ref) => showMergeRefs([ref])} />
           ) : compare ? (
-            <ComparePanel view={compare} selected={compareFocus ?? selection} onSelect={goToEntry} />
+            <ComparePanel view={compare} selected={compareFocus ?? selection} onSelect={goToEntry} paired={pair !== null} />
           ) : selection ? (
             <>
               <h2>{name}</h2>

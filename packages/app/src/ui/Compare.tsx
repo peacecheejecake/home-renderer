@@ -1,7 +1,7 @@
 import { CompareList, formatCommitTime, MAIN_BRANCH, useCommitPages, type Branch, type HistoryStore } from '@home-renderer/history'
 import type { DocumentStore } from '@home-renderer/platform'
 import type { ElementRef, Scene, SceneDiffEntry } from '@home-renderer/scene-core'
-import { useEffect, useId, useMemo, useState } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import { makeCompareView, sameOrigin, type CompareView } from '../state/compare.ts'
 import { UserError, errorMessage } from '../state/errors.ts'
 import { documentName, listHomes, parseHome, type HomeSummary } from '../state/homes.ts'
@@ -245,7 +245,7 @@ export function LocalCompareSetup({ documents, homeId, title, scene, onCompare, 
 }
 
 /** 비교하는 동안 위쪽에 계속 보이는 안내. 편집은 모두 막힌다. */
-export function CompareBanner({ view, onChange, onClose }: { view: CompareView; onChange(): void; onClose(): void }) {
+export function CompareBanner({ view, onChange, onClose, pair }: { view: CompareView; onChange(): void; onClose(): void; pair?: ReactNode }) {
   return (
     <div className="notice past compare" role="status">
       <p>
@@ -253,6 +253,7 @@ export function CompareBanner({ view, onChange, onClose }: { view: CompareView; 
         {view.unrelated && ' 같은 집에서 나온 사본이 아닙니다.'}
       </p>
       <div>
+        {pair}
         <button type="button" onClick={onChange}>다시 고르기</button>
         <button type="button" className="main" onClick={onClose}>비교 닫기</button>
       </div>
@@ -261,8 +262,15 @@ export function CompareBanner({ view, onChange, onClose }: { view: CompareView; 
 }
 
 /** 범례. 색만으로 구별하지 않도록 무늬 설명을 글자로 함께 적는다(계획 2.6). */
-function Legend() {
-  return (
+function Legend({ paired }: { paired: boolean }) {
+  // 나란히 보면 옛 장면이 왼쪽에 있으므로 유령 대신 그 장면의 요소를 칠한다(M5-9).
+  return paired ? (
+    <ul className="compare-legend" aria-label="범례">
+      <li data-tone="added">추가: 초록 빗금, 이후 쪽</li>
+      <li data-tone="moved">이동·변경: 주황, 양쪽</li>
+      <li data-tone="removed">삭제: 빨강, 이전 쪽</li>
+    </ul>
+  ) : (
     <ul className="compare-legend" aria-label="범례">
       <li data-tone="added">추가: 초록 빗금</li>
       <li data-tone="moved">이동·변경: 주황, 옮기기 전 자리는 점선</li>
@@ -272,8 +280,10 @@ function Legend() {
 }
 
 /** 비교 목록(속성 자리에 둔다). 누르면 그 요소가 있는 층을 열고 2D에서 그 자리로 간다. */
-export function ComparePanel({ view, selected, onSelect }: {
+export function ComparePanel({ view, selected, onSelect, paired = false }: {
   view: CompareView
+  /** 나란히 보는 중(M5-9). 범례가 달라진다. */
+  paired?: boolean
   selected: ElementRef | null
   onSelect(entry: SceneDiffEntry): void
 }) {
@@ -283,7 +293,7 @@ export function ComparePanel({ view, selected, onSelect }: {
       <p className="compare-sides"><span>이전</span> {view.beforeLabel}<br /><span>이후</span> {view.afterLabel}</p>
       {view.twoWay && <p className="hint">두 집만 견주므로 누가 바꿨는지는 알 수 없습니다.</p>}
       {view.unrelated && <p className="hint compare-unrelated">같은 집에서 나온 사본이 아니라 모든 요소가 추가·삭제로 보입니다.</p>}
-      <Legend />
+      <Legend paired={paired} />
       <CompareList before={view.before} after={view.after} entries={view.entries} selected={selected} onSelect={onSelect} />
     </div>
   )

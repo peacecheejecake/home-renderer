@@ -17,8 +17,14 @@ export interface ThreeState {
  */
 export default function ThreePane({
   scene, levelId, selection, onSelect, view, onMode, onEmpty, tool, snap, onChange, onExitTool, readOnly = false, onMoving, ghosts, marks, emphasis,
+  chrome = true,
 }: {
   scene: Scene
+  /**
+   * 보기 방법 버튼, 안내, 미니맵을 둘지. 나란히 비교(M5-9)에서 시점을 함께 쓰는 두 화면 가운데 한쪽만 둔다.
+   * 시점과 모드는 view를 함께 쓰므로 한쪽의 버튼이 양쪽을 바꾼다.
+   */
+  chrome?: boolean
   /** 보기만 한다(서버 집에서 고칠 수 없게 되었을 때). */
   readOnly?: boolean
   /** 끄는 동안의 자리(다른 사람에게 보낸다) */
@@ -54,6 +60,7 @@ export default function ThreePane({
         readOnly={readOnly} {...(onMoving && { onMoving })} {...(ghosts && { ghosts })} {...(marks && { marks })} {...(emphasis && { emphasis })}
         // 받은 값을 고치지 않고 돌려준다. 달라지면 새 시점으로 보고 다시 움직인다.
         onViewpointChange={(next) => view.set({ ...view.get(), viewpoint: next })} />
+      {chrome && <>
       <div className="three-bar" role="group" aria-label="3D 보기 방법">
         <button type="button" aria-pressed={mode === 'orbit'} onClick={() => onMode('orbit')}>둘러보기</button>
         <button type="button" aria-pressed={mode === 'first-person'} onClick={() => onMode('first-person')}>걷기</button>
@@ -78,6 +85,7 @@ export default function ThreePane({
             setFullscreen(false)
           }} />
       </div>
+      </>}
       {empty && !readOnly && (
         <div className="three-empty">
           <p>아직 벽이 없습니다. 평면도에서 벽을 그리면 여기에 3D로 나타납니다.</p>

@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "test": "vitest run --dir test",
     "test:browser": "vite build && playwright test",
+    "bench:pair": "vite build && playwright test -c playwright.bench.config.ts",
     "typecheck": "tsc -p . && tsc -p tsconfig.node.json",
     "test:browser:app": "HOME_RENDERER_SERVER_ORIGIN=http://127.0.0.1:${APP_SERVER_PORT:-5353} HOME_RENDERER_LOGIN_REDIRECT=http://localhost:${APP_PORT:-5352}/ vite build --mode app && playwright test -c playwright.app.config.ts"
   },

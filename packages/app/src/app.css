@@ -618,3 +618,21 @@ details.in-app summary, details.trash summary { cursor: pointer; min-height: 36p
 .parts-rejected p, .parts-rejected ul { margin: 0; }
 .parts-rejected ul { padding-left: 18px; overflow-wrap: anywhere; }
 .shot-photos .hint { margin: 0; }
+
+/* 나란히 비교(M5-9) */
+.pair { flex: 1 1 0; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: #fff; }
+.pair-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.pair-switch { flex: 1 1 260px; min-width: 0; display: flex; touch-action: pan-y; }
+.pair-switch button { flex: 1 1 0; min-width: 0; min-height: 40px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pair-switch button span { color: var(--soft); font-size: 13px; }
+.pair-switch button[aria-pressed=true] span { color: inherit; }
+.pair-level { display: flex; align-items: center; gap: 8px; }
+.pair-level select { width: auto; }
+.pair-panes { flex: 1 1 0; display: flex; gap: 2px; min-height: 0; background: var(--line); }
+.pair-side { display: flex; flex-direction: column; }
+.pair-label { flex: none; padding: 4px 10px; font-size: 13px; border-bottom: 1px solid var(--line); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pair-label b { margin-right: 6px; }
+.pair-body { position: relative; flex: 1 1 0; min-height: 0; }
+.pair-missing { position: absolute; left: 50%; top: 50%; translate: -50% -50%; width: min(300px, calc(100% - 24px)); padding: 14px; border-radius: 10px; background: var(--accent-fill); color: var(--accent-ink); text-align: center; }
+/* 둘을 놓으면 한쪽 폭이 좁아 미니맵을 줄인다. */
+.pair[data-layout=both] .three-map { width: 180px; height: 160px; }

@@ -136,6 +136,20 @@ test('브랜치를 main에 병합하면 main을 편집하던 사람의 화면이
   await expect(mergePanel(page).getByText('병합해도 새로 생기는 문제가 없습니다.')).toBeVisible()
   await shot(page, 'merge-ready')
 
+  // 나란히 보기(M5-9): 왼쪽은 받는 쪽(main) 작업본, 오른쪽은 병합 결과. 바뀌는 방을 양쪽에 칠한다.
+  await button(page, '나란히 보기').click()
+  const ours = page.locator('.pair-side[data-side=before]')
+  const result = page.locator('.pair-side[data-side=after]')
+  await expect(ours.locator('.pair-label')).toHaveText('이전 main · 지금 작업본')
+  await expect(result.locator('.pair-label')).toHaveText('이후 병합 결과')
+  const label = (scope: typeof ours, name: string) => scope.locator('[data-label^="room:"]').filter({ hasText: name })
+  await expect(label(ours, '메인 침실')).toBeVisible()
+  await expect(label(ours, '브랜치 거실')).toHaveCount(0)
+  await expect(label(result, '브랜치 거실')).toBeVisible()
+  for (const scope of [ours, result]) await expect(scope.locator('[data-part="emphasis"][data-kind="rooms"]')).toHaveCount(1)
+  await button(page, '나란히 보기').click()
+  await expect(page.locator('.pair')).toHaveCount(0)
+
   // 새 구조 문제가 있으면(서버 응답에 문제를 넣어 흉내 낸다) 기본이 "병합하지 않기"이고, 문제를 누르면 그 자리를 칠하며,
   // "먼저 … 에서 맞추기"는 반대 방향(main → 브랜치) 병합 화면을 연다(계획 2.5).
   await mergePanel(page).getByRole('button', { name: '취소', exact: true }).click()

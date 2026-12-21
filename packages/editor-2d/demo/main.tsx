@@ -3,6 +3,7 @@ import { Profiler, StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Minimap, PlanSpace, PlanView, usePlanViewport, type PlanTool } from '../src/index.ts'
 import { EditorDemo } from './EditorDemo.tsx'
+import { PairDemo } from './PairDemo.tsx'
 import { compare, crowded, rearranged, uncertain } from './emphasis.ts'
 import { add, scenes, underlayImage } from './scenes.ts'
 
@@ -153,5 +154,5 @@ function Demo() {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <StrictMode>{query.has('edit') ? <EditorDemo /> : <Demo />}</StrictMode>,
+  <StrictMode>{query.has('edit') ? <EditorDemo /> : query.has('pair') ? <PairDemo /> : <Demo />}</StrictMode>,
 )

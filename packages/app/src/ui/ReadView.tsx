@@ -1,10 +1,11 @@
-import { PlanEditor } from '@home-renderer/editor-2d'
+import { PlanEditor, type PlanEditorHandle } from '@home-renderer/editor-2d'
 import { CommitList, MAIN_BRANCH, formatCommitTime, useCommitPages, type Branch, type Commit } from '@home-renderer/history'
 import { MemoBoard } from '@home-renderer/memo'
 import { findEntity, type ElementRef, type Scene, type SceneDiffEntry, type Selection } from '@home-renderer/scene-core'
 import type { ShareOptions } from '@home-renderer/sharing'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { levelOfEntity, sceneOfEntry, type CompareView } from '../state/compare.ts'
+import { comparePair, pairLevel } from '../state/pair.ts'
 import { UserError } from '../state/errors.ts'
 import type { HomeImages } from '../state/images.ts'
 import { READ_ONLY_MEMOS, sceneResolver, sharedMemoStore } from '../state/memos.ts'
@@ -19,6 +20,7 @@ import { BranchSelect, loadCommitScene } from './History.tsx'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { Modal } from './Modal.tsx'
 import { useOpenLink } from './links.ts'
+import { PairStage, PairToggle } from './Pair.tsx'
 import { useImages } from './Photos.tsx'
 import type { ThreeState } from './ThreePane.tsx'
 import { notify } from './toasts.tsx'
@@ -71,11 +73,15 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
   const [compareChoice, setCompareChoice] = useState<CompareChoice | null>(null)
   const [compareFocus, setCompareFocus] = useState<ElementRef | null>(null)
   const [beforeCompare, setBeforeCompare] = useState<{ level: string | null; view: 'plan' | '3d' } | null>(null)
+  /** 나란히 비교(M5-9). 비교를 닫으면 꺼진다. */
+  const [paired, setPaired] = useState(false)
+  const pairPlan = useRef<PlanEditorHandle>(null)
   const [sheet, setSheet] = useState(false)
   const [selection, setSelection] = useState<Selection>(null)
   const [chosenLevel, setChosenLevel] = useState<string | null>(null)
   const [three] = useState(() => new Store<ThreeState>({ mode: 'orbit', viewpoint: null }))
   const linkImages = useMemo(() => new LinkImages(), [])
+  const pair = useMemo(() => (paired && compare ? comparePair(compare) : null), [paired, compare])
   const memberImages = useMemo(() => new ServerImages(api, spaceId), [api, spaceId])
   const images: HomeImages = info?.link ? linkImages : memberImages
   const getImage = useImages(images)
@@ -142,6 +148,7 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
   const closeCompare = () => {
     setCompare(null)
     setCompareFocus(null)
+    setPaired(false)
     setSelection(null)
     setSheet(false)
     if (beforeCompare) {
@@ -155,12 +162,13 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
     const at = sceneOfEntry(compare, entry)
     const target = { kind: entry.kind, id: entry.id } as ElementRef
     const level = levelOfEntity(at, target)
-    if (level && findEntity(compare.after, 'levels', level)) setChosenLevel(level)
+    if (level && (findEntity(compare.after, 'levels', level) || (pair && findEntity(compare.before, 'levels', level)))) setChosenLevel(level)
     const selectable = entry.type !== 'removed' && entry.kind !== 'levels' && entry.kind !== 'furnitureVersions' && findEntity(compare.after, entry.kind, entry.id)
     setSelection(selectable ? target : null)
     setCompareFocus(selectable ? null : target)
     setView('plan')
     setSheet(false)
+    requestAnimationFrame(() => pairPlan.current?.fitAll())
   }
 
   return (
@@ -177,7 +185,7 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
         {memos && <button type="button" onClick={() => setDialog('memos')}>메모</button>}
       </header>
       <div className="editor-notices">
-      {compare ? <CompareBanner view={compare} onChange={() => setDialog('compare')} onClose={closeCompare} /> : <div className="notice past" role="status">
+      {compare ? <CompareBanner view={compare} onChange={() => setDialog('compare')} onClose={closeCompare} pair={<PairToggle paired={paired} onChange={setPaired} />} /> : <div className="notice past" role="status">
         <p><b>보기 전용</b> {shown.branchName} · ‘{shown.commit.message}’ · {formatCommitTime(shown.commit.createdAt)}. {info.link ? '공유 링크로 보는 화면입니다. ' : ''}커밋한 내용만 보입니다.{name ? ` 고른 것: ${name}` : ''}</p>
         {levels.length > 1 && (
           <div>
@@ -188,7 +196,7 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
           </div>
         )}
       </div>}
-      {compare && levels.length > 1 && (
+      {compare && !pair && levels.length > 1 && (
         <div className="notice past compare-level">
           <label htmlFor="compare-level">층</label>
           <select id="compare-level" value={levelId} onChange={(e) => { pick(null); setChosenLevel(e.target.value) }}>
@@ -198,6 +206,17 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
       )}
       </div>
       <div className="stage">
+        {pair ? (
+          <PairStage pair={pair} view={view} levelId={pairLevel(pair, chosenLevel, levelId)} onLevel={(id) => { pick(null); setChosenLevel(id) }}
+            selected={compareFocus ?? selection} three={three} onMode={(mode) => three.set({ ...three.get(), mode })}
+            underlayUrl={getImage} underlayOpacity={0.5} planRef={pairPlan}
+            onSelect={(next, side) => {
+              if (side === 'before' && next && !findEntity(compare!.after, next.kind, next.id)) {
+                setSelection(null)
+                setCompareFocus(next)
+              } else pick(next)
+            }} />
+        ) : <>
         <div className="pane plan" hidden={view === '3d'}>
           <PlanEditor key={compare ? 'compare' : 'shown'} scene={scene} levelId={levelId} selection={selection} onSelect={pick} tool={{ type: 'select' }}
             onExitTool={() => {}} onChange={() => {}} readOnly snap={{ enabled: false }} underlayUrl={getImage} underlayOpacity={0.5}
@@ -212,6 +231,7 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
             </LazyPart>
           </div>
         )}
+        </>}
       </div>
       {compare && (
         <aside className="side" aria-label="비교 목록">
@@ -219,7 +239,7 @@ export function ReadView({ api, spaceId, onLeave }: { api: ServerApi; spaceId: s
             <b>비교 목록</b><span>{sheet ? '닫기' : `달라진 것 ${compare.entries.length}개`}</span>
           </button>
           <div className="side-body">
-            <ComparePanel view={compare} selected={compareFocus ?? selection} onSelect={goToEntry} />
+            <ComparePanel view={compare} selected={compareFocus ?? selection} onSelect={goToEntry} paired={pair !== null} />
           </div>
         </aside>
       )}
