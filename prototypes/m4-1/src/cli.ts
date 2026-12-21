@@ -1,13 +1,21 @@
 // M4-1 실측 도구. 저장소 루트에서:
 //   node prototypes/m4-1/src/cli.ts plan               계획을 만들어 보인다(호출 없음). <dir>/plan-<해시>.json에 쓴다
-//   node prototypes/m4-1/src/cli.ts run --approved <계획 파일> [--cap-usd 3]
-//                                                       승인한 계획대로 보낸다. 키는 ANTHROPIC_API_KEY 환경 변수에서만 읽는다
+//   node prototypes/m4-1/src/cli.ts run --approved <계획 파일> [--cap-usd 3] [--sign-in]
+//                                                       승인한 계획대로 보낸다. 자격은 둘 중 하나다.
+//                                                       - 키: ANTHROPIC_API_KEY 환경 변수에서만 읽는다
+//                                                       - 로그인: 먼저 `ant auth login`(Claude Console 브라우저 로그인)을 하고 --sign-in을 붙인다.
+//                                                         SDK가 그 프로필(ANTHROPIC_PROFILE 또는 활성 프로필)의 토큰을 찾아 쓴다.
+//                                                         ANTHROPIC_API_KEY가 함께 있으면 거절한다(둘 중 하나만 둔다). ANTHROPIC_AUTH_TOKEN은 읽지 않는다
+//                                                         ANTHROPIC_BASE_URL이 있어도 거절한다(SDK가 토큰 갱신을 그 주소로 보내기 때문)
+//                                                         프로필 고르기(ANTHROPIC_PROFILE, 연합 인증 환경 변수 포함)와 토큰 갱신 주소(프로필의 base_url, 없으면
+//                                                         https://api.anthropic.com)는 SDK 기본 사슬을 따른다
+//                                                       어느 쪽이든 API 요청 주소는 https://api.anthropic.com으로 고정하고 자격은 기록·출력하지 않는다.
 //   node prototypes/m4-1/src/cli.ts score              기록만으로 채점한다(호출 없음). <dir>/results.json에 쓴다
 // 공통 선택: --samples <자료 폴더>(기본 samples), --dir <작업 폴더>(기본 samples/m4-1). 둘 다 저장소 밖(.gitignore)이다.
 import { resolve, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { formatPlan, makePlan, readPlan, writePlan } from './plan.ts'
-import { createAnthropicTransport, microUsdToUsd } from './product.ts'
+import { createAnthropicTransport, microUsdToUsd, type AiTransport } from './product.ts'
 import { runPlan } from './run.ts'
 import { scoreAll, type ScoreReport } from './score/index.ts'
 import { writeFileSync } from 'node:fs'
@@ -18,6 +26,34 @@ const root = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 function arg(args: string[], name: string): string | undefined {
   const i = args.indexOf(name)
   return i >= 0 ? args[i + 1] : undefined
+}
+
+export const SIGN_IN_FLAG = '--sign-in'
+
+export const BOTH_CREDENTIALS_MESSAGE = 'ANTHROPIC_API_KEY와 --sign-in이 함께 있다. 둘 중 하나만 둔다'
+  + '(로그인을 쓰려면 ANTHROPIC_API_KEY를 지운다)'
+
+export const SIGN_IN_BASE_URL_MESSAGE = '--sign-in은 ANTHROPIC_BASE_URL이 있으면 쓰지 않는다'
+  + '(토큰 갱신이 그 주소로 나가지 않게 ANTHROPIC_BASE_URL을 지운다)'
+
+export const NO_CREDENTIAL_MESSAGE = 'ANTHROPIC_API_KEY가 없다. 키를 ANTHROPIC_API_KEY 환경 변수로 주거나, '
+  + '`ant auth login`으로 로그인한 뒤 --sign-in을 붙인다'
+
+/**
+ * run이 쓸 전송. --sign-in이면 `ant auth login` 프로필 자격, 아니면 ANTHROPIC_API_KEY만 쓴다.
+ * 둘 다 없거나 둘 다 있으면, --sign-in인데 ANTHROPIC_BASE_URL이 있으면 던진다. 자격 값은 돌려주지도 기록하지도 않는다. fetch는 시험에서만 준다.
+ */
+export function transportFor(args: readonly string[], env: NodeJS.ProcessEnv, fetch?: typeof globalThis.fetch): { transport: AiTransport; auth: 'api-key' | 'sign-in' } {
+  const extra = fetch ? { fetch } : {}
+  if (args.includes(SIGN_IN_FLAG)) {
+    // 두 자격이 함께 있으면 어느 쪽으로 요금이 나는지 흐려진다. 값은 메시지에 넣지 않는다.
+    if (env.ANTHROPIC_API_KEY?.trim()) throw new Error(BOTH_CREDENTIALS_MESSAGE)
+    if (env.ANTHROPIC_BASE_URL?.trim()) throw new Error(SIGN_IN_BASE_URL_MESSAGE)
+    return { transport: createAnthropicTransport({ apiKey: undefined, auth: 'sign-in', ...extra })!, auth: 'sign-in' }
+  }
+  const transport = createAnthropicTransport({ apiKey: env.ANTHROPIC_API_KEY, ...extra })
+  if (!transport) throw new Error(NO_CREDENTIAL_MESSAGE)
+  return { transport, auth: 'api-key' }
 }
 
 const pct = (x: number | null | undefined) => (x === null || x === undefined ? '-' : `${Math.round(x * 100)}%`)
@@ -86,9 +122,9 @@ async function main(argv: string[]) {
       const capText = arg(args, '--cap-usd')
       const cap = capText === undefined ? undefined : Math.round(Number(capText) * 1_000_000)
       if (cap !== undefined && !(cap > 0)) throw new Error('--cap-usd는 양수다')
-      // 키는 이 환경 변수에서만 읽고, 기록·출력에 넣지 않는다.
-      const transport = createAnthropicTransport({ apiKey: process.env.ANTHROPIC_API_KEY })
-      if (!transport) throw new Error('ANTHROPIC_API_KEY가 없다')
+      // 자격(키·토큰)은 기록·출력에 넣지 않는다. 어느 방법을 쓰는지만 알린다.
+      const { transport, auth } = transportFor(args, process.env)
+      console.log(auth === 'sign-in' ? '자격: `ant auth login` 프로필' : '자격: ANTHROPIC_API_KEY')
       const summary = await runPlan({ ws, approved: readPlan(resolve(approvedPath)), transport, ...(cap !== undefined ? { capMicroUsd: cap } : {}), log: (l) => console.log(l) })
       console.log(`보냄 ${summary.sent}, 이미 기록 ${summary.skipped}, 쓴 금액 $${microUsdToUsd(summary.spentMicroUsd).toFixed(4)} / 상한 $${microUsdToUsd(summary.capMicroUsd).toFixed(4)}${summary.stoppedAt ? `, 멈춤: ${summary.stoppedAt}` : ''}`)
       return
@@ -100,7 +136,7 @@ async function main(argv: string[]) {
       return
     }
     default:
-      console.log('사용법: node prototypes/m4-1/src/cli.ts plan | run --approved <계획 파일> [--cap-usd N] | score [--samples 폴더] [--dir 폴더]')
+      console.log('사용법: node prototypes/m4-1/src/cli.ts plan | run --approved <계획 파일> [--cap-usd N] [--sign-in] | score [--samples 폴더] [--dir 폴더]')
   }
 }
 

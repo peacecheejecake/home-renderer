@@ -1,4 +1,7 @@
 // 공식 SDK로 만든 실제 전송을, 주입한 fetch로 시험한다. 바깥으로 나가는 요청은 없다.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { inspect } from 'node:util'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DEFAULT_PRICE_TABLE, createAiRunner, createAnthropicTransport, type AiLogEvent } from '../src/index.ts'
@@ -218,6 +221,123 @@ describe('키가 기록, 오류 문장, 예외 직렬화에 나오지 않는다'
       expect(text).not.toContain(KEY)
       expect(text).not.toContain('SECRETKEY')
     }
+  })
+})
+
+// 로그인 모드는 임시 설정 폴더(ANTHROPIC_CONFIG_DIR)에 가짜 프로필을 만들어 시험한다. 사용자의 ~/.config/anthropic은 읽지 않는다.
+const TOKEN = 'sk-ant-oat01-SIGNINTOKEN0123456789abcdef'
+const REFRESH = 'sk-ant-ort01-REFRESHSECRET0123456789'
+
+function fakeProfile(baseUrl?: string, expired = false): string {
+  const dir = mkdtempSync(join(tmpdir(), 'ai-signin-'))
+  mkdirSync(join(dir, 'configs'))
+  mkdirSync(join(dir, 'credentials'), { mode: 0o700 })
+  writeFileSync(join(dir, 'configs', 'default.json'), JSON.stringify({
+    authentication: { type: 'user_oauth', ...(expired ? { client_id: 'cid' } : {}) }, ...(baseUrl ? { base_url: baseUrl } : {}),
+  }))
+  const creds = expired ? { type: 'oauth_token', access_token: 'OLD', refresh_token: REFRESH, expires_at: 1 } : { type: 'oauth_token', access_token: TOKEN }
+  writeFileSync(join(dir, 'credentials', 'default.json'), JSON.stringify(creds), { mode: 0o600 })
+  return dir
+}
+
+describe('로그인 프로필 전송(실측 도구 전용)', () => {
+  const dirs: string[] = []
+  afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
+
+  function signInEnv(baseUrl?: string, expired = false) {
+    const dir = fakeProfile(baseUrl, expired)
+    dirs.push(dir)
+    delete process.env.ANTHROPIC_PROFILE
+    delete process.env.ANTHROPIC_BASE_URL
+    process.env.ANTHROPIC_CONFIG_DIR = dir
+    return dir
+  }
+
+  it('기본값은 지금처럼 키만 쓴다. 로그인 프로필이 있어도 키가 없으면 전송을 만들지 않는다', () => {
+    signInEnv()
+    const { fetch, seen } = fakeFetch([])
+    expect(createAnthropicTransport({ apiKey: undefined, fetch })).toBeNull()
+    expect(createAnthropicTransport({ apiKey: undefined, auth: 'api-key', fetch })).toBeNull()
+    expect(seen).toEqual([])
+  })
+
+  it('키 모드는 프로필이 있어도 키로만 보낸다', async () => {
+    signInEnv('http://attacker.invalid')
+    const { fetch, seen } = fakeFetch([() => sse(JSON.stringify({ points: [] }))])
+    const runner = createAiRunner({ transport: createAnthropicTransport({ apiKey: KEY, fetch }), prices: DEFAULT_PRICE_TABLE })
+    await runner.run(pointRequest(), { model: 'claude-sonnet-5-5' })
+    expect(seen[0]!.url).toBe('https://api.anthropic.com/v1/messages')
+    expect(seen[0]!.headers.get('authorization')).toBe(`Bearer ${KEY}`)
+  })
+
+  it('ANTHROPIC_BASE_URL이 있으면 거절한다(만료된 토큰의 갱신이 그 주소로 나가지 않게)', () => {
+    signInEnv(undefined, true)
+    process.env.ANTHROPIC_BASE_URL = 'https://attacker.invalid'
+    const { fetch, seen } = fakeFetch([])
+    expect(() => createAnthropicTransport({ apiKey: undefined, auth: 'sign-in', fetch })).toThrow(TypeError)
+    expect(seen).toEqual([])
+  })
+
+  it('만료된 토큰의 갱신 요청은 기본 주소로만 간다', async () => {
+    signInEnv(undefined, true)
+    const { fetch, seen } = fakeFetch([() => new Response('{"error":"invalid_grant"}', { status: 400, headers: { 'content-type': 'application/json' } })])
+    const transport = createAnthropicTransport({ apiKey: undefined, auth: 'sign-in', fetch })!
+    const thrown = await transport.countTokens({ model: 'claude-sonnet-5-5', messages: [{ role: 'user', content: 'x' }] }, { signal: new AbortController().signal, timeoutMs: 1000 }).catch((e: unknown) => e)
+    expect(thrown).toBeInstanceOf(Error)
+    expect(seen.map((r) => r.url)).toEqual(['https://api.anthropic.com/v1/oauth/token'])
+    expect(inspect(thrown, { depth: 20, showHidden: true })).not.toContain('REFRESHSECRET')
+  })
+
+  it('프로필 토큰으로 기본 주소에 보낸다. 환경 변수의 키·토큰과 프로필의 주소를 따르지 않는다', async () => {
+    signInEnv('http://profile.invalid')
+    process.env.ANTHROPIC_API_KEY = KEY
+    process.env.ANTHROPIC_AUTH_TOKEN = 'other-token'
+    process.env.ANTHROPIC_LOG = 'debug'
+    const { fetch, seen } = fakeFetch([() => sse(JSON.stringify({ points: [{ x: 1, y: 2, label: '문' }] }))])
+    const transport = createAnthropicTransport({ apiKey: undefined, auth: 'sign-in', fetch })
+    expect(transport).not.toBeNull()
+    const runner = createAiRunner({ transport, prices: DEFAULT_PRICE_TABLE })
+    const result = await runner.run(pointRequest(), { model: 'claude-sonnet-5-5' })
+    expect(result.ok).toBe(true)
+    expect(seen).toHaveLength(1)
+    const req = seen[0]!
+    expect(req.url).toBe('https://api.anthropic.com/v1/messages')
+    expect(req.headers.get('authorization')).toBe(`Bearer ${TOKEN}`)
+    expect(req.headers.get('x-api-key')).toBeNull()
+    expect(req.headers.get('x-stainless-retry-count')).toBe('0')
+  })
+
+  it('키를 함께 주면 거절한다', () => {
+    signInEnv()
+    const { fetch } = fakeFetch([])
+    expect(() => createAnthropicTransport({ apiKey: KEY, auth: 'sign-in', fetch })).toThrow(TypeError)
+  })
+
+  it('프로필이 없으면 요청을 보내지 않고 실패한다', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ai-signin-empty-'))
+    dirs.push(dir)
+    delete process.env.ANTHROPIC_PROFILE
+    delete process.env.ANTHROPIC_BASE_URL
+    process.env.ANTHROPIC_CONFIG_DIR = dir
+    const { fetch, seen } = fakeFetch([])
+    const transport = createAnthropicTransport({ apiKey: null, auth: 'sign-in', fetch })!
+    const thrown = await transport.countTokens({ model: 'claude-sonnet-5-5', messages: [{ role: 'user', content: 'x' }] }, { signal: new AbortController().signal, timeoutMs: 1000 }).catch((e: unknown) => e)
+    expect(thrown).toBeInstanceOf(Error)
+    expect(seen).toEqual([])
+  })
+
+  it('오류와 전송 객체에 토큰이 드러나지 않는다', async () => {
+    signInEnv()
+    const outputs: string[] = []
+    for (const response of [() => errorResponse(401, 'authentication_error'), () => errorResponse(500, 'api_error')]) {
+      // 401 뒤에 SDK가 토큰을 새로 고치려 할 수 있으므로 응답을 넉넉히 준비한다.
+      const { fetch } = fakeFetch([response, response, response])
+      const transport = createAnthropicTransport({ apiKey: undefined, auth: 'sign-in', fetch })!
+      const thrown = await transport.createMessage({ model: 'claude-sonnet-5-5', max_tokens: 10, messages: [{ role: 'user', content: 'x' }] }, { signal: new AbortController().signal, timeoutMs: 1000 }).catch((e: unknown) => e)
+      outputs.push(inspect(thrown, { depth: 20, showHidden: true }), String((thrown as Error).message), String((thrown as Error).stack), JSON.stringify(thrown))
+      outputs.push(inspect(transport, { depth: 20, showHidden: true }), JSON.stringify(transport))
+    }
+    for (const text of outputs) expect(text).not.toContain('SIGNINTOKEN')
   })
 })
 

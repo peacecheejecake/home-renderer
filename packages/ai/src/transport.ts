@@ -35,8 +35,14 @@ export class ResponseInterruptedError extends Error {
 }
 
 export interface AnthropicTransportOptions {
-  /** 서버 환경 파일의 ANTHROPIC_API_KEY. 비었으면 전송을 만들지 않는다 */
+  /** 서버 환경 파일의 ANTHROPIC_API_KEY. 비었으면 전송을 만들지 않는다. auth가 'sign-in'이면 주지 않는다 */
   readonly apiKey: string | null | undefined
+  /**
+   * 자격을 고르는 방법. 기본 'api-key'(서버가 쓰는 유일한 방법)는 apiKey만 쓴다.
+   * 'sign-in'은 M4-1 실측 도구 전용이다. 키 대신 SDK가 `ant auth login` 프로필(ANTHROPIC_PROFILE 또는 활성 프로필)에서
+   * 자격을 찾게 하고, 환경 변수의 키·토큰은 읽지 않는다. ANTHROPIC_BASE_URL이 있으면 거절한다. 서버는 이 값을 쓰지 않는다.
+   */
+  readonly auth?: 'api-key' | 'sign-in'
   /** 시험에서 주입한다. 없으면 전역 fetch */
   readonly fetch?: typeof globalThis.fetch
   /** 기본 https://api.anthropic.com */
@@ -52,20 +58,33 @@ const silentLogger = { debug() {}, info() {}, warn() {}, error() {} }
  * SDK는 키를 주지 않으면 환경 변수나 `ant auth login` 프로필을 찾아 쓰므로, 키를 명시하고
  * 다른 자격(authToken)과 주소 환경 변수(ANTHROPIC_BASE_URL)를 막는다. 서버에 다른 자격이 있어도
  * 이 앱의 비용 장부 밖에서 쓰이지 않게 하려는 것이다.
+ * auth: 'sign-in'(실측 도구 전용)은 키 대신 로그인 프로필을 쓰고 항상 전송을 돌려준다. 프로필이 없으면 첫 요청이 실패한다.
  */
 export function createAnthropicTransport(options: AnthropicTransportOptions): AiTransport | null {
-  const apiKey = options.apiKey?.trim()
-  if (!apiKey) return null
-  const client = new Anthropic({
-    apiKey,
-    authToken: null,
+  // 주소를 명시하면 SDK는 ANTHROPIC_BASE_URL도 프로필의 base_url도 따르지 않는다.
+  const common = {
     baseURL: options.baseURL ?? DEFAULT_BASE_URL,
     maxRetries: 0,
     // SDK 기록에는 요청 내용이 들어갈 수 있다. ANTHROPIC_LOG 환경 변수로도 켜지지 않게 막는다.
     logLevel: 'off',
     logger: silentLogger,
     ...(options.fetch ? { fetch: options.fetch } : {}),
-  })
+  } as const
+  if (options.auth === 'sign-in') {
+    // 두 자격이 섞이면 어느 쪽으로 요금이 나는지 흐려진다.
+    if (options.apiKey?.trim()) throw new TypeError("auth: 'sign-in'에는 apiKey를 함께 주지 않는다")
+    // 프로필 파일에 base_url이 없으면 SDK가 ANTHROPIC_BASE_URL로 채워 토큰 갱신(refresh_token)을 그 주소로 보낸다.
+    // 메시지 주소만 고정해서는 막을 수 없으므로 아예 거절한다. 프로필 파일 자체의 base_url은 사용자가 로그인 때 정한 값이라 둔다.
+    if (process.env.ANTHROPIC_BASE_URL?.trim()) throw new TypeError("auth: 'sign-in'은 ANTHROPIC_BASE_URL이 있으면 쓰지 않는다")
+    // apiKey·authToken을 null로 주면 SDK가 ANTHROPIC_API_KEY·ANTHROPIC_AUTH_TOKEN을 읽지 않고 프로필 자격 사슬로 간다.
+    return wrapClient(new Anthropic({ apiKey: null, authToken: null, ...common }))
+  }
+  const apiKey = options.apiKey?.trim()
+  if (!apiKey) return null
+  return wrapClient(new Anthropic({ apiKey, authToken: null, ...common }))
+}
+
+function wrapClient(client: Anthropic): AiTransport {
   return {
     async createMessage(params, { signal, timeoutMs }) {
       // 출력 한도가 크면 SDK가 비스트리밍 요청을 막고, 긴 요청은 연결이 끊기기 쉬워 스트리밍으로 받는다.
