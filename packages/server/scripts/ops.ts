@@ -223,8 +223,9 @@ async function main(command: string | undefined) {
       if (ops.backup) openTarget(ops.backup.target)
       const heartbeat = loadHeartbeatUrl(env)
       const ai = loadAiConfig(env)
-      // AI 키 값은 보이지 않는다. 켜졌는지와 허용 사용자 수, 상한만 보인다.
-      const aiText = ai.apiKey ? `AI 켜짐(허용 ${ai.users.length}명, 월 상한 $${ai.monthlyMicroUsd / 1e6}·사람마다 $${ai.userMonthlyMicroUsd / 1e6})` : 'AI 꺼짐'
+      // AI 키 값은 보이지 않는다. 켜졌는지(어느 자격인지)와 허용 사용자 수, 상한만 보인다.
+      const signIn = ai.auth === 'sign-in' ? 'ant auth login 로그인 자격, ' : ''
+      const aiText = signIn || ai.apiKey ? `AI 켜짐(${signIn}허용 ${ai.users.length}명, 월 상한 $${ai.monthlyMicroUsd / 1e6}·사람마다 $${ai.userMonthlyMicroUsd / 1e6})` : 'AI 꺼짐'
       say(`환경 파일 확인: ${config.env}, ${config.publicOrigin}, 로그인 ${config.login.provider}, 프록시 ${String(config.trustProxy)}, 백업 ${ops.backup ? '설정됨' : '없음'}, 바깥 감시 ${heartbeat ? '설정됨' : '없음'}, ${aiText}`)
       say(`설정된 이름: ${Object.keys(env).sort().join(', ')}`)
       return

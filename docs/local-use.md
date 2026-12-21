@@ -120,8 +120,8 @@ pnpm local reset    # 데이터 폴더를 사본 자리로 옮긴다. 다음에 
    ANTHROPIC_API_KEY=<키>
    # 선택: 바꾸지 않으면 아래 기본값
    # HOME_RENDERER_AI_USERS=dev-user
-   # HOME_RENDERER_AI_MONTHLY_USD=5
-   # HOME_RENDERER_AI_USER_MONTHLY_USD=2
+   # HOME_RENDERER_AI_MONTHLY_USD=10
+   # HOME_RENDERER_AI_USER_MONTHLY_USD=3
    # HOME_RENDERER_AI_KRW_PER_USD=1400
    ```
 
@@ -130,13 +130,38 @@ pnpm local reset    # 데이터 폴더를 사본 자리로 옮긴다. 다음에 
 알아 둘 것:
 
 - **유료다.** AI 작업을 실행할 때마다 Anthropic에 요금이 나간다.
-- 월 상한 기본값: 서버 전체 **$5**, 사람마다 **$2**(한국 날짜로 매달 1일에 다시 찬다). 넘으면 AI 요청을 거절하고 남은 금액과 다시 차는 시각을 알린다. 바꾸려면 위의 `HOME_RENDERER_AI_MONTHLY_USD`, `HOME_RENDERER_AI_USER_MONTHLY_USD`. 정확한 사용 금액은 Anthropic 콘솔에서 확인한다.
+- 월 상한 기본값: 서버 전체 **$10**, 사람마다 **$3**(한국 날짜로 매달 1일에 다시 찬다). 넘으면 AI 요청을 거절하고 남은 금액과 다시 차는 시각을 알린다. 바꾸려면 위의 `HOME_RENDERER_AI_MONTHLY_USD`, `HOME_RENDERER_AI_USER_MONTHLY_USD`. 정확한 사용 금액은 Anthropic 콘솔에서 확인한다.
 - AI를 쓸 수 있는 사람은 `HOME_RENDERER_AI_USERS`의 sub뿐이다. 적지 않으면 가짜 로그인의 기본값 `dev-user`만 쓸 수 있다. 두 번째 사람(`friend`)은 AI를 쓸 수 없다(`AI_FORBIDDEN`).
 - 모델은 기능마다 기본 `claude-sonnet-5-5`다. 다른 설정 이름과 뜻은 [운영](operations.md) 3장의 'AI(M4-3)' 표에 있다.
-- 이 파일에서 읽는 이름은 `ANTHROPIC_API_KEY`와 `HOME_RENDERER_AI_*`뿐이다. 다른 이름(예: `HOME_RENDERER_HOST`)은 쓰지 않고, 처음 안내에 이름만 알린다. 셸에 내보낸 `ANTHROPIC_API_KEY` 등도 쓰지 않는다. 다른 용도의 키가 실수로 쓰이지 않게 하기 위해서다.
+- 이 파일에서 읽는 이름은 `ANTHROPIC_API_KEY`와 `HOME_RENDERER_AI_*`(아래 `HOME_RENDERER_AI_AUTH` 포함)뿐이다. 다른 이름(예: `HOME_RENDERER_HOST`)은 쓰지 않고, 처음 안내에 이름만 알린다. 셸에 내보낸 `ANTHROPIC_API_KEY` 등도 쓰지 않는다. 다른 용도의 키가 실수로 쓰이지 않게 하기 위해서다.
 - 파일 권한이 600(또는 400)이 아니면 시작하지 않고 `chmod 600 …`을 알린다.
 - 키는 서버 프로세스에만 넘긴다. 화면, `logs/`, 저장소 어디에도 나오지 않는다(서버 기록에는 `"ai":"on"`만). 키 파일을 바꾸려면 끄고 고친 뒤 다시 켠다.
 - 다른 경로의 파일을 쓰려면 `HOME_RENDERER_LOCAL_ENV=/절대/경로 pnpm local`.
+
+### 키 대신 `ant auth login` 로그인으로 켜기
+
+API 키를 만들지 않고, 이 컴퓨터에서 `ant auth login`으로 로그인한 자격을 쓸 수도 있다. 로컬 실행과 집 컴퓨터 서버(macOS)에서만 되는 설정이다. 바깥 운영 서버(Lightsail)는 키를 쓴다([운영](operations.md) 3장).
+
+1. 터미널에서 직접 로그인한다. 자격은 `ant`가 이 사용자의 설정 폴더에 둔다. 이 앱은 그 파일을 열어 보이지 않는다.
+
+   ```sh
+   ant auth login
+   ```
+
+2. 위 환경 파일(`~/.secrets/home-renderer/local.env`)에서 `ANTHROPIC_API_KEY` 줄을 지우고 다음을 넣는다. 둘을 함께 두면 서버가 시작하지 않는다(어느 계정으로 요금이 나는지 흐려지지 않게).
+
+   ```sh
+   HOME_RENDERER_AI_AUTH=sign-in
+   ```
+
+3. 끄고 다시 켠다. 처음 안내에 `AI: 켜짐(실제 Claude API, 유료, ant auth login 로그인 자격)`이 나오면 된다.
+
+알아 둘 것:
+
+- **유료다.** 요금은 로그인한 계정으로 난다. 월 상한과 쓸 수 있는 사람(`HOME_RENDERER_AI_USERS`)은 키를 쓸 때와 같다.
+- 기본(활성) 프로필을 쓴다. 셸의 `ANTHROPIC_*` 값(`ANTHROPIC_PROFILE`, `ANTHROPIC_BASE_URL` 등)은 서버에 넘기지 않는다.
+- 로그인하지 않았거나 풀렸으면(자격 파일이 없거나 토큰을 새로 받지 못함) 서버는 뜨지만 AI 작업이 '자격이 틀렸거나 권한이 없다'로 실패한다. 이때는 Claude에 요청을 보내지 않으므로 비용도 장부에 넣지 않는다. `ant auth login`을 다시 하고 서버를 다시 켠다.
+- 끄려면 `HOME_RENDERER_AI_AUTH` 줄을 지운다(기본값 `api-key`는 키만 쓴다).
 
 ### 가짜 AI로 화면만 보기
 

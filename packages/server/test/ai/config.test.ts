@@ -1,12 +1,12 @@
 import { DEFAULT_PRICE_TABLE } from '@home-renderer/ai'
 import { describe, expect, it } from 'vitest'
-import { loadAiConfig } from '../../src/ai/config.ts'
+import { aiState, aiTransportOptions, loadAiConfig } from '../../src/ai/config.ts'
 import { ConfigError } from '../../src/config.ts'
 
 describe('AI 설정(M4-3)', () => {
-  it('기본: 키 없음, 허용 사용자 없음, 월 상한 전체 $5·사람마다 $2(사용자 결정의 임시값), 공식 가격표', () => {
+  it('기본: 키 자격, 키 없음, 허용 사용자 없음, 월 상한 전체 $10·사람마다 $3(M4-1 뒤 사용자 결정), 공식 가격표', () => {
     expect(loadAiConfig({})).toEqual({
-      apiKey: null, users: [], monthlyMicroUsd: 5_000_000, userMonthlyMicroUsd: 2_000_000,
+      auth: 'api-key', apiKey: null, users: [], monthlyMicroUsd: 10_000_000, userMonthlyMicroUsd: 3_000_000,
       prices: DEFAULT_PRICE_TABLE, modelEnv: {}, krwPerUsd: null,
     })
     expect(loadAiConfig({ ANTHROPIC_API_KEY: '  ' }).apiKey).toBeNull()
@@ -46,5 +46,51 @@ describe('AI 설정(M4-3)', () => {
     const only = { ...DEFAULT_PRICE_TABLE, models: { 'claude-haiku-5-5': DEFAULT_PRICE_TABLE.models['claude-haiku-5-5']! } }
     expect(() => loadAiConfig({ HOME_RENDERER_AI_PRICE_FILE: '/p.json', HOME_RENDERER_AI_MODEL_PHOTO: 'claude-sonnet-5-5' }, () => JSON.stringify(only)))
       .toThrow(ConfigError)
+  })
+
+  describe('로그인 자격(HOME_RENDERER_AI_AUTH=sign-in, 로컬·집 컴퓨터 서버 전용)', () => {
+    const key = 'test-ai-key-SECRETSECRET'
+
+    it('켜지 않으면 지금처럼 키만 쓰고, 셸의 다른 값이 있어도 로그인 자격으로 가지 않는다', () => {
+      for (const value of [undefined, '', 'api-key']) {
+        const config = loadAiConfig({ ANTHROPIC_API_KEY: key, HOME_RENDERER_AI_AUTH: value }, undefined, 'darwin')
+        expect(config.auth).toBe('api-key')
+        expect(aiTransportOptions(config)).toEqual({ apiKey: key, auth: 'api-key' })
+        expect(aiState(config)).toBe('on')
+      }
+      expect(aiState(loadAiConfig({}, undefined, 'darwin'))).toBe('off')
+    })
+
+    it('macOS에서 명시적으로 켜면 키 없이 로그인 자격 전송 옵션을 만든다', () => {
+      const config = loadAiConfig({ HOME_RENDERER_AI_AUTH: ' sign-in ', HOME_RENDERER_AI_USERS: 'me' }, undefined, 'darwin')
+      expect(config).toMatchObject({ auth: 'sign-in', apiKey: null, users: ['me'], monthlyMicroUsd: 10_000_000 })
+      expect(aiTransportOptions(config)).toEqual({ apiKey: null, auth: 'sign-in' })
+      expect(aiState(config)).toBe('sign-in')
+    })
+
+    it('바깥 운영 서버(macOS가 아닌 곳)에서는 받지 않는다', () => {
+      for (const platform of ['linux', 'win32', 'freebsd'] as const) {
+        expect(() => loadAiConfig({ HOME_RENDERER_AI_AUTH: 'sign-in' }, undefined, platform), platform).toThrow(/로컬·집 컴퓨터/)
+      }
+    })
+
+    it('키와 함께, 또는 ANTHROPIC_BASE_URL이 있으면 거절하고 오류 문장에 값을 넣지 않는다', () => {
+      const cases: Record<string, string>[] = [
+        { HOME_RENDERER_AI_AUTH: 'sign-in', ANTHROPIC_API_KEY: key },
+        { HOME_RENDERER_AI_AUTH: 'sign-in', ANTHROPIC_BASE_URL: 'http://proxy.invalid' },
+        { HOME_RENDERER_AI_AUTH: 'oauth' },
+      ]
+      for (const env of cases) {
+        let error: unknown
+        try {
+          loadAiConfig(env, undefined, 'darwin')
+        } catch (e) {
+          error = e
+        }
+        expect(error, JSON.stringify(env)).toBeInstanceOf(ConfigError)
+        expect((error as Error).message).not.toContain(key)
+        expect((error as Error).message).not.toContain('proxy.invalid')
+      }
+    })
   })
 })

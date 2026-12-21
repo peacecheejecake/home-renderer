@@ -189,7 +189,7 @@ interface Plan {
 
 const ERRORS: Record<AiErrorDetail['kind'], { code: string; retryable: boolean; message: string }> = {
   'no-key': { code: 'AI_DISABLED', retryable: false, message: '서버에 AI 키가 설정되지 않았습니다' },
-  auth: { code: 'AI_AUTH', retryable: false, message: '서버의 AI 키가 틀렸거나 권한이 없습니다. 운영자에게 알려 주세요' },
+  auth: { code: 'AI_AUTH', retryable: false, message: '서버의 AI 자격(키나 로그인)이 틀렸거나 권한이 없습니다. 운영자에게 알려 주세요' },
   'unknown-model': { code: 'AI_CONFIG', retryable: false, message: '서버의 AI 모델 설정이 잘못되었습니다' },
   'invalid-request': { code: 'AI_INVALID', retryable: false, message: '이 입력으로는 분석할 수 없습니다' },
   limit: { code: 'AI_LIMIT', retryable: false, message: 'AI 서비스의 사용 한도에 닿았습니다' },

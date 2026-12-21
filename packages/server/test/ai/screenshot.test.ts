@@ -26,8 +26,8 @@ describe('SCREENSHOT 기능', () => {
     expect(SERVER_AI_FEATURES.map((f) => f.name)).toContain('SCREENSHOT')
   })
 
-  it('지시문 판 번호는 furniture 명세를 따른다(2판에서 재사용 열쇠가 달라진다)', () => {
-    expect(screenshotFeature.promptVersion).toBe(2)
+  it('지시문 판 번호는 furniture 명세를 따른다(판이 바뀌면 재사용 열쇠가 달라진다)', () => {
+    expect(screenshotFeature.promptVersion).toBe(3)
   })
 
   it('보통 출력 토큰은 M4-1 실측으로 정한 값이다(보고서 5.1)', () => {

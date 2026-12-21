@@ -76,16 +76,16 @@ test('이 기기의 집: 로그인 안내, 동의, 비용, 진행, 제안 적용
 
   await openAi(page)
   await expect(dialog(page).getByText(/내 몫/).first()).toBeVisible()
-  await expect(dialog(page).getByText('$0 씀 / $2.00 · 남은 금액 $2.00')).toBeVisible()
+  await expect(dialog(page).getByText('$0 씀 / $3.00 · 남은 금액 $3.00')).toBeVisible()
   await runTest(page, { first: true })
   // 최대·보통 비용(원화 참고)과 남은 금액(기준 2)
   await expect(dialog(page).getByText(/^최대 \$0\.\d\d\(약 [\d,]+원\), 보통 \$0\.\d\d/)).toBeVisible()
-  await expect(dialog(page).getByText('이번 달 남은 금액: 내 몫 $2.00 / $2.00, 서버 전체 $5.00')).toBeVisible()
+  await expect(dialog(page).getByText('이번 달 남은 금액: 내 몫 $3.00 / $3.00, 서버 전체 $10.00')).toBeVisible()
   await shot(page, 'ai-start')
   await button(page, '분석 시작').click()
   await expect(page.getByText('AI 시험 분석을(를) 시작했습니다. 끝나면 알려 드립니다.')).toBeVisible()
   await expect(dialog(page).getByRole('list').filter({ hasText: 'AI 시험 분석' }).getByText(/^끝남 · \$/)).toBeVisible({ timeout: 15_000 })
-  await expect(dialog(page).getByText('$0.01 미만 씀 / $2.00 · 남은 금액 $1.99')).toBeVisible()
+  await expect(dialog(page).getByText('$0.01 미만 씀 / $3.00 · 남은 금액 $2.99')).toBeVisible()
 
   // 제안 목록(기준 5): 기본 선택, 직접 정한 값, 지금 값과 제안 값, 근거
   await dialog(page).getByRole('button', { name: 'AI 시험 분석 제안 보기' }).click()

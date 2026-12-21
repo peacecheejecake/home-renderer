@@ -245,14 +245,15 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 
 ### AI(M4-3)
 
-키가 없으면 AI 경로만 `AI_DISABLED`(503)로 답하고 서버의 다른 기능은 그대로다. 브라우저는 키를 모르고 서버의 `/api/ai/*`만 부른다.
+키가 없으면(그리고 로그인 자격을 켜지 않았으면) AI 경로만 `AI_DISABLED`(503)로 답하고 서버의 다른 기능은 그대로다. 브라우저는 키를 모르고 서버의 `/api/ai/*`만 부른다.
 
 | 이름 | 필수 | 기본 | 뜻 |
 |---|---|---|---|
-| `ANTHROPIC_API_KEY` ★ | AI를 쓰려면 | 없음 | Claude API 키. 서버 환경 파일에만 둔다. 서버 시작 기록에는 켜졌는지(`"ai":"on"`)만 나온다 |
+| `ANTHROPIC_API_KEY` ★ | AI를 쓰려면 | 없음 | Claude API 키. 서버 환경 파일에만 둔다. 서버 시작 기록에는 켜졌는지(`"ai":"on"`)만 나온다. 바깥 운영 서버(Lightsail)는 이것만 쓴다 |
+| `HOME_RENDERER_AI_AUTH` | | `api-key` | 자격. `sign-in`이면 키 대신 서버를 돌리는 사용자의 `ant auth login` 로그인 자격을 쓴다. **로컬·집 컴퓨터(macOS) 서버 전용**이다(9장). macOS가 아니면 시작을 거절해, 환경 파일을 Lightsail로 옮겨도 켜지지 않는다. `ANTHROPIC_API_KEY`와 함께 두거나 `ANTHROPIC_BASE_URL`이 있으면 시작을 거절한다. 켜면 시작 기록에 `"ai":"sign-in"`과 경고가 나온다 |
 | `HOME_RENDERER_AI_USERS` | AI를 쓰려면 | 없음(아무도 못 씀) | AI를 쓸 수 있는 사람의 Google 로그인 sub(쉼표로 여럿). 처음에는 운영자 본인만 넣는다. 그 사람이 한 번 로그인한 뒤 `sqlite3 <DB> "SELECT subject FROM users WHERE email = '<메일>'"`로 찾는다. 목록에 없으면 `AI_FORBIDDEN`(403) |
-| `HOME_RENDERER_AI_MONTHLY_USD` | | `5` | 서버 전체의 달마다 상한(달러, 소수 둘째 자리까지). 한국 날짜로 매달 1일 0시에 다시 찬다 |
-| `HOME_RENDERER_AI_USER_MONTHLY_USD` | | `2` | 사람마다의 달마다 상한 |
+| `HOME_RENDERER_AI_MONTHLY_USD` | | `10` | 서버 전체의 달마다 상한(달러, 소수 둘째 자리까지). 한국 날짜로 매달 1일 0시에 다시 찬다. 허용 사용자 3명까지를 가정한 값이다(M4-1 실측 뒤 사용자 결정) |
+| `HOME_RENDERER_AI_USER_MONTHLY_USD` | | `3` | 사람마다의 달마다 상한. 실측으로 한 사람 한 달 보통 약 $1.3, 많을 때 약 $2.1이고, 작업마다 최대 비용(평면도 1회 약 $0.36)을 먼저 예약하므로 여유를 두었다 |
 | `HOME_RENDERER_AI_MODEL_<기능>` | | `claude-sonnet-5-5` | 기능별 모델. 기능은 `FLOORPLAN`, `PHOTO`, `SCREENSHOT`, `PARTS`, `PAGE`. 가격표에 있는 모델만 받는다 |
 | `HOME_RENDERER_AI_PRICE_FILE` | | ai 패키지의 가격표 | 가격표 JSON 파일(`version`, `source`, `models`). 공식 가격이 바뀌면 이 파일로 바꾼다 |
 | `HOME_RENDERER_AI_KRW_PER_USD` | | 없음 | 원화 참고 표시의 환율. 없으면 원화를 보이지 않는다 |
@@ -539,6 +540,7 @@ rm -rf /tmp/hr-drill
 5. 백업: 저장소의 `packages/server/ops-examples/com.home-renderer.backup.plist`에서 `USERNAME`과 node 경로를 바꿔 `~/Library/LaunchAgents/`에 두고 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.backup.plist`로 켠다. 매시 7분에 `ops.ts backup --env-file …`을 돌리고, 잠들어 놓친 차례는 깨어날 때 돌린다. 기록은 `shared/logs/backup.log`다. 끄기: `launchctl bootout gui/$(id -u)/com.home-renderer.backup`.
 6. 바깥 감시 신호(7장): 환경 파일에 `HOME_RENDERER_HEARTBEAT_URL=<감시 주소>`를 넣고, `packages/server/ops-examples/com.home-renderer.heartbeat.plist`에서 `USERNAME`과 node 경로를 바꿔 `~/Library/LaunchAgents/`에 둔 뒤 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.heartbeat.plist`로 켠다. 10분마다(그리고 켤 때 한 번) 돈다. 기록은 `shared/logs/heartbeat.log`이고 주소는 나오지 않는다. 끄기: `launchctl bootout gui/$(id -u)/com.home-renderer.heartbeat`. 컴퓨터가 잠들거나 꺼지면 신호가 끊겨 감시 서비스가 알린다. 그동안 바깥에서 서버에 닿지 못하므로 맞는 알림이다.
 7. 주의: 절전을 끈다. Cloudflare가 조용한 연결을 끊어도 서버가 10초마다 보내는 tick과 앱의 다시 연결이 이어 준다.
+8. AI 자격(선택): 집 컴퓨터 서버는 API 키 대신 `ant auth login` 로그인 자격을 쓸 수 있다. 서버를 돌리는 사용자로 직접 `ant auth login`을 한 뒤, 환경 파일에서 `ANTHROPIC_API_KEY`를 빼고 `HOME_RENDERER_AI_AUTH=sign-in`을 넣는다(3장 'AI(M4-3)'). 요금은 그 로그인 계정으로 난다. 월 상한과 허용 사용자(`HOME_RENDERER_AI_USERS`)는 키를 쓸 때와 같다. 로그인이 풀리거나 없으면 서버는 뜨지만 AI 작업이 실패하므로 다시 로그인한다. 이 설정은 Lightsail 같은 바깥 운영 서버에는 옮기지 않는다(macOS가 아니면 시작을 거절한다).
 
 ## 10. 사용자 승인이 필요한 단계
 

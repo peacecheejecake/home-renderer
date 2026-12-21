@@ -82,7 +82,7 @@ export function localPaths(env: Readonly<Record<string, string | undefined>>, ho
 
 /** 환경 파일에서 받는 이름. 그 밖의 이름(듣는 주소, 로그인 방식 등)은 무시해 로컬 실행의 안전 설정을 바꾸지 못하게 한다. */
 const ACCEPTED = new Set([
-  'ANTHROPIC_API_KEY', 'HOME_RENDERER_AI_USERS', 'HOME_RENDERER_AI_MONTHLY_USD', 'HOME_RENDERER_AI_USER_MONTHLY_USD',
+  'ANTHROPIC_API_KEY', 'HOME_RENDERER_AI_AUTH', 'HOME_RENDERER_AI_USERS', 'HOME_RENDERER_AI_MONTHLY_USD', 'HOME_RENDERER_AI_USER_MONTHLY_USD',
   'HOME_RENDERER_AI_PRICE_FILE', 'HOME_RENDERER_AI_KRW_PER_USD',
 ])
 const accepted = (name: string) => ACCEPTED.has(name) || /^HOME_RENDERER_AI_MODEL_[A-Z_]+$/.test(name)
@@ -115,7 +115,8 @@ export interface LocalPlan {
   readonly serverOrigin: string
   readonly serverEnv: Record<string, string>
   readonly appEnv: Record<string, string>
-  readonly ai: { readonly mode: 'on' | 'off' | 'fake'; readonly users: readonly string[] }
+  /** sign-in: 키 대신 `ant auth login` 로그인 자격(HOME_RENDERER_AI_AUTH=sign-in) */
+  readonly ai: { readonly mode: 'on' | 'sign-in' | 'off' | 'fake'; readonly users: readonly string[] }
   /** 환경 파일에 있었지만 받지 않은 이름(값은 담지 않는다) */
   readonly ignoredKeys: readonly string[]
 }
@@ -140,11 +141,16 @@ export function planLocal(input: LocalPlanInput): LocalPlan {
     else ignoredKeys.push(name)
   }
   const hasKey = Boolean(fromFile.ANTHROPIC_API_KEY?.trim())
+  // 키와 함께 적었거나 값이 틀리면 서버가 설정 오류로 멈추고 그 문장을 보인다. 여기서는 화면 표시만 정한다.
+  const signIn = fromFile.HOME_RENDERER_AI_AUTH?.trim() === 'sign-in'
   const users = (fromFile.HOME_RENDERER_AI_USERS ?? LOCAL_DEFAULT_USER).split(',').map((s) => s.trim()).filter(Boolean)
-  const mode = options.fakeAi ? 'fake' : hasKey ? 'on' : 'off'
-  // 가짜 AI에는 키를 넘기지 않는다(서버도 가짜일 때 키를 보지 않지만, 쓰지 않을 비밀값은 프로세스에 두지 않는다).
+  const mode = options.fakeAi ? 'fake' : signIn ? 'sign-in' : hasKey ? 'on' : 'off'
+  // 가짜 AI에는 키도 로그인 자격 설정도 넘기지 않는다(서버도 가짜일 때 보지 않지만, 쓰지 않을 자격은 프로세스에 두지 않는다).
   const aiEnv = { ...fromFile }
-  if (options.fakeAi) delete aiEnv.ANTHROPIC_API_KEY
+  if (options.fakeAi) {
+    delete aiEnv.ANTHROPIC_API_KEY
+    delete aiEnv.HOME_RENDERER_AI_AUTH
+  }
 
   const serverEnv: Record<string, string> = {
     ...base,
@@ -174,6 +180,7 @@ export function planLocal(input: LocalPlanInput): LocalPlan {
 /** 화면에 보일 AI 상태 한 줄. 키 값은 넣지 않는다 */
 export function describeAi(plan: LocalPlan, envFile: { path: string; found: boolean }): string {
   if (plan.ai.mode === 'fake') return 'AI: 가짜(바깥으로 요청하지 않음, 비용 없음). 데이터는 실제와 다른 폴더'
-  if (plan.ai.mode === 'off') return `AI: 꺼짐(${envFile.found ? '환경 파일에 ANTHROPIC_API_KEY가 없음' : `환경 파일 없음: ${envFile.path}`})`
+  if (plan.ai.mode === 'off') return `AI: 꺼짐(${envFile.found ? '환경 파일에 ANTHROPIC_API_KEY나 HOME_RENDERER_AI_AUTH=sign-in이 없음' : `환경 파일 없음: ${envFile.path}`})`
+  if (plan.ai.mode === 'sign-in') return `AI: 켜짐(실제 Claude API, 유료, ant auth login 로그인 자격). 쓸 수 있는 로그인 sub: ${plan.ai.users.join(', ')}`
   return `AI: 켜짐(실제 Claude API, 유료). 쓸 수 있는 로그인 sub: ${plan.ai.users.join(', ')}`
 }

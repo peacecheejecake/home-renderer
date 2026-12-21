@@ -9,7 +9,7 @@ import { button, choose, image, plan, planImage, saved, shot, side, storedHomes,
  * 이 기기의 집과 서버 집에서 각각 돈다. 시험 서버는 개발 설정의 가짜 AI(echoTransport)와 가짜 쇼핑몰(fakeShopFetcher)이라
  * 바깥으로 요청하지 않는다. 그림은 모두 코드로 만든 합성 이미지다(samples/를 쓰지 않는다).
  * 단계마다 화면이 아니라 저장된 장면(이 기기의 저장소 또는 서버 커밋)과 라이브러리를 읽어 확인한다.
- * 서버 전체 월 상한을 다른 시험과 함께 쓴다. ai.spec.ts가 처음 남은 금액($5.00)을 보므로 파일 이름이 그보다 뒤에 오게 했다.
+ * 서버 전체 월 상한을 다른 시험과 함께 쓴다. ai.spec.ts가 처음 남은 금액($10.00)을 보므로 파일 이름이 그보다 뒤에 오게 했다.
  */
 
 const dialog = (page: Page) => page.getByRole('dialog')

@@ -2,6 +2,8 @@
 // 검사를 통과한 결과나 구분되는 실패를 돌려준다. 실패해도 그때까지 쓴 토큰과 비용을 함께 돌려준다.
 
 import Anthropic from '@anthropic-ai/sdk'
+// 로그인 자격 오류 종류. SDK가 최상위에서 내보내지 않아 하위 경로로 가져온다(SDK를 올리면 자리를 확인한다).
+import { WorkloadIdentityError } from '@anthropic-ai/sdk/lib/credentials/types'
 import type { z } from 'zod'
 import type { AiErrorDetail, AiErrorKind, LimitReason } from './errors.ts'
 import { fitsImageLimits, fitImageSize, readImageInfo, type AiImageMediaType, type ImageSize } from './images.ts'
@@ -292,6 +294,13 @@ export function classifyError(error: unknown): Classified {
   }
   if (error instanceof Anthropic.APIConnectionError) {
     return { detail: { kind: 'network', message: 'Claude API에 연결하지 못했다' }, retryable: true, uncertainCost: false }
+  }
+  if (error instanceof Anthropic.CredentialsError || error instanceof WorkloadIdentityError) {
+    // 로그인 자격(auth: 'sign-in')을 쓰지 못하면 SDK가 메시지 요청을 만들기 전에 던진다. 프로필이 없으면 CredentialsError,
+    // 자격 파일이 없거나 깨졌거나 만료된 토큰의 갱신이 실패하면 WorkloadIdentityError(APIError가 아니다)다.
+    // 메시지는 보내지 않았으니 요금이 나지 않았다. '알 수 없는 오류'로 두면 예약한 최대 비용이 '비용 불확실'로 장부에 들어간다.
+    // 원래 메시지에는 자격 파일 경로가 들어갈 수 있어 고정 문장만 쓴다.
+    return { detail: { kind: 'auth', message: '로그인 자격을 찾지 못했다(ant auth login을 다시 한다)' }, retryable: false, uncertainCost: false }
   }
   if (error instanceof Anthropic.APIError) {
     const status = typeof error.status === 'number' ? error.status : undefined

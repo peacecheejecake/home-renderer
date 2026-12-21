@@ -55,7 +55,7 @@ describe('쓸 수 있는 사람(M4-3 기준 3)', () => {
     expect((await upload(f.writer)).status).toBe(403)
     expect((await f.anonymous.get('/api/ai/usage')).status).toBe(401)
     const usage = (await f.owner.get('/api/ai/usage')).data
-    expect(usage).toMatchObject({ status: 'ok', features: ['TEST_POINTS'], server: { limitUsd: 5 }, user: { limitUsd: 2 } })
+    expect(usage).toMatchObject({ status: 'ok', features: ['TEST_POINTS'], server: { limitUsd: 10 }, user: { limitUsd: 3 } })
     expect(usage.resetsAt).toBe(monthOf(t.h.clock.now).next)
   })
 
@@ -101,7 +101,7 @@ describe('공간 이미지 작업(M4-3 기준 1, 2, 6)', () => {
     const usage = (await f.owner.get('/api/ai/usage')).data
     expect(usage.user.usedUsd).toBe(job.costUsd)
     expect(usage.server.usedUsd).toBe(job.costUsd)
-    expect(usage.user.remainingUsd).toBeCloseTo(2 - job.costUsd, 6)
+    expect(usage.user.remainingUsd).toBeCloseTo(3 - job.costUsd, 6)
     // 목록에는 결과 본문이 없다.
     const list = (await f.owner.get('/api/ai/jobs')).data.jobs
     expect(list.map((j: { id: string }) => j.id)).toEqual([job.id])

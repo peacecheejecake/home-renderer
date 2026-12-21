@@ -15,6 +15,7 @@ import type { ScreenshotReading } from './scale.ts'
  * - 단위: 단위 표기가 분명한 값만 mm로 바꿔 제안한다. 단위가 없거나, 값이 종류에 비해 이상하거나(unusualLengths),
  *   장마다 다르게 읽혔으면 값을 채우지 않고 되묻는다(questions).
  * - 부분 치수(내부 칸 등)와 세 축이 아닌 치수는 참고 치수(references)로만 넣는다. 전체 치수로 쓰지 않는다.
+ * - 전체 치수인데 축을 모르는 값(상품 이름에만 적힌 크기 등)은 축을 짐작하지 않고 늘 되묻는다(UNKNOWN_AXIS, M4-1 뒤 사용자 결정).
  * - 치수 제안의 출처는 'ai'라 적용해도 '확인 필요'로 남는다.
  * - 이미지 속 글은 판매자·화면의 자료다. 지시문처럼 보여도 값으로만 쓰고, cleanLine으로 길이를 자르고 제어·방향 문자를 지운다.
  */
@@ -36,8 +37,10 @@ export interface DimensionQuestion {
    * NO_UNIT: 단위 표기가 없다. UNKNOWN_UNIT: 단위 표기는 있지만 모르는 단위다(선택지 없이 직접 넣는다).
    * UNUSUAL: 종류에 비해 너무 작거나 크다(단위를 잘못 읽었을 수 있다).
    * CONFLICT: 장마다 다른 값이다. INVALID: 1mm보다 작은 자리가 있거나 범위 밖이다.
+   * UNKNOWN_AXIS: 단위는 분명하지만 전체 치수의 축(너비·깊이·높이)을 알 수 없다. 답은 참고 치수로 넣고, 축은 사용자가 양식에서 정한다.
+   * 축도 모르고 단위도 불분명하면 단위 쪽 까닭(NO_UNIT 등)을 쓰고 문장에 축을 모른다고 덧붙인다.
    */
-  readonly reason: 'NO_UNIT' | 'UNKNOWN_UNIT' | 'UNUSUAL' | 'CONFLICT' | 'INVALID'
+  readonly reason: 'NO_UNIT' | 'UNKNOWN_UNIT' | 'UNUSUAL' | 'CONFLICT' | 'INVALID' | 'UNKNOWN_AXIS'
   readonly message: string
   /** 근거: 어느 장에서 어떤 글자를 읽었는지(정리한 글) */
   readonly readings: readonly { readonly image: number; readonly text: string }[]
@@ -406,14 +409,37 @@ function buildProduct(
   if (allOptions.length > 0) add('options', allOptions.slice(0, LIBRARY_LIMITS.options), confidence)
 
   // 참고 치수: 단위가 분명한 것만 넣고 나머지는 되묻는다.
+  // 전체 치수인데 축이 other인 값은 단위가 분명해도 되묻는다. 상품 이름에만 적힌 크기처럼 어느 축인지 모르는 값을
+  // 너비 등으로 짐작하면 틀린 값이 조용히 들어갈 수 있어서다(M4-1 실측의 bali3·aslan, 사용자 결정 '항상 되묻기').
   const references: Reference[] = []
   const referenceReads: Read[] = []
+  /** 같은 이름·같은 값의 축 질문은 하나로 모으고 근거만 더한다(같은 크기를 여러 장에서 읽은 경우) */
+  const axisQuestions = new Map<string, { index: number; reads: Read[] }>()
   referenceDims.forEach((d, i) => {
     const read = toRead(d)
     if (!read) return
     const axis = (axes as readonly string[]).includes(d.axis) ? axisNames[d.axis as Axis] : undefined
     const label = clean(d.label) ?? axis ?? (read.text || '참고 치수')
     const refName = d.option === null ? label : cut(`${clean(d.option) ?? ''} ${label}`.trim(), LIBRARY_LIMITS.text)
+    const unknownAxis = d.scope === 'overall' && d.axis === 'other'
+    if (unknownAxis && read.resolved.kind === 'ok') {
+      const mm = read.resolved.mm
+      const same = axisQuestions.get(JSON.stringify([refName, mm]))
+      if (same) {
+        same.reads.push(read)
+        const q = questions[same.index]!
+        questions[same.index] = { ...q, readings: evidence(same.reads), confidence: maxConfidence(same.reads) }
+        return
+      }
+      axisQuestions.set(JSON.stringify([refName, mm]), { index: questions.length, reads: [read] })
+      questions.push({
+        id: `reference.${i}`, target: { kind: 'reference', name: refName }, reason: 'UNKNOWN_AXIS',
+        readings: evidence([read]), confidence: read.confidence,
+        message: `'${refName}' ${mmLabel(mm)}가 너비·깊이·높이 중 어느 축인지 알 수 없습니다. 값이 맞으면 골라 참고 치수로 넣고, 축을 알면 양식의 그 칸에 직접 넣어 주세요`,
+        ...choicesOf([{ mm }], undefined, category),
+      })
+      return
+    }
     if (read.resolved.kind === 'ok') {
       const mm = read.resolved.mm
       if (!references.some((r) => r.name === refName && r.mm === mm)) {
@@ -427,7 +453,8 @@ function buildProduct(
     questions.push({
       id: `reference.${i}`, target: { kind: 'reference', name: refName }, reason: resolved.kind,
       readings: evidence([read]), confidence: read.confidence,
-      message: questionMessage(resolved.kind, `참고 치수 '${refName}'`, resolved.kind === 'UNKNOWN_UNIT' ? resolved.unit : undefined, options.choices),
+      message: questionMessage(resolved.kind, `참고 치수 '${refName}'`, resolved.kind === 'UNKNOWN_UNIT' ? resolved.unit : undefined, options.choices)
+        + (unknownAxis ? '. 어느 축(너비·깊이·높이)인지도 알 수 없어 답은 참고 치수로 넣습니다. 축을 알면 양식의 그 칸에 직접 넣어 주세요' : ''),
       ...options,
     })
   })

@@ -1,4 +1,5 @@
 // 공식 SDK로 만든 실제 전송을, 주입한 fetch로 시험한다. 바깥으로 나가는 요청은 없다.
+import Anthropic from '@anthropic-ai/sdk'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -240,7 +241,7 @@ function fakeProfile(baseUrl?: string, expired = false): string {
   return dir
 }
 
-describe('로그인 프로필 전송(실측 도구 전용)', () => {
+describe('로그인 프로필 전송(실측 도구, 로컬·집 컴퓨터 서버)', () => {
   const dirs: string[] = []
   afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
 
@@ -322,8 +323,33 @@ describe('로그인 프로필 전송(실측 도구 전용)', () => {
     const { fetch, seen } = fakeFetch([])
     const transport = createAnthropicTransport({ apiKey: null, auth: 'sign-in', fetch })!
     const thrown = await transport.countTokens({ model: 'claude-sonnet-5-5', messages: [{ role: 'user', content: 'x' }] }, { signal: new AbortController().signal, timeoutMs: 1000 }).catch((e: unknown) => e)
-    expect(thrown).toBeInstanceOf(Error)
+    // 실행 함수가 '보내지 않은 실패'로 나누는 오류 종류다(run.ts classifyError).
+    expect(thrown).toBeInstanceOf(Anthropic.CredentialsError)
     expect(seen).toEqual([])
+  })
+
+  it('로그인이 풀린 실패(만료 토큰 갱신 실패, 자격 파일 없음)는 메시지를 보내지 않았으므로 auth이고 비용이 확실하다', async () => {
+    const run = async (fetchResponses: Array<() => Response>) => {
+      const { fetch, seen } = fakeFetch(fetchResponses)
+      const transport = createAnthropicTransport({ apiKey: undefined, auth: 'sign-in', fetch })!
+      const runner = createAiRunner({ transport, prices: DEFAULT_PRICE_TABLE, sleep: instantSleep([]) })
+      return { result: await runner.run(pointRequest(), { model: 'claude-sonnet-5-5' }), seen }
+    }
+    // 만료된 토큰의 갱신이 400(invalid_grant)으로 실패한다.
+    signInEnv(undefined, true)
+    const expired = await run([() => new Response('{"error":"invalid_grant"}', { status: 400, headers: { 'content-type': 'application/json' } })])
+    // 프로필 설정은 있는데 자격 파일이 없다.
+    const dir = signInEnv()
+    rmSync(join(dir, 'credentials', 'default.json'))
+    const missing = await run([])
+    for (const { result } of [expired, missing]) {
+      expect(result.ok ? 'ok' : result.error).toEqual({ kind: 'auth', message: '로그인 자격을 찾지 못했다(ant auth login을 다시 한다)' })
+      expect(result.uncertainCost).toBe(false)
+      expect(result.costMicroUsd).toBe(0)
+      expect(inspect(result, { depth: 20, showHidden: true })).not.toMatch(/REFRESHSECRET|SIGNINTOKEN/)
+    }
+    expect(expired.seen.map((r) => r.url)).toEqual(['https://api.anthropic.com/v1/oauth/token'])
+    expect(missing.seen).toEqual([])
   })
 
   it('오류와 전송 객체에 토큰이 드러나지 않는다', async () => {

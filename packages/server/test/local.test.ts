@@ -128,6 +128,20 @@ describe('로컬 실사용 실행: 서버와 앱 설정', () => {
     expect(JSON.stringify(p.serverEnv)).not.toContain(KEY)
   })
 
+  it('환경 파일의 HOME_RENDERER_AI_AUTH=sign-in은 로그인 자격으로 켜고, 셸의 ANTHROPIC_* 값은 여전히 넘기지 않는다', () => {
+    const p = plan({ env: { PATH: '/bin', ANTHROPIC_BASE_URL: 'http://x', ANTHROPIC_API_KEY: 'shell-key' }, envFile: { HOME_RENDERER_AI_AUTH: 'sign-in' } })
+    expect(p.ai.mode).toBe('sign-in')
+    expect(p.serverEnv.HOME_RENDERER_AI_AUTH).toBe('sign-in')
+    expect(p.serverEnv.ANTHROPIC_API_KEY).toBeUndefined()
+    expect(p.serverEnv.ANTHROPIC_BASE_URL).toBeUndefined()
+    expect(describeAi(p, { path: paths.envFile, found: true })).toContain('ant auth login')
+    // 서버가 같은 값을 로그인 자격으로 읽는다(로컬 실행은 macOS 전용).
+    expect(loadAiConfig(p.serverEnv, undefined, 'darwin')).toMatchObject({ auth: 'sign-in', apiKey: null, users: ['dev-user'] })
+    // 가짜 AI에는 로그인 자격 설정도 넘기지 않는다.
+    const fake = plan({ options: options({ fakeAi: true }), envFile: { HOME_RENDERER_AI_AUTH: 'sign-in' } })
+    expect(fake.serverEnv.HOME_RENDERER_AI_AUTH).toBeUndefined()
+  })
+
   it('--lan은 앱 주소만 이 컴퓨터의 주소로 바꾸고 서버는 루프백 그대로다', () => {
     const p = plan({ options: options({ lan: true }), lanAddress: '192.168.0.10' })
     expect(p.appOrigin).toBe('http://192.168.0.10:5370')

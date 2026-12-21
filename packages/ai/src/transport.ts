@@ -38,9 +38,10 @@ export interface AnthropicTransportOptions {
   /** 서버 환경 파일의 ANTHROPIC_API_KEY. 비었으면 전송을 만들지 않는다. auth가 'sign-in'이면 주지 않는다 */
   readonly apiKey: string | null | undefined
   /**
-   * 자격을 고르는 방법. 기본 'api-key'(서버가 쓰는 유일한 방법)는 apiKey만 쓴다.
-   * 'sign-in'은 M4-1 실측 도구 전용이다. 키 대신 SDK가 `ant auth login` 프로필(ANTHROPIC_PROFILE 또는 활성 프로필)에서
-   * 자격을 찾게 하고, 환경 변수의 키·토큰은 읽지 않는다. ANTHROPIC_BASE_URL이 있으면 거절한다. 서버는 이 값을 쓰지 않는다.
+   * 자격을 고르는 방법. 기본 'api-key'는 apiKey만 쓴다.
+   * 'sign-in'은 M4-1 실측 도구와, 서버에서 HOME_RENDERER_AI_AUTH=sign-in으로 켠 경우(로컬·집 컴퓨터 서버 전용)가 쓴다.
+   * 키 대신 SDK가 `ant auth login` 프로필(ANTHROPIC_PROFILE 또는 활성 프로필)에서 자격을 찾게 하고,
+   * 환경 변수의 키·토큰은 읽지 않는다. ANTHROPIC_BASE_URL이 있으면 거절한다.
    */
   readonly auth?: 'api-key' | 'sign-in'
   /** 시험에서 주입한다. 없으면 전역 fetch */
@@ -58,7 +59,7 @@ const silentLogger = { debug() {}, info() {}, warn() {}, error() {} }
  * SDK는 키를 주지 않으면 환경 변수나 `ant auth login` 프로필을 찾아 쓰므로, 키를 명시하고
  * 다른 자격(authToken)과 주소 환경 변수(ANTHROPIC_BASE_URL)를 막는다. 서버에 다른 자격이 있어도
  * 이 앱의 비용 장부 밖에서 쓰이지 않게 하려는 것이다.
- * auth: 'sign-in'(실측 도구 전용)은 키 대신 로그인 프로필을 쓰고 항상 전송을 돌려준다. 프로필이 없으면 첫 요청이 실패한다.
+ * auth: 'sign-in'(실측 도구, 로컬·집 컴퓨터 서버)은 키 대신 로그인 프로필을 쓰고 항상 전송을 돌려준다. 프로필이 없으면 첫 요청이 실패한다.
  */
 export function createAnthropicTransport(options: AnthropicTransportOptions): AiTransport | null {
   // 주소를 명시하면 SDK는 ANTHROPIC_BASE_URL도 프로필의 base_url도 따르지 않는다.

@@ -27,7 +27,7 @@ import { loadOpsConfig } from './ops/config.ts'
 import { DiskGuard } from './ops/disk.ts'
 import { logAlertSink, OpsMonitor } from './ops/status.ts'
 import { createAnthropicTransport } from '@home-renderer/ai'
-import { AiFeatureRegistry, aiRoutes, AiService, createDiskAiInputFiles, loadAiConfig, SERVER_AI_FEATURES } from './ai/index.ts'
+import { AiFeatureRegistry, aiRoutes, AiService, aiState, aiTransportOptions, createDiskAiInputFiles, loadAiConfig, SERVER_AI_FEATURES } from './ai/index.ts'
 import { createSafeFetcher, loadProductImportConfig, ProductImportService, productImportRoutes } from './fetch/index.ts'
 
 /** 서버 실행: `pnpm --filter @home-renderer/server start`(운영 설정) 또는 `dev`(가짜 로그인). 설정은 환경 변수로만 받는다. */
@@ -93,13 +93,14 @@ const sharing = new SharingService({ db: store.db })
 const agents = createAgentService({ db: store.db, accounts: store, rooms, memos, publicOrigin: config.publicOrigin, trustProxy: config.trustProxy, log })
 // 서버 AI 작업(M4-3). 키가 없으면 AI 경로만 AI_DISABLED이고 나머지는 그대로다. 키는 전송 안에만 두고 기록하지 않는다.
 // 이 기기의 집에서 올린 분석 입력은 이미지 폴더 아래 ai-inputs에 잠시 두며 백업하지 않는다.
+// HOME_RENDERER_AI_AUTH=sign-in(로컬·집 컴퓨터 서버 전용)이면 키 대신 `ant auth login` 로그인 자격을 쓴다. 프로필이 없으면 서버는 뜨고 첫 AI 요청이 실패한다.
 // 개발 설정에서 HOME_RENDERER_AI_FAKE=1이면 바깥으로 요청하지 않는 가짜 전송과 시험 기능을 쓴다(앱 브라우저 시험, M4-5). 키는 보지 않는다.
 const fakeAi = config.env === 'development' && process.env.HOME_RENDERER_AI_FAKE === '1' ? await import('./ai/testing.ts') : null
 const ai = new AiService({
   db: store.db, accounts: store, images: storage.images, inputs: createDiskAiInputFiles(join(imageConfig.dir, 'ai-inputs')),
   config: aiConfig, loginProvider: config.login.provider,
   features: new AiFeatureRegistry(fakeAi ? [...SERVER_AI_FEATURES, ...fakeAi.TEST_AI_FEATURES] : SERVER_AI_FEATURES),
-  transport: fakeAi ? fakeAi.echoTransport() : createAnthropicTransport({ apiKey: aiConfig.apiKey }), log,
+  transport: fakeAi ? fakeAi.echoTransport() : createAnthropicTransport(aiTransportOptions(aiConfig)), log,
 })
 // 상품 주소 가져오기(M4-12). 기본은 꺼짐이다. 켜면 서버가 사용자가 준 바깥 주소에 직접 연결한다(SSRF 방어는 fetch/).
 // 개발 설정에서 HOME_RENDERER_PRODUCT_IMPORT_FAKE=1이면 어디에도 연결하지 않는 가짜 쇼핑몰을 쓴다(앱 브라우저 시험, M4-12b).
@@ -169,7 +170,8 @@ const warning = proxyWarning(config)
 if (warning) log('config.warning', { message: warning })
 const appLoginWarning = webviewWarning(config)
 if (appLoginWarning) log('config.warning', { message: appLoginWarning })
-log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release, ai: fakeAi ? 'fake' : aiConfig.apiKey ? 'on' : 'off', productImport: importConfig.enabled ? 'on' : 'off', fetchDeny: importConfig.deny.entries.length })
+if (!fakeAi && aiConfig.auth === 'sign-in') log('config.warning', { message: "AI가 'ant auth login' 로그인 자격으로 요청한다. 로컬·집 컴퓨터 서버 전용이며, 바깥 운영 서버는 ANTHROPIC_API_KEY를 쓴다" })
+log('server.listening', { host: address.address, port: address.port, env: config.env, login: config.login.provider, release, ai: fakeAi ? 'fake' : aiState(aiConfig), productImport: importConfig.enabled ? 'on' : 'off', fetchDeny: importConfig.deny.entries.length })
 
 let stopping = false
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

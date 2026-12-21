@@ -255,6 +255,15 @@ describe('실행: 재시도는 정해진 오류에만, 최대 횟수 안에서',
     expect(waits).toEqual([])
   })
 
+  it('로그인 자격을 찾지 못한 실패는 보내기 전이라 다시 보내지 않고 비용도 확실하다(auth)', async () => {
+    const { runner, transport } = setup([new Anthropic.CredentialsError('Could not resolve authentication method.'), fakeMessage({ body: good })])
+    const result = await runner.run(pointRequest(), { model: MODEL })
+    expect(result.ok ? 'ok' : result.error).toMatchObject({ kind: 'auth', message: '로그인 자격을 찾지 못했다(ant auth login을 다시 한다)' })
+    expect(result.uncertainCost).toBe(false)
+    expect(result.costMicroUsd).toBe(0)
+    expect(transport.sent).toHaveLength(1)
+  })
+
   it('스트림 중 오류 이벤트는 error.type으로 나누고, 요금이 났을 수 있어 다시 보내지 않는다', async () => {
     const streamError = new Anthropic.APIError(undefined, { type: 'error', error: { type: 'overloaded_error', message: 'x' } }, 'x', undefined)
     const { runner, transport } = setup([streamError, fakeMessage({ body: good })])
