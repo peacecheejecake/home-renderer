@@ -70,16 +70,20 @@ export function pairScenes(): { before: Scene; after: Scene } {
 const backup = async (title: string, scene: Scene) =>
   Buffer.from(await (await createBackup({ title, scene }, async () => undefined)).file.arrayBuffer())
 
+/** 장면 하나를 백업 파일로 이 기기에 불러와 연다. 집 목록 화면에서 부른다. 요소 id가 그대로 남는다. */
+export async function importHome(page: Page, title: string, scene: Scene) {
+  await choose(page, () => button(page, '백업 파일 불러오기').click(), { name: 'home.homebackup', mimeType: '', buffer: await backup(title, scene) })
+  await saved(page)
+  await expect(page.getByLabel('집 이름')).toHaveValue(title)
+}
+
 /** 두 집을 백업 파일로 불러오고 이후 집을 연 채로 둔다. 첫 화면에서 시작한다. */
 export async function openPairHomes(page: Page, names = { before: '나란히 이전', after: '나란히 이후' }) {
   const { before, after } = pairScenes()
   await page.goto('/')
-  await choose(page, () => button(page, '백업 파일 불러오기').click(), { name: 'a.homebackup', mimeType: '', buffer: await backup(names.before, before) })
-  await saved(page)
+  await importHome(page, names.before, before)
   await button(page, '내 집 목록으로').click()
-  await choose(page, () => button(page, '백업 파일 불러오기').click(), { name: 'b.homebackup', mimeType: '', buffer: await backup(names.after, after) })
-  await saved(page)
-  await expect(page.getByLabel('집 이름')).toHaveValue(names.after)
+  await importHome(page, names.after, after)
 }
 
 /** 열린 집에서 다른 집과 비교를 연다(이전: 고른 집, 이후: 열린 집). */
