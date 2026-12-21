@@ -1,0 +1,75 @@
+# 다른 컴퓨터로 이어받기
+
+작성 2026-12-22. 다른 컴퓨터의 Claude Code(또는 Codex)가 이 저장소만 보고 작업을 이어갈 수 있게 지금 상태와 남은 일을 적는다. 이전 대화 맥락은 넘어가지 않으므로 새 세션은 이 문서부터 읽는다.
+
+## 1. 새 컴퓨터 준비
+
+1. 저장소 받기: `git clone https://github.com/peacecheejecake/home-renderer.git`
+2. Node 24(`.nvmrc`)와 pnpm을 준비하고 `pnpm install --frozen-lockfile`.
+3. 확인: `pnpm typecheck && pnpm test`(모두 종료 코드 0이어야 한다).
+4. 브라우저 시험이 필요하면 `pnpm exec playwright install chromium webkit`. WebKit 경로가 다르면 `WEBKIT_PATH`를 맞춘다.
+5. git에 없는 것(직접 옮긴다. 외부 서비스로 보내지 않는다):
+   - `samples/`(약 100MB, 개인 사진과 지인 정보, M4-1 실측 자료 `samples/m4-1/`). 필요할 때만 USB나 AirDrop 등으로 옮긴다.
+   - `~/.secrets/home-renderer/local.env`(권한 600). AI를 쓰려면 키 대신 `HOME_RENDERER_AI_AUTH=sign-in` 한 줄이면 되고, 그 컴퓨터에서 사용자가 `ant auth login`을 직접 한다. macOS가 아니면 로그인 자격은 켜지지 않는다(설계상 막음, [로컬 실사용](local-use.md) 7장).
+   - 로컬 실사용 데이터 `~/Library/Application Support/home-renderer-local`(옮기지 않아도 된다).
+6. 로컬 실행: `pnpm local` → http://localhost:5370 (서버 5371).
+
+## 2. 작업 방식
+
+`AGENTS.md`, `CLAUDE.md`, [구현 규칙](implementation-rules.md)을 그대로 따른다. 요약:
+
+- main thread는 orchestrator다. 코드는 구현 subagent가 쓰고, 구현을 모르는 리뷰어 subagent가 통과시켜야 끝난다. 둘은 SendMessage로 직접 주고받는다.
+- 병렬 task는 `.worktrees/<task>`에 worktree를 만들어 한다(`git worktree add .worktrees/<task> -b <task>` 뒤 `pnpm install --frozen-lockfile`).
+- 통합 순서: task worktree에서 커밋 → `git rebase main` → `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm test`, 관련 브라우저 시험(app은 `packages/app`에서 `PORT=5356`) → main에 fast-forward → worktree와 브랜치 삭제. 이전 컴퓨터는 `.worktrees/t7`(브랜치 `t7-app`)을 거쳐 합쳤지만 새 컴퓨터에서는 main에 바로 합쳐도 된다.
+- 시험 포트: 5340~5359는 task 시험용, 5370·5371은 `pnpm local`.
+- 커밋 메시지는 한국어. 원격 push, 유료 호출, samples 열기·전송, Apple 계정 사용, Lightsail·R2, 집 PC에서 상품 가져오기 켜기는 할 때마다 사용자 승인을 받는다.
+
+subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
+
+## 3. 지금 상태(main `be3a83d` 이후)
+
+- M1~M3 완료. M3-17은 로컬 부분만 완료(집 PC 공개 시험은 도메인 준비 중, Lightsail 배포는 승인 대기).
+- M4: M4-13 1번을 뺀 모든 task 완료. M4-1 실측 보고서는 [plans/m4-1-report.md](plans/m4-1-report.md), 그 뒤 결정은 [M4 계획](plans/m4.md) 8장 'M4-1 결과와 그 뒤 결정'.
+- M5: M5-1~M5-10, M5-12, M5-13 완료. 남은 것은 M5-11(선택), M5-14, M5-15.
+- 작업표는 [tasks.md](tasks.md)의 'M4 자동화, M5 비교·병합·앱' 표가 최신이다.
+
+## 4. 남은 일
+
+1. **M4-13 1번(사용자 참여 중).** `pnpm local`(AI 켬)에서 같은 평면도 1장을 수동 입력과 AI 초안 수정으로 각각 시간을 재고, 가구 3개(수동 대 스크린샷 등록)와 방 2개(수동 대 사진 색 제안)도 잰다. 결과를 m4.md M4-13 결과와 tasks.md 묶음 7에 적는다. 초안 수정이 수동보다 느리면 평면도는 축소안(벽은 수동, 축척·가려진 치수·방 이름·문·창·설비만 제안)으로 바꾸는 task를 만든다. 승인받은 유료 비용은 약 $0.5.
+2. **부품 '알아볼 만함' 평가(사용자 몫).** `samples/m4-1/review/`의 6개를 1~3점으로 `ratings.json`에 넣으면 `prototypes/m4-1`로 무료 재채점한다.
+3. **M5-14 Capacitor 웹뷰 껍데기.** 사용자에게 유료 Apple Developer 계정이 있다. 계정을 쓰는 일마다 승인받는다. 이전 컴퓨터의 시뮬레이터는 지웠다.
+4. **M5-15 실제 기기 시험.** 승인 필요.
+5. **M5-11(선택).**
+6. **집 PC 공개 시험·배포.** 도메인 필요. Lightsail·R2는 승인 필요.
+7. **넘겨받은 작은 일:**
+   - M5-8 되돌리기(replace) 경로의 알림 문구 "다른 사람이 이 집을 되돌립니다"는 프로토콜 변경이 필요하다.
+   - 단위 없는 옵션 치수에 furniture `drafts.ts`가 되묻지 않는다.
+   - dividers 기준 0.5.
+   - 축을 모르는 치수의 답은 참고 치수로만 들어간다(축 선택 화면 없음, 2026-12-21 사용자가 그대로 두기로 함).
+   - 실제 기록 응답에서 모델은 낙서·덧쓴 치수를 읽지 않았다. 틀린 치수 알림·가짜 설비 경우는 손으로 만든 응답 시험이 맡는다.
+
+## 5. 사용자 확정 결정(되묻지 않는다)
+
+- 병합: 묶음은 필드 단위로 합치고, 새 구조 문제(OPEN_END, ZERO_LENGTH, OVERLAPPING_LINES, OPENING_OUTSIDE_WALL, OPENINGS_OVERLAP)가 생기면 묶음 전체를 충돌로 본다. 충돌에는 기본 쪽이 없고 고르지 않으면 병합할 수 없다('모두 main/브랜치 쪽' 버튼 있음). 삭제 충돌은 기본 '남기기'.
+- AI 기본 모델 `claude-sonnet-5-5`. 월 상한 사람마다 $3, 서버 전체 $10. 평면도 벽 초안은 유지하고 M4-13 1번으로 확인. 조각·화소 다듬기는 넣지 않음. 축을 모르는 치수는 늘 되묻기.
+- 서버 자격: 운영 서버는 `ANTHROPIC_API_KEY`, 로컬·집 PC(macOS)만 `HOME_RENDERER_AI_AUTH=sign-in` 허용.
+
+## 부록. subagent 공통 지시
+
+### 구현자
+
+- 작업 폴더 안에서만 작업한다. 본체와 다른 `.worktrees/*`는 건드리지 않는다. 커밋하지 않는다(main thread가 한다).
+- 먼저 읽기: AGENTS.md, docs/implementation-rules.md, docs/requirements.md(관련 ID와 5장), docs/tasks.md, docs/plans/README.md, 맡은 task의 계획 본문(완료 기준).
+- 계획이 실제 코드와 맞지 않으면 코드에 맞춰 판단한다. 요구사항이나 확정한 결정과 다르게 해야 하면 임의로 정하지 말고 최종 보고에 적는다.
+- 사용자의 평소 브라우저는 쓰지 않는다. samples/는 열지 않는다. 외부 서비스로 코드·데이터를 보내지 않는다. 자기가 띄운 프로그램만 끈다.
+- 검사: `pnpm typecheck`, `pnpm test`(종료 코드), 영향받는 모듈의 브라우저 시험.
+- 리뷰: 구현과 검사가 끝나면 리뷰어에게 SendMessage로 바뀐 파일과 검사 결과를 알리고 리뷰를 요청한다. 조치할 지적이 없을 때까지 고치고 같은 리뷰어에게 재리뷰를 요청한다. 리뷰가 끝나기 전에 최종 보고하지 않는다.
+- 최종 보고(한국어, 원문자 숫자 금지): 바뀐 파일, 공개 타입·함수, 검사 결과(개수), 리뷰 회차와 판정, 남은 지적, 계획과 달라진 점, main thread 확인이 필요한 점.
+
+### 리뷰어
+
+- 구현 과정을 모르는 리뷰어다. 작업 폴더는 읽고 시험만 돌린다. 파일을 고치지 않는다.
+- 먼저 읽기: 구현자와 같다.
+- 요청이 오면 `git status`, `git diff main`을 직접 읽고 판단한다. 구현자 설명을 그대로 믿지 않는다. 완료 기준마다 시험이 있는지, 시험이 실제로 잡는지(임시로 로직을 망가뜨려 보고 되돌린다) 본다.
+- 데모 서버는 구현자 포트 +10을 쓰고 자기가 띄운 것만 끈다.
+- 판정은 implementation-rules.md 형식(통과 / 조치 필요, 지적마다 심각도)으로 구현자에게 SendMessage로 보낸다. 요구사항과 다르게 해야 할 것은 main thread 확인 사항으로 따로 적는다.
