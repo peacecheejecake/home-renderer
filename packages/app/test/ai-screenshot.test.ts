@@ -1,12 +1,12 @@
 import {
-  createItem, defaultScreenshotAssignment, groupScreenshots, moveScreenshot, scaleScreenshotResponse,
-  type DimensionReading, type LibrarySuggestionDraft, type ScreenshotProduct, type ScreenshotResponse,
+  createItem, defaultScreenshotAssignment, groupScreenshots, moveScreenshot, pageTextProduct, scaleScreenshotResponse,
+  type DimensionQuestion, type DimensionReading, type LibrarySuggestionDraft, type ScreenshotProduct, type ScreenshotResponse,
 } from '@home-renderer/furniture'
 import { blankItem, formItem } from '@home-renderer/furniture/ui'
 import { describe, expect, it } from 'vitest'
 import { AI_FEATURE_VIEWS } from '../src/state/ai/features.ts'
 import {
-  MIN_KEPT, SCREENSHOT_FEATURE, answeredProduct, defaultCrop, formSuggestions, normalizeCrop, productOutput, questionKey, shotOutput, statusBarHeight,
+  MIN_KEPT, SCREENSHOT_FEATURE, answerQuestions, answeredProduct, changeAnswer, defaultCrop, formSuggestions, normalizeCrop, productOutput, questionKey, shotOutput, statusBarHeight,
 } from '../src/state/ai/screenshot.ts'
 
 describe('스크린샷 자르기(M4-10b)', () => {
@@ -132,5 +132,166 @@ describe('되묻기 답의 열쇠', () => {
     expect(applied.questions.map((q) => q.id)).toEqual(['size.depth', 'reference.0'])
     expect(applied.drafts.find((d) => d.field === 'size.depth')).toBeUndefined()
     expect(references(applied)).toEqual([{ name: '팔걸이 높이', mm: 600 }])
+  })
+})
+
+describe('옵션 값 치수의 되묻기(4a55fb9 뒤 app 후속)', () => {
+  const PHONE = { width: 1170, height: 2532 }
+  const dim = (d: Partial<DimensionReading> & Pick<DimensionReading, 'axis'>): DimensionReading => ({
+    image: 0, text: '', value: null, unit: null, scope: 'overall', label: null, option: null, confidence: 0.9, ...d,
+  })
+  /**
+   * 색상 회색·베이지 소파. 회색 깊이는 90mm로, 베이지 깊이는 단위 없이 90으로 읽혔다(되묻는다).
+   * 베이지를 90mm로 답하면 두 값이 같아져 보통 깊이 90mm가 되고, 소파로는 너무 작아 '이상한 값' 질문이 새로 생긴다.
+   * 900mm로 답하면 값이 달라 깊이 치수 목록 옵션이 된다. extra로 치수를 더한다.
+   */
+  const productOf = (extra: DimensionReading[] = []): ScreenshotProduct => {
+    const response: ScreenshotResponse = {
+      screenshots: [{ image: 0, product: 'p', box: null }],
+      products: [{
+        key: 'p', name: '시험 소파', category: 'sofa', brand: null, price: null, color: null, confidence: 0.8,
+        options: [{ name: '색상', values: ['회색', '베이지'] }],
+        dimensions: [
+          dim({ axis: 'width', value: 200, unit: 'cm', text: 'W 200cm' }),
+          dim({ axis: 'depth', value: 90, unit: 'mm', option: '회색', text: '회색 D 90mm' }),
+          dim({ axis: 'depth', value: 90, option: '베이지', text: '베이지 D 90' }),
+          ...extra,
+        ],
+      }],
+    }
+    const reading = scaleScreenshotResponse(response, [{ sent: PHONE, original: PHONE }])
+    return groupScreenshots(reading, { assignment: defaultScreenshotAssignment(reading) }).products[0]!
+  }
+  const keyOf = (product: ScreenshotProduct, id: string, answers: ReadonlyMap<string, number> = new Map()) =>
+    answerQuestions(product, answers).questions.find((s) => s.question.id === id)!.key
+  const shown = (product: ScreenshotProduct, answers: ReadonlyMap<string, number>) =>
+    answerQuestions(product, answers).questions.map((s) => [s.question.id, s.question.reason, s.answer])
+  const draft = (product: ScreenshotProduct, field: string) => product.drafts.find((d) => d.field === field)?.value
+
+  it('옵션 답으로 새로 생긴 질문이 보이고, 답한 옵션 질문은 답과 함께 남으며, 새 질문에 답하면 그 축 초안이 생긴다', () => {
+    const base = productOf()
+    expect(base.questions.map((q) => q.id)).toEqual(['option.0.1.depth'])
+    const option = keyOf(base, 'option.0.1.depth')
+    let answers = changeAnswer(base, new Map(), option, 90)
+    // 새 질문(보통 깊이의 이상한 값)은 그것을 만든 옵션 질문 바로 뒤에 보인다.
+    expect(shown(base, answers)).toEqual([['option.0.1.depth', 'NO_UNIT', 90], ['size.depth', 'UNUSUAL', undefined]])
+    expect(draft(answerQuestions(base, answers).product, 'size.depth')).toBeUndefined()
+    answers = changeAnswer(base, answers, keyOf(base, 'size.depth', answers), 900)
+    expect(shown(base, answers)).toEqual([['option.0.1.depth', 'NO_UNIT', 90], ['size.depth', 'UNUSUAL', 900]])
+    const done = answerQuestions(base, answers).product
+    expect(done.questions).toEqual([])
+    expect(draft(done, 'size.depth')).toEqual({ mm: 900, estimated: false })
+    expect(answeredProduct(base, answers).drafts).toEqual(done.drafts)
+  })
+
+  it('옵션 답을 되돌리거나 바꿔 새 질문이 사라지면 그 질문의 답도 지워져, 같은 질문이 다시 생겨도 답하지 않은 것으로 보인다', () => {
+    const base = productOf()
+    const option = keyOf(base, 'option.0.1.depth')
+    const first = changeAnswer(base, new Map(), option, 90)
+    const unusual = keyOf(base, 'size.depth', first)
+    const both = changeAnswer(base, first, unusual, 900)
+    // 되돌리기('답 바꾸기')
+    const reverted = changeAnswer(base, both, option, null)
+    expect([...reverted.keys()]).toEqual([])
+    expect(shown(base, reverted)).toEqual([['option.0.1.depth', 'NO_UNIT', undefined]])
+    expect(draft(answerQuestions(base, reverted).product, 'size.depth')).toBeUndefined()
+    // 다른 값으로 바꾸면 새 질문 없이 깊이 치수 목록 옵션이 된다. 앞 답(900)은 어디에도 들어가지 않는다.
+    const changed = changeAnswer(base, both, option, 900)
+    expect([...changed.entries()]).toEqual([[option, 900]])
+    const product = answerQuestions(base, changed).product
+    expect(shown(base, changed)).toEqual([['option.0.1.depth', 'NO_UNIT', 900]])
+    expect(draft(product, 'size.depth')).toBeUndefined()
+    expect(draft(product, 'options')).toMatchObject([{ type: 'dimension', axis: 'depth', values: [90, 900] }])
+    // 다시 90으로 답하면 새 질문은 답하지 않은 상태로 다시 묻는다.
+    expect(shown(base, changeAnswer(base, changed, option, 90))).toEqual([['option.0.1.depth', 'NO_UNIT', 90], ['size.depth', 'UNUSUAL', undefined]])
+  })
+
+  it('옵션 답으로 사라진 보통 치수 질문은 보이지 않고, 그 답은 다른 질문에 들어가지 않는다', () => {
+    // 옵션 없는 깊이 'D 9'(단위 없음)도 있다. 옵션 답이 900이면 깊이는 옵션이 정해 보통 깊이 질문이 없어진다.
+    const base = productOf([dim({ axis: 'depth', value: 9, text: 'D 9' })])
+    expect(base.questions.map((q) => q.id)).toEqual(['size.depth', 'option.0.1.depth'])
+    const plain = keyOf(base, 'size.depth')
+    const option = keyOf(base, 'option.0.1.depth')
+    // 보통 깊이를 먼저 답하고 옵션에 답해도 옵션 답이 먼저 들어가 결과가 같다.
+    const answers = changeAnswer(base, changeAnswer(base, new Map(), plain, 90), option, 900)
+    expect(answers.has(plain)).toBe(false)
+    expect(shown(base, answers)).toEqual([['option.0.1.depth', 'NO_UNIT', 900]])
+    const product = answerQuestions(base, answers).product
+    expect(draft(product, 'size.depth')).toBeUndefined()
+    expect(draft(product, 'options')).toMatchObject([{ type: 'dimension', axis: 'depth', values: [90, 900] }])
+    // 지워지지 않은 답 목록을 그대로 주어도(다른 탭 등) 넣는 순서는 옵션 답이 먼저다.
+    const raw = new Map([[plain, 90], [option, 900]])
+    expect(answerQuestions(base, raw).product.drafts).toEqual(product.drafts)
+  })
+
+  it('옵션만 다른 두 질문은 열쇠가 달라 한 답이 둘에 들어가지 않고, 옵션 없는 질문의 열쇠는 예전과 같다', () => {
+    const base = productOf([
+      dim({ axis: 'height', value: 85, option: '회색', text: 'H 85' }),
+      dim({ axis: 'height', value: 85, option: '베이지', text: 'H 85' }),
+      dim({ axis: 'height', value: 45, scope: 'part', label: '좌면 높이', text: '좌면 45' }),
+    ])
+    const grey = base.questions.find((q) => q.id === 'option.0.0.height')!
+    const beige = base.questions.find((q) => q.id === 'option.0.1.height')!
+    // 근거 글·까닭·선택지가 같아도(문장만 옵션 값이 다르다) 열쇠는 다르다.
+    expect({ ...grey, id: '', target: null, message: '' }).toEqual({ ...beige, id: '', target: null, message: '' })
+    expect(questionKey(base, grey)).not.toBe(questionKey(base, beige))
+    expect(JSON.parse(questionKey(base, grey))[1]).toEqual(['size', 'height', '색상', '회색'])
+    const answers = changeAnswer(base, new Map(), questionKey(base, grey), 850)
+    const list = answerQuestions(base, answers).questions
+    expect(list.find((s) => s.question.id === 'option.0.0.height')?.answer).toBe(850)
+    expect(list.find((s) => s.question.id === 'option.0.1.height')?.answer).toBeUndefined()
+    // 옵션 없는 질문의 열쇠: 옵션 질문이 생기기 전 공식 그대로의 글자다(이미 받은 답이 계속 맞는다).
+    const old = (q: DimensionQuestion) => JSON.stringify([
+      'p', q.target.kind === 'size' ? ['size', q.target.axis] : ['reference', q.target.name], q.reason,
+      q.readings.map((r) => [r.image, r.text]), q.choices.map((c) => c.mm),
+    ])
+    const seat = base.questions.find((q) => q.id === 'reference.0')!
+    expect(seat.target).toEqual({ kind: 'reference', name: '좌면 높이' })
+    expect(questionKey(base, seat)).toBe(old(seat))
+    const other = productOf()
+    const unusual = answerQuestions(other, changeAnswer(other, new Map(), keyOf(other, 'option.0.1.depth'), 90)).product.questions[0]!
+    expect(unusual.target).toEqual({ kind: 'size', axis: 'depth' })
+    expect(questionKey(other, unusual)).toBe(old(unusual))
+  })
+
+  it('질문 이름에 옵션 이름과 값을 보인다(답한 뒤에는 질문 문장이 보이지 않으므로)', async () => {
+    const { questionLabel } = await import('../src/ui/ScreenshotAi.tsx')
+    const base = productOf([dim({ axis: 'height', value: 45, scope: 'part', label: '좌면 높이', text: '좌면 45' })])
+    const option = base.questions.find((q) => q.id === 'option.0.1.depth')!
+    expect(questionLabel(option)).toBe('옵션 ‘색상 베이지’의 깊이')
+    expect(questionLabel(base.questions.find((q) => q.id === 'reference.0')!)).toBe('참고 치수 좌면 높이')
+    expect(questionLabel({ ...option, target: { kind: 'size', axis: 'depth' } })).toBe('깊이')
+  })
+
+  it('링크로 채우기의 정리 결과(pageTextProduct)도 복사 없이 옵션 답을 받아 새 질문을 보인다', () => {
+    const page = pageTextProduct({
+      product: {
+        name: '시험 소파', category: 'sofa', brand: null, price: null, color: null, confidence: 0.8,
+        options: [{ name: '색상', values: ['회색', '베이지'] }],
+        dimensions: [
+          { text: '회색 D 90mm', value: 90, unit: 'mm', axis: 'depth', scope: 'overall', label: null, option: '회색', confidence: 0.9 },
+          { text: '베이지 D 90', value: 90, unit: null, axis: 'depth', scope: 'overall', label: null, option: '베이지', confidence: 0.9 },
+        ],
+      },
+    })!
+    const answers = changeAnswer(page, new Map(), keyOf(page, 'option.0.1.depth'), 90)
+    expect(shown(page, answers)).toEqual([['option.0.1.depth', 'NO_UNIT', 90], ['size.depth', 'UNUSUAL', undefined]])
+  })
+
+  it('복사한 묶음에는 옵션 답이 들어가지 않으므로, 답한 것으로 보이지 않고 오류를 남긴다(조용히 버리지 않는다)', () => {
+    const base = productOf()
+    const answers = changeAnswer(base, new Map(), keyOf(base, 'option.0.1.depth'), 90)
+    const errors: unknown[][] = []
+    const original = console.error
+    console.error = (...args: unknown[]) => { errors.push(args) }
+    try {
+      const copied = answerQuestions({ ...base }, answers)
+      expect(copied.questions.map((s) => [s.question.id, s.answer])).toEqual([['option.0.1.depth', undefined]])
+      expect(errors).toHaveLength(1)
+    } finally {
+      console.error = original
+    }
+    // groupScreenshots가 돌려준 그대로면 들어간다.
+    expect(answerQuestions(base, answers).questions[0]!.answer).toBe(90)
   })
 })

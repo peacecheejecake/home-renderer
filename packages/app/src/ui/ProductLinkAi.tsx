@@ -12,7 +12,7 @@ import {
   PAGE_FEATURE, failureText, fetchLibraryImage, importErrorText, linkAvailability, linkAvailabilityText, linkUrl, mergeDrafts, readPage,
   type LinkAvailability,
 } from '../state/ai/product-link.ts'
-import { answeredProduct, formSuggestions, questionKey } from '../state/ai/screenshot.ts'
+import { answerQuestions, changeAnswer, formSuggestions } from '../state/ai/screenshot.ts'
 import { errorMessage } from '../state/errors.ts'
 import { useStore } from '../state/store.ts'
 import { AiAction, AiJobWait, AiStartDialog, useAiStatus, type AiImages } from './Ai.tsx'
@@ -266,7 +266,9 @@ function LinkReview({ url, result, page, form, server, photos, photosOnServer, o
   const category = isUserValue(item, 'category') ? item.category : undefined
   const blankName = item.provenance?.name?.source === 'document' && item.provenance.name.confidence === 0
   const pageProduct = useMemo(() => (page ? pageTextProduct(page, { ...(category && { category }), source: url }) : null), [page, category, url])
-  const answered = useMemo(() => (pageProduct ? answeredProduct(pageProduct, answers) : null), [pageProduct, answers])
+  // 보일 질문은 답을 넣은 뒤의 묶음 기준이다. 옵션 값 치수의 답으로 새 질문이 생길 수 있다.
+  const asked = useMemo(() => (pageProduct ? answerQuestions(pageProduct, answers) : null), [pageProduct, answers])
+  const answered = asked?.product ?? null
 
   const canAdd = photosOnServer || photos.add !== undefined
   const room = form.photoRoom()
@@ -276,7 +278,7 @@ function LinkReview({ url, result, page, form, server, photos, photosOnServer, o
   const review = useMemo(() => formSuggestions(item, color ? [...drafts, colorDraft(color)] : drafts, 'link'), [item, drafts, color])
   const isPicked = (row: ReviewedLibrarySuggestion) => row.status === 'ready' && (picked.get(row.item.id) ?? row.selected)
   const chosenRows = review.rows.filter(isPicked)
-  const unanswered = pageProduct ? pageProduct.questions.filter((q) => !answers.has(questionKey(pageProduct, q))) : []
+  const unanswered = asked ? asked.questions.filter((s) => s.answer === undefined) : []
 
   const apply = async () => {
     setApplying(true)
@@ -324,16 +326,11 @@ function LinkReview({ url, result, page, form, server, photos, photosOnServer, o
       {page && !pageProduct && <p className="hint" role="status">정리한 글에서 가구 상품 정보를 찾지 못했습니다. 스크린샷으로 채우거나 직접 입력해 주세요.</p>}
       <section className="shot-chosen" aria-label="양식에 넣을 것">
         <h3>양식에 넣을 것</h3>
-        {pageProduct && pageProduct.questions.length > 0 && (
+        {pageProduct && asked && asked.questions.length > 0 && (
           <div className="shot-questions" aria-label="확인할 치수" role="group">
-            {pageProduct.questions.map((q) => (
-              <Question key={questionKey(pageProduct, q)} question={q} answer={answers.get(questionKey(pageProduct, q))} readingLabel={() => '페이지 글'}
-                onAnswer={(mm) => {
-                  const next = new Map(answers)
-                  if (mm === null) next.delete(questionKey(pageProduct, q))
-                  else next.set(questionKey(pageProduct, q), mm)
-                  setAnswers(next)
-                }} />
+            {asked.questions.map((s) => (
+              <Question key={s.key} question={s.question} answer={s.answer} readingLabel={() => '페이지 글'}
+                onAnswer={(mm) => setAnswers(changeAnswer(pageProduct, answers, s.key, mm))} />
             ))}
             {unanswered.length > 0 && <p className="hint">답하지 않은 치수는 양식에 넣지 않습니다.</p>}
           </div>

@@ -130,9 +130,12 @@ export function formSuggestions(item: FurnitureItem, drafts: readonly LibrarySug
 /**
  * 되묻기 답을 기억하는 열쇠. 질문 id(reference.0 등)는 묶음에 든 장의 순서로 정해져 장을 옮기면 다른 치수를 가리킬 수 있으므로,
  * 묶음과 질문 내용(대상, 까닭, 근거 글, 선택지)으로 만든다. 장을 옮겨 질문이 달라지면 열쇠도 달라져 앞 답은 쓰이지 않는다.
+ * 옵션 값의 치수 질문은 옵션 이름과 값도 넣는다. 같은 축·같은 근거 글·같은 선택지인 두 옵션 값의 답이 섞이지 않게 하려는 것이다.
+ * 옵션 없는 질문의 열쇠는 옵션 질문이 생기기 전과 같은 글자다.
  */
 export function questionKey(product: ScreenshotProduct, question: DimensionQuestion): string {
-  const target = question.target.kind === 'size' ? ['size', question.target.axis] : ['reference', question.target.name]
+  const t = question.target
+  const target = t.kind === 'reference' ? ['reference', t.name] : t.option ? ['size', t.axis, t.option.name, t.option.value] : ['size', t.axis]
   return JSON.stringify([
     product.key, target, question.reason,
     question.readings.map((r) => [r.image, r.text]),
@@ -140,17 +143,86 @@ export function questionKey(product: ScreenshotProduct, question: DimensionQuest
   ])
 }
 
+/** 화면에 보일 되묻기 하나. answer가 있으면 그 답이 묶음에 들어갔다 */
+export interface ShownQuestion {
+  key: string
+  question: DimensionQuestion
+  answer?: number
+}
+
+const isOptionQuestion = (q: DimensionQuestion) => q.target.kind === 'size' && q.target.option !== undefined
+
+/**
+ * 열쇠가 맞는 답을 넣은 묶음과, 보일 질문 목록(답한 것과 아직 답하지 않은 것).
+ *
+ * 옵션 값 치수의 답은 묶음을 처음부터 다시 만들어 새 질문(예: 모든 옵션 값이 같아져 생긴 '이상한 값' 질문)이 생기거나
+ * 있던 질문이 없어질 수 있다. 그래서 답을 하나씩 넣으며 그때의 묶음에서 다음 질문을 찾는다. 옵션 답을 먼저 넣는 것은,
+ * 다시 만든 묶음에 더는 없는 보통 치수 질문의 답을 furniture가 버리기 때문이다. 새 질문은 그것을 만든 질문 바로 뒤에 보인다.
+ * product는 groupScreenshots(또는 pageTextProduct)가 돌려준 객체 그대로여야 한다. 복사하면 옵션 답을 넣을 수 없다.
+ */
+export function answerQuestions(product: ScreenshotProduct, answers: ReadonlyMap<string, number>): { product: ScreenshotProduct; questions: ShownQuestion[] } {
+  const shown: ShownQuestion[] = product.questions.map((question) => ({ key: questionKey(product, question), question }))
+  const tried = new Set<string>()
+  let result = product
+  for (;;) {
+    const pending = result.questions.filter((q) => {
+      const key = questionKey(result, q)
+      return answers.has(key) && !tried.has(key)
+    })
+    const question = pending.find(isOptionQuestion) ?? pending[0]
+    if (!question) break
+    const key = questionKey(result, question)
+    tried.add(key)
+    const mm = answers.get(key)!
+    let next: ScreenshotProduct
+    try {
+      next = answerDimensionQuestion(result, question.id, mm)
+    } catch (error) {
+      // 화면이 받는 값은 이미 검사했으므로 여기서 나는 오류는 묶음을 복사해 넘긴 경우 같은 결함이다. 답한 것으로 보이지 않게 두고 알린다.
+      console.error('되묻기 답을 넣지 못했습니다', question.id, error)
+      continue
+    }
+    let at = shown.findIndex((s) => s.key === key)
+    if (at < 0) at = shown.push({ key, question }) - 1
+    shown[at] = { key, question, answer: mm }
+    const known = new Set(shown.map((s) => s.key))
+    const fresh = next.questions.flatMap((q) => {
+      const k = questionKey(next, q)
+      return known.has(k) ? [] : [{ key: k, question: q }]
+    })
+    shown.splice(at + 1, 0, ...fresh)
+    result = next
+  }
+  // 답하지 않았고 마지막 묶음에도 없는 질문(다른 옵션 답으로 정해져 사라진 것)은 보이지 않는다.
+  const remaining = new Map(result.questions.map((q) => [questionKey(result, q), q]))
+  const questions = shown.flatMap((s): ShownQuestion[] => {
+    if (s.answer !== undefined) return [s]
+    const q = remaining.get(s.key)
+    return q ? [{ key: s.key, question: q }] : []
+  })
+  return { product: result, questions }
+}
+
 /** 열쇠가 맞는 답만 넣은 상품. 넣을 수 없는 답은 버린다 */
 export function answeredProduct(product: ScreenshotProduct, answers: ReadonlyMap<string, number>): ScreenshotProduct {
-  let result = product
-  for (const q of product.questions) {
-    const mm = answers.get(questionKey(product, q))
-    if (mm === undefined) continue
-    try {
-      result = answerDimensionQuestion(result, q.id, mm)
-    } catch { /* 범위 밖 등 넣을 수 없는 답은 버린다. */ }
-  }
-  return result
+  return answerQuestions(product, answers).product
+}
+
+/**
+ * 질문 하나의 답을 넣거나(mm) 지운(null) 새 답 목록. 그 바람에 보이지 않게 된 질문의 답은 함께 지운다.
+ * 옵션 답으로 생긴 질문에 답한 뒤 옵션 답을 바꾸거나 되돌리면 그 질문이 사라지는데, 답을 남겨 두면 나중에 같은 질문이 다시 생길 때
+ * 사용자가 다시 보지 않은 답이 들어가기 때문이다.
+ */
+export function changeAnswer(
+  product: ScreenshotProduct, answers: ReadonlyMap<string, number>, key: string, mm: number | null,
+): ReadonlyMap<string, number> {
+  const next = new Map(answers)
+  if (mm === null) next.delete(key)
+  else next.set(key, mm)
+  const before = answerQuestions(product, answers).questions
+  const after = new Set(answerQuestions(product, next).questions.map((s) => s.key))
+  for (const s of before) if (s.key !== key && !after.has(s.key)) next.delete(s.key)
+  return next
 }
 
 /** 브라우저: 자른 스크린샷 이미지(PNG). 띠는 회색으로 칠한다. 다시 그리므로 메타데이터가 남지 않는다 */

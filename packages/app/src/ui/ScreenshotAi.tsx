@@ -8,7 +8,7 @@ import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as React
 import { createPortal } from 'react-dom'
 import { aiJobsFor, isActive, type AiHomeRef, type AiRequest } from '../state/ai/jobs.ts'
 import {
-  MAX_SCREENSHOTS, SCREENSHOT_FEATURE, SHOT_SIDE, answeredProduct, cropProduct, defaultCrop, formSuggestions, normalizeCrop, questionKey,
+  MAX_SCREENSHOTS, SCREENSHOT_FEATURE, SHOT_SIDE, answerQuestions, changeAnswer, cropProduct, defaultCrop, formSuggestions, normalizeCrop,
   renderShot, statusBarHeight,
   type ShotCrop, type ShotSize,
 } from '../state/ai/screenshot.ts'
@@ -400,7 +400,9 @@ function ReviewStep({ reading, sent, form, photos, onBack, onClose }: {
   const chosenBase = products.find((p) => p.key === chosenKey) ?? products[0]
   const keyOf = (product: ScreenshotProduct, id: string) => `${product.key}|${id}`
 
-  const chosen = useMemo(() => (chosenBase ? answeredProduct(chosenBase, answers) : null), [chosenBase, answers])
+  // 보일 질문은 답을 넣은 뒤의 묶음 기준이다. 옵션 값 치수의 답으로 새 질문이 생길 수 있다.
+  const asked = useMemo(() => (chosenBase ? answerQuestions(chosenBase, answers) : null), [chosenBase, answers])
+  const chosen = asked?.product ?? null
   /** 상품 영역의 대표색(`${묶음}|${스크린샷}` → 색). 부품 제안 전에도 색을 입힌 모양으로 보이게 양식 제안에 넣는다(M4-11 기준 3) */
   const [colors, setColors] = useState<ReadonlyMap<string, string | null>>(new Map())
   const colorShot = chosen?.photos.find((p) => sent[p.image])
@@ -434,7 +436,7 @@ function ReviewStep({ reading, sent, form, photos, onBack, onClose }: {
   const room = form.photoRoom()
   const usePhotos = photos.add ? photoChoices.filter((p) => chosen && !skipPhotos.has(keyOf(chosen, String(p.image)))).slice(0, room) : []
   const chosenRows = review ? review.rows.filter(isPicked) : []
-  const unanswered = chosenBase ? chosenBase.questions.filter((q) => !answers.has(questionKey(chosenBase, q))) : []
+  const unanswered = asked ? asked.questions.filter((s) => s.answer === undefined) : []
 
   const apply = async () => {
     if (!chosen || !review) return
@@ -495,16 +497,11 @@ function ReviewStep({ reading, sent, form, photos, onBack, onClose }: {
       {chosen && chosenBase && review && (
         <section className="shot-chosen" aria-label="양식에 넣을 것">
           <h3>{nameOf(chosen)}: 양식에 넣을 것</h3>
-          {chosenBase.questions.length > 0 && (
+          {asked && asked.questions.length > 0 && (
             <div className="shot-questions" aria-label="확인할 치수" role="group">
-              {chosenBase.questions.map((q) => (
-                <Question key={questionKey(chosenBase, q)} question={q} answer={answers.get(questionKey(chosenBase, q))}
-                  onAnswer={(mm) => {
-                    const next = new Map(answers)
-                    if (mm === null) next.delete(questionKey(chosenBase, q))
-                    else next.set(questionKey(chosenBase, q), mm)
-                    setAnswers(next)
-                  }} />
+              {asked.questions.map((s) => (
+                <Question key={s.key} question={s.question} answer={s.answer}
+                  onAnswer={(mm) => setAnswers(changeAnswer(chosenBase, answers, s.key, mm))} />
               ))}
               {unanswered.length > 0 && <p className="hint">답하지 않은 치수는 양식에 넣지 않습니다.</p>}
             </div>
@@ -558,6 +555,13 @@ function ShotThumbs({ images, sentUrl, groups, current, nameOf, onMove }: {
   )
 }
 
+/** 질문이 가리키는 치수의 이름. 옵션 값의 치수는 어느 옵션 값인지 함께 보인다(답한 뒤에는 질문 문장이 보이지 않으므로) */
+export function questionLabel(question: DimensionQuestion): string {
+  const t = question.target
+  if (t.kind === 'reference') return `참고 치수 ${t.name}`
+  return t.option ? `옵션 ‘${t.option.name} ${t.option.value}’의 ${axisLabel[t.axis]}` : axisLabel[t.axis]
+}
+
 /** 되묻기 하나. 선택지를 고르거나, 직접 넣는 칸(manual이거나 사용자가 열면)에 mm로 넣는다 */
 export function Question({ question, answer, onAnswer, readingLabel = (image) => `스크린샷 ${image + 1}` }: {
   question: DimensionQuestion
@@ -568,7 +572,7 @@ export function Question({ question, answer, onAnswer, readingLabel = (image) =>
 }) {
   const ids = useId()
   const [typing, setTyping] = useState(false)
-  const label = question.target.kind === 'size' ? axisLabel[question.target.axis] : `참고 치수 ${question.target.name}`
+  const label = questionLabel(question)
   if (answer !== undefined) {
     return (
       <div className="shot-question" data-answered="">

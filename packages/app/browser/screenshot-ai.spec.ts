@@ -410,3 +410,93 @@ test('휴대폰 크기에서 키보드로 자르기부터 양식에 넣기까지
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   expect(problems).toEqual([])
 })
+
+test('단위 없는 옵션 값 치수: 답하면 새로 생긴 질문이 보이고, 그 답이 양식 초안에 들어가며, 답한 표시에 옵션 이름과 값이 보인다', async ({ page }) => {
+  const problems = watch(page)
+  await page.goto('/')
+  await button(page, 'Google로 로그인').click()
+  await login(page, 'ai-shot')
+  await expect(page.getByText('로그인했습니다.')).toBeVisible()
+  await page.waitForLoadState('networkidle')
+  await startExample(page)
+  // 가짜 AI의 시험 소파를 색상 옵션마다 깊이를 적은 상품으로 바꾼다: 회색은 'D 90mm', 베이지는 단위 없이 'D 90'.
+  // 베이지를 90mm로 답하면 두 값이 같아 보통 깊이 90mm가 되고, 소파로는 너무 작아 새 질문이 생긴다.
+  await page.route(/\/api\/ai\/jobs(\/[^/]+)?$/, async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback()
+    const response = await route.fetch()
+    const body = await response.json() as { job?: { result?: unknown }; jobs?: { result?: unknown }[] }
+    for (const job of [body.job, ...(body.jobs ?? [])]) {
+      const products = (job?.result as { products?: { name: string | null; dimensions: Record<string, unknown>[] }[] } | undefined)?.products
+      for (const product of products ?? []) {
+        if (!product.name?.startsWith('시험 소파')) continue
+        const width = product.dimensions.find((d) => d.text === 'W 200cm')!
+        product.dimensions = [
+          width,
+          { ...width, text: '회색 D 90mm', value: 90, unit: 'mm', axis: 'depth', option: '회색' },
+          { ...width, text: '베이지 D 90', value: 90, unit: null, axis: 'depth', option: '베이지' },
+        ]
+      }
+    }
+    await route.fulfill({ response, json: body })
+  })
+  await openNewForm(page)
+  await choose(page, () => form(page).getByRole('button', { name: '스크린샷으로 채우기' }).click(), [await screenshot(page, 'option.png', '#557788')])
+  await modal(page, CROP).getByRole('button', { name: '다음: 보내기 전 확인' }).click()
+  const send = modal(page, '상품 스크린샷 읽기: 보내기 전 확인')
+  await send.getByLabel('이 기능에서 이미지를 보내는 데 동의합니다').check()
+  await button(page, '동의하고 비용 보기').click()
+  await expect(send.getByText(/^최대 \$0\.\d\d/)).toBeVisible()
+  await button(page, '분석 시작').click()
+  const result = modal(page, RESULT)
+  await expect(result).toBeVisible({ timeout: 15_000 })
+
+  const questions = result.getByRole('group', { name: '확인할 치수' })
+  const rows = result.getByRole('list', { name: '양식 제안' }).getByRole('listitem')
+  const row = (name: string) => rows.filter({ has: page.getByText(name, { exact: true }) })
+  const option = questions.getByRole('group', { name: /^'색상 베이지' 깊이의 단위가 보이지 않습니다/ })
+  const small = questions.getByRole('group', { name: /^깊이 90mm는 너무 작습니다/ })
+  await expect(option).toContainText('읽은 글: 스크린샷 1 “베이지 D 90”')
+  await expect(small).toHaveCount(0)
+  await expect(row('깊이')).toHaveCount(0)
+
+  // 옵션 값에 90mm로 답하면 답한 표시에 옵션 이름과 값이 보이고, 새로 생긴 깊이 질문이 바로 아래에 보인다.
+  await option.getByRole('button', { name: '90mm (흔한 범위 밖)' }).click()
+  const optionDone = questions.locator('[data-answered]').filter({ hasText: '옵션 ‘색상 베이지’의 깊이: 90mm로 답했습니다.' })
+  await expect(optionDone).toBeVisible()
+  await expect(small).toBeVisible()
+  await expect(questions.locator('> *').nth(1)).toHaveAccessibleName(/^깊이 90mm는 너무 작습니다/)
+  await expect(row('깊이')).toHaveCount(0)
+  // 새 질문에 답하면 깊이 초안이 생긴다.
+  await small.getByRole('button', { name: '900mm', exact: true }).click()
+  await expect(questions.getByText('깊이: 900mm로 답했습니다.', { exact: true })).toBeVisible()
+  await expect(row('깊이')).toContainText('900mm')
+  await expect(result.getByText('답하지 않은 치수는 양식에 넣지 않습니다.')).toHaveCount(0)
+  await shot(page, 'screenshot-option-question')
+
+  // 옵션 답을 되돌리면 새 질문과 그 답이 함께 사라진다. 다시 90mm로 답하면 새 질문은 답하지 않은 상태로 다시 묻는다.
+  await optionDone.getByRole('button', { name: '답 바꾸기' }).click()
+  await expect(small).toHaveCount(0)
+  await expect(questions.locator('[data-answered]')).toHaveCount(0)
+  await expect(row('깊이')).toHaveCount(0)
+  await option.getByRole('button', { name: '90mm (흔한 범위 밖)' }).click()
+  await expect(small.getByRole('button', { name: '900mm', exact: true })).toBeVisible()
+  await expect(row('깊이')).toHaveCount(0)
+  // 이번에는 옵션 답을 900mm로 바꾸면 새 질문 없이 깊이가 옵션마다 다른 치수 목록 옵션이 된다.
+  await optionDone.getByRole('button', { name: '답 바꾸기' }).click()
+  await option.getByRole('button', { name: '900mm', exact: true }).click()
+  await expect(questions.getByText('옵션 ‘색상 베이지’의 깊이: 900mm로 답했습니다.')).toBeVisible()
+  await expect(small).toHaveCount(0)
+  await expect(row('옵션')).toContainText('색상')
+  await expect(row('깊이')).toHaveCount(0)
+  // 되돌려 처음 흐름으로: 90mm, 새 질문에 900mm
+  await questions.getByRole('button', { name: '답 바꾸기' }).click()
+  await option.getByRole('button', { name: '90mm (흔한 범위 밖)' }).click()
+  await small.getByRole('button', { name: '900mm', exact: true }).click()
+  await expect(row('깊이')).toContainText('900mm')
+
+  await result.getByRole('button', { name: /^고른 것 양식에 넣기/ }).click()
+  await expect(result).toHaveCount(0)
+  await expect(form(page).getByLabel('깊이(mm)')).toHaveValue('900')
+  await expect(form(page).locator('[data-axis=depth]')).toContainText('확인 필요')
+  expect(problems).toEqual([])
+})
