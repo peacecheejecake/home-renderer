@@ -1,6 +1,6 @@
 # 다른 컴퓨터로 이어받기
 
-작성 2026-12-22, 같은 날 두 번째 컴퓨터에서 갱신. 다른 컴퓨터의 Claude Code(또는 Codex)가 이 저장소만 보고 작업을 이어갈 수 있게 지금 상태와 남은 일을 적는다. 이전 대화 맥락은 넘어가지 않으므로 새 세션은 이 문서부터 읽는다.
+작성 2026-12-22, 두 번째 컴퓨터에서 2026-12-23 갱신. 다른 컴퓨터의 Claude Code(또는 Codex)가 이 저장소만 보고 작업을 이어갈 수 있게 지금 상태와 남은 일을 적는다. 이전 대화 맥락은 넘어가지 않으므로 새 세션은 이 문서부터 읽는다.
 
 ## 1. 새 컴퓨터 준비
 
@@ -8,7 +8,7 @@
 2. Node 24(`.nvmrc`)와 pnpm을 준비하고 `pnpm install --frozen-lockfile`.
 3. 확인: `pnpm typecheck && pnpm test`(모두 종료 코드 0이어야 한다).
 4. `.worktrees/`는 `.gitignore`에 없으므로 `echo .worktrees/ >> .git/info/exclude`로 로컬에서 숨긴다.
-5. 브라우저 시험이 필요하면 `pnpm exec playwright install chromium webkit`. WebKit 경로가 다르면 `WEBKIT_PATH`를 맞춘다.
+5. 브라우저 시험이 필요하면 `pnpm exec playwright install chromium webkit`(Playwright 1.64는 chromium headless shell v1248을 찾는다. 두 번째 컴퓨터는 chromium만 받았고 webkit은 없다). WebKit 경로가 다르면 `WEBKIT_PATH`를 맞춘다.
 6. git에 없는 것(직접 옮긴다. 외부 서비스로 보내지 않는다):
    - `samples/`(약 100MB, 개인 사진과 지인 정보, M4-1 실측 자료 `samples/m4-1/`). 필요할 때만 USB나 AirDrop 등으로 옮긴다.
    - `~/.secrets/home-renderer/local.env`(권한 600). AI를 쓰려면 키 대신 `HOME_RENDERER_AI_AUTH=sign-in` 한 줄이면 되고, 그 컴퓨터에서 사용자가 `ant auth login`을 직접 한다. macOS가 아니면 로그인 자격은 켜지지 않는다(설계상 막음, [로컬 실사용](local-use.md) 7장).
@@ -28,9 +28,10 @@
 
 subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
 
-## 3. 지금 상태(main `4a55fb9` 이후)
+## 3. 지금 상태(main `a88a25b` 이후)
 
 - 2026-12-22 두 번째 컴퓨터에서 한 일: mcp 시험 '이 컴퓨터의 127.0.0.1에서만 연다'가 답 없이 패킷을 버리는 주소(가상 머신 브리지 192.168.64.1 등)에서 시간 초과로 실패하던 것을 TCP 연결만 1초 안에 확인하도록 고침(`7a00fcb`). furniture 스크린샷 초안에서 단위 없는 옵션 치수도 기본 치수와 같은 질문으로 되묻게 함(`4a55fb9`). 둘 다 리뷰 통과, 합친 뒤 전체 검사 통과.
+- 2026-12-23: app 후속(`a88a25b`). 스크린샷 등록·링크로 채우기 화면이 답을 넣은 뒤의 묶음으로 질문을 그려, 옵션 답으로 새로 생긴 질문이 보이고 답하면 초안에 들어간다. 답을 바꾸거나 되돌려 사라진 질문의 답은 지운다. `questionKey`에 옵션 이름·값을 넣었다(옵션 없는 질문의 열쇠는 그대로, 답은 화면 상태에만 있어 저장 형식 변화 없음). 답한 표시는 "옵션 '색상 베이지'의 깊이"처럼 보인다. 넣지 못한 답(복사한 묶음 등)은 답한 것으로 보이지 않고 `console.error`를 남긴다. 리뷰 1회 통과, 합친 뒤 전체 검사 통과(app 378). 브라우저 시험은 chromium·이 기기의 집에서만 확인했고 WebKit·서버 집 경로는 확인하지 않았다.
 - 부하가 높을 때(load 20 이상) editor-2d '기울어진 벽을 조금씩 끌어도…'와 server `rooms/isolation.test.ts` 성능 시험이 시간 초과로 실패할 수 있다. 따로 돌리면 통과한다.
 - 이 컴퓨터에는 `~/.secrets/home-renderer/local.env`(`HOME_RENDERER_AI_AUTH=sign-in` 한 줄)만 만들었고, `ant` 설치·로그인과 samples 옮기기는 아직이다.
 
@@ -49,7 +50,6 @@ subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
 6. **집 PC 공개 시험·배포.** 도메인 필요. Lightsail·R2는 승인 필요.
 7. **넘겨받은 작은 일:**
    - M5-8 되돌리기(replace) 경로의 알림 문구 "다른 사람이 이 집을 되돌립니다"는 프로토콜 변경이 필요하다.
-   - **app 후속(옵션 치수 되묻기, 사용자 승인 대기).** `4a55fb9` 리뷰에서 나온 app 쪽 문제. (가) `ScreenshotAi.tsx`가 질문 목록을 답하기 전 묶음(`chosenBase.questions`)에서 그려, 옵션 답으로 다시 만든 묶음에 새로 생긴 질문(예: size.<축> UNUSUAL)이 보이지 않고 그 축 초안이 빠진다. (나) `state/ai/screenshot.ts`의 `questionKey`에 `target.option`이 없어, 같은 축의 두 옵션 질문이 근거 글·선택지가 같으면 한 답이 둘에 들어간다. (다) 답한 뒤 표시에 옵션 이름·값이 없다. 참고: furniture는 옵션 답을 다시 만들 정보를 WeakMap에 두므로 groupScreenshots가 돌려준 묶음을 복사하면 `INVALID`가 난다. 지금 app은 그대로 쓰지만 브라우저로 확인한다.
    - 옵션 목록에 없는 값의 단위 없는 치수는 묻지 않고 비고에 '(단위 확인 필요)'로 남긴다(답을 넣을 옵션이 없음).
    - dividers 기준 0.5.
    - 축을 모르는 치수의 답은 참고 치수로만 들어간다(축 선택 화면 없음, 2026-12-21 사용자가 그대로 두기로 함).
