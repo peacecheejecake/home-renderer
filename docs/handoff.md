@@ -1,6 +1,6 @@
 # 다른 컴퓨터로 이어받기
 
-작성 2026-12-22, 두 번째 컴퓨터에서 2026-12-23 갱신. 다른 컴퓨터의 Claude Code(또는 Codex)가 이 저장소만 보고 작업을 이어갈 수 있게 지금 상태와 남은 일을 적는다. 이전 대화 맥락은 넘어가지 않으므로 새 세션은 이 문서부터 읽는다.
+작성 2026-12-22, 2026-12-23 두 번째·세 번째 컴퓨터에서 갱신. 다른 컴퓨터의 Claude Code(또는 Codex)가 이 저장소만 보고 작업을 이어갈 수 있게 지금 상태와 남은 일을 적는다. 이전 대화 맥락은 넘어가지 않으므로 새 세션은 이 문서부터 읽는다.
 
 ## 1. 새 컴퓨터 준비
 
@@ -15,6 +15,8 @@
    - `ant` CLI는 따로 설치한다(두 번째 컴퓨터에는 없었다). 설치 뒤 사용자가 `ant auth login`.
    - 로컬 실사용 데이터 `~/Library/Application Support/home-renderer-local`(옮기지 않아도 된다).
 7. 로컬 실행: `pnpm local` → http://localhost:5370 (서버 5371).
+8. 커밋 작성자 이메일은 기존 커밋과 같게 한다(`git log -1 --format=%ae`). 컴퓨터의 전역 git 이메일이 다르면 저장소 안에서만 `git config user.email`로 맞춘다.
+9. 앱 껍데기(M5-14)를 돌리려면 Xcode(iOS 시뮬레이터 런타임), Android SDK(emulator, system-images google_apis), JDK 21이 필요하다. 시험용 시뮬레이터 'home-renderer iPhone 17'과 AVD 'home-renderer-36'은 `pnpm mobile ios|android`가 없으면 만든다. 사용자 소유 AVD·시뮬레이터는 쓰지 않는다. [mobile.md](mobile.md).
 
 ## 2. 작업 방식
 
@@ -28,12 +30,17 @@
 
 subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
 
-## 3. 지금 상태(main `a88a25b` 이후)
+## 3. 지금 상태(main `738c97a` 이후)
+
+- 2026-12-23 세 번째 컴퓨터에서 한 일(모두 리뷰 통과, 합친 뒤 전체 검사·관련 브라우저 시험 통과):
+  - M5-8 후속(`a44fa8e`): 교체 원인 `cause`(revert·merge·move)를 collab 선택 필드로 보내 예고·보내지 못한 변경 문구를 맞춘다. DB 변경 `0150-room-reset-cause`. PROTOCOL_VERSION 그대로.
+  - M5-11(`90dd959`): 접속 상태의 시점, 미니맵·3D에 남의 위치·시선, 따라가기. 서버가 welcome의 `presenceViewpoint`로 중계 가능을 알려야 탭이 viewpoint를 보낸다(예전 서버는 모르는 필드가 든 접속 상태를 통째로 버림).
+  - M5-14(`4e42cb4`): `packages/mobile` Capacitor 껍데기. iOS 시뮬레이터 7개, Android 에뮬레이터 8개 자동 확인 통과. Universal Link·App Link, 앱 안 공유 링크 열기, 한 앱 세션만 끊는 화면은 하지 않음(M5-15 또는 남김, m5.md M5-14 메모).
 
 - 2026-12-22 두 번째 컴퓨터에서 한 일: mcp 시험 '이 컴퓨터의 127.0.0.1에서만 연다'가 답 없이 패킷을 버리는 주소(가상 머신 브리지 192.168.64.1 등)에서 시간 초과로 실패하던 것을 TCP 연결만 1초 안에 확인하도록 고침(`7a00fcb`). furniture 스크린샷 초안에서 단위 없는 옵션 치수도 기본 치수와 같은 질문으로 되묻게 함(`4a55fb9`). 둘 다 리뷰 통과, 합친 뒤 전체 검사 통과.
 - 2026-12-23: app 후속(`a88a25b`). 스크린샷 등록·링크로 채우기 화면이 답을 넣은 뒤의 묶음으로 질문을 그려, 옵션 답으로 새로 생긴 질문이 보이고 답하면 초안에 들어간다. 답을 바꾸거나 되돌려 사라진 질문의 답은 지운다. `questionKey`에 옵션 이름·값을 넣었다(옵션 없는 질문의 열쇠는 그대로, 답은 화면 상태에만 있어 저장 형식 변화 없음). 답한 표시는 "옵션 '색상 베이지'의 깊이"처럼 보인다. 넣지 못한 답(복사한 묶음 등)은 답한 것으로 보이지 않고 `console.error`를 남긴다. 리뷰 1회 통과, 합친 뒤 전체 검사 통과(app 378). 브라우저 시험은 chromium·이 기기의 집에서만 확인했고 WebKit·서버 집 경로는 확인하지 않았다.
 - 부하가 높을 때(load 20 이상) editor-2d '기울어진 벽을 조금씩 끌어도…'와 server `rooms/isolation.test.ts` 성능 시험이 시간 초과로 실패할 수 있다. 따로 돌리면 통과한다.
-- 이 컴퓨터에는 `~/.secrets/home-renderer/local.env`(`HOME_RENDERER_AI_AUTH=sign-in` 한 줄)만 만들었고, `ant` 설치·로그인과 samples 옮기기는 아직이다.
+- 두 번째 컴퓨터에는 `~/.secrets/home-renderer/local.env`(`HOME_RENDERER_AI_AUTH=sign-in` 한 줄)만 만들었고, `ant` 설치·로그인과 samples 옮기기는 아직이다. 세 번째 컴퓨터에는 `ant`(로그인함), `cloudflared`, Xcode 27.3, Android SDK가 있었다.
 
 - M1~M3 완료. M3-17은 로컬 부분만 완료(집 PC 공개 시험은 도메인 준비 중, Lightsail 배포는 승인 대기).
 - M4: M4-13 1번을 뺀 모든 task 완료. M4-1 실측 보고서는 [plans/m4-1-report.md](plans/m4-1-report.md), 그 뒤 결정은 [M4 계획](plans/m4.md) 8장 'M4-1 결과와 그 뒤 결정'.
@@ -46,10 +53,16 @@ subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
 
 1. **M4-13 1번(사용자 참여 중).** `pnpm local`(AI 켬)에서 같은 평면도 1장을 수동 입력과 AI 초안 수정으로 각각 시간을 재고, 가구 3개(수동 대 스크린샷 등록)와 방 2개(수동 대 사진 색 제안)도 잰다. 결과를 m4.md M4-13 결과와 tasks.md 묶음 7에 적는다. 초안 수정이 수동보다 느리면 평면도는 축소안(벽은 수동, 축척·가려진 치수·방 이름·문·창·설비만 제안)으로 바꾸는 task를 만든다. 승인받은 유료 비용은 약 $0.5.
 2. **부품 '알아볼 만함' 평가(사용자 몫).** `samples/m4-1/review/`의 6개를 1~3점으로 `ratings.json`에 넣으면 `prototypes/m4-1`로 무료 재채점한다.
-3. ~~M5-14 Capacitor 웹뷰 껍데기~~ 완료(2026-12-23, `4e42cb4`). 사용자에게 유료 Apple Developer 계정이 있다. 계정을 쓰는 일마다 승인받는다. 이전 컴퓨터의 시뮬레이터는 지웠다.
-4. **M5-15 실제 기기 시험.** 승인 필요.
+3. ~~M5-14 Capacitor 웹뷰 껍데기~~ 완료(2026-12-23, `4e42cb4`). 사용자에게 유료 Apple Developer 계정이 있다. 계정을 쓰는 일마다 승인받는다.
+4. **M5-15 실제 기기 시험.** Apple Developer 계정 사용(서명 팀, iPhone 설치)은 승인 필요(2026-12-23 물었으나 답 없음). 할 일은 m5.md M5-14 메모 'M5-15로 넘긴 것'(Universal Link·App Link, 개발용 스킴을 debug 매니페스트로, 스토어 단추, 운영 빌드의 루프백 평문 허용 제거, blob 캐시 메모리, 실제 기기 fps·메모리).
 5. ~~M5-11(선택)~~ 완료(2026-12-23).
-6. **집 PC 공개 시험·배포.** 도메인 필요. Lightsail·R2는 승인 필요.
+6. **집 PC 공개 시험(진행 중, 2026-12-23 사용자 결정: Cloudflare로 네임서버 옮기기).** 도메인 `red-10-proto.xyz`(가비아 등록), 공개 주소 `https://homul.red-10-proto.xyz`. 2026-12-23 기준 네임서버는 아직 가비아이고, 공개 DNS에 보이는 것은 루트 A 레코드(다른 서비스) 하나다. 순서:
+   1. (사용자) Cloudflare Free에 도메인 추가. 가비아 DNS 설정 화면의 레코드를 모두 옮기고, 루트 A는 'DNS only(회색)'로 둔다. `homul` 레코드는 만들지 않는다(터널이 만든다).
+   2. (사용자) My가비아 → 도메인 → 관리 → 네임서버 '설정'에서 1·2차를 Cloudflare가 준 두 개로 바꾸고 3·4차는 비운다. Cloudflare에서 Active가 될 때까지 기다린다(`dig +short NS red-10-proto.xyz`로 확인).
+   3. (사용자, 서버를 돌릴 컴퓨터에서) `cloudflared tunnel login` → `red-10-proto.xyz` 승인. `~/.cloudflared/cert.pem`이 생긴다.
+   4. (agent) `cloudflared tunnel create homul`, `cloudflared tunnel route dns homul homul.red-10-proto.xyz`, [운영](operations.md) 9장대로 config.yml·환경 파일(`HOME_RENDERER_PUBLIC_ORIGIN=https://homul.red-10-proto.xyz`, `HOME_RENDERER_TRUST_PROXY=cloudflare`)·배포. Google 로그인 전에는 가짜 로그인이라 터널을 연 동안 주소를 남에게 주지 않는다.
+   5. (사용자) Cloudflare SSL/TLS에서 Always Use HTTPS·HSTS 켜기. 백업·바깥 감시(9장 5·6번)는 사용자가 원할 때.
+   - 확인할 것: 서버를 돌릴 컴퓨터가 어느 Mac인지(세 번째 컴퓨터에서는 정하지 않음). Lightsail·R2는 여전히 승인 필요.
 7. **넘겨받은 작은 일:**
    - (완료, 2026-12-23) M5-8 교체(replace) 경로의 알림 문구: collab에 선택 필드 `cause`를 더해 병합이면 "병합 예고"와 "큰 병합으로 집이 바뀌어"로 보인다. DB 변경 `0150-room-reset-cause` 있음.
    - 옵션 목록에 없는 값의 단위 없는 치수는 묻지 않고 비고에 '(단위 확인 필요)'로 남긴다(답을 넣을 옵션이 없음).
