@@ -71,7 +71,7 @@ describe('방 저장소', () => {
     expect(await a.since('main', 1, 2)).toBeNull()
     expect((await a.since('main', 1, 3))!.map((e) => e.confirm.seq)).toEqual([4, 5])
     expect(await a.since('main', 1, 6)).toBeNull()
-    expect(await a.logRange('main')).toEqual({ floor: 3, seq: 5, count: 2, autoCommitBranch: null })
+    expect(await a.logRange('main')).toEqual({ floor: 3, seq: 5, count: 2, autoCommitBranch: null, cause: null })
   })
 
   it('reset은 세대를 올리고 기록과 거절을 비우며 lastOpNo는 남긴다', async () => {
@@ -87,6 +87,17 @@ describe('방 저장소', () => {
     expect(await a.rejects('main', 'tab')).toEqual([])
     expect(await a.since('main', 2, 1)).toEqual([])
     await expect(a.reject('main', 1, reject)).rejects.toBeInstanceOf(RoomConflictError)
+  })
+
+  it('reset의 원인을 남기고 다음 reset이 덮어쓰며, 모르는 값은 원인 모름으로 읽는다(M5-8 후속)', async () => {
+    const a = rooms.forSpace(spaces[0]!)
+    await a.create('main', smallScene())
+    await a.reset('main', { scene: emptyScene(), seq: 0, epoch: 2, cause: 'merge' })
+    expect(await a.logRange('main')).toMatchObject({ autoCommitBranch: null, cause: 'merge' })
+    await a.reset('main', { scene: emptyScene(), seq: 0, epoch: 3, autoCommitBranch: 'auto' })
+    expect(await a.logRange('main')).toMatchObject({ autoCommitBranch: 'auto', cause: null })
+    store.db.prepare("UPDATE room_branches SET reset_cause = 'future-cause' WHERE space_id = ?").run(spaces[0]!)
+    expect(await a.logRange('main')).toMatchObject({ cause: null })
   })
 
   it('최근 거절은 정해진 수만 남기고, 클라이언트 id는 처음 쓴 사용자의 것이다', async () => {

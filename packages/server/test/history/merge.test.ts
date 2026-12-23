@@ -417,14 +417,21 @@ describe('큰 병합은 교체 경로로(M5-6 기준 5)', () => {
     expect(res.status).toBe(201)
     expect(res.data).toMatchObject({ status: 'done', replaced: true, epoch: 2 })
     const upcoming = await mainTab.waitFor((m): m is Upcoming => m.type === 'upcoming', from)
-    expect(upcoming).toMatchObject({ action: 'reset' })
+    // 되돌리기와 구분되게 원인을 싣는다(M5-8 후속). 앱은 이것으로 예고와 '보낼 수 없음' 문구를 고른다.
+    expect(upcoming).toEqual({ type: 'upcoming', action: 'reset', inMs: 100, cause: 'merge' })
     const reset = await mainTab.waitFor((m): m is Reset => m.type === 'reset', from)
     expect(reset.epoch).toBe(2)
+    expect(reset.cause).toBe('merge')
+    expect(reset.autoCommitBranch).toBeUndefined()
     expect(sameScene(reset.scene, await storedScene(res.data.commit.id))).toBe(true)
     expect(Object.keys(reset.scene.walls).sort()).toEqual(['m1', 'w1'])
     // 이전 세대로 늦게 온 편집은 적용하지 않는다(미리보기가 알린 대로).
     const late = mainTab.submit([thickness('w1', 444)], { epoch: 1 })
     expect(await mainTab.result(late.opNo)).toMatchObject({ type: 'reject', rejection: { code: 'EPOCH' } })
+    // 끊긴 사이 병합이 있었던 탭은 다시 연결할 때 원인을 받는다.
+    const old = await LiveClient.open(t.f.writer, t.live('main'))
+    expect(await old.hello(0, 1)).toMatchObject({ epoch: 2, cause: 'merge' })
+    old.socket.close()
     mainTab.socket.close()
     branchTab.socket.close()
   })

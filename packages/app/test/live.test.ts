@@ -5,7 +5,7 @@ import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ServerApi } from '../src/state/server/api.ts'
 import { ServerHomeSession, type ServerSessionOptions } from '../src/state/server/live-session.ts'
-import { conflictTarget, describeEvent, statusLabel, upcomingText, type LiveNotice } from '../src/state/server/live-text.ts'
+import { conflictTarget, describeEvent, statusLabel, strandedText, upcomingText, upcomingTitle, type LiveNotice } from '../src/state/server/live-text.ts'
 import { forgetSpaceScenes, liveTransport, CLOSE_FORBIDDEN } from '../src/state/server/open-server.ts'
 import { routeKey, serverRoute, serverRouteOf } from '../src/state/route.ts'
 import { ServerImages } from '../src/state/server/server-images.ts'
@@ -399,5 +399,96 @@ describe('다른 사람의 병합 알림 (M5-8 기준 2)', () => {
     w.room().reset(applyChanges(homeScene, merged(homeScene, '되돌림')))
     await until(() => a.notices.length > 1)
     expect(a.notices.at(-1)!.text).toContain('이 집이 되돌려졌습니다')
+  })
+})
+
+describe('교체 원인에 맞는 예고와 보내지 못한 변경 문구 (M5-8 후속)', () => {
+  const merged = (scene: Scene, name: string) => updateEntity(scene, 'rooms', 'room-living', { name })
+
+  it('예고 문구와 제목은 원인을 따르고, 원인이 없으면(옛 서버) 지금의 되돌리기 문구다', () => {
+    const revert = '3초 뒤 다른 사람이 이 집을 되돌립니다. 그때까지 고친 것은 되돌리기 전 기록에 남습니다.'
+    expect(upcomingText('reset', 3)).toBe(revert)
+    expect(upcomingText('reset', 3, 'revert')).toBe(revert)
+    expect(upcomingText('reset', 3, 'merge')).toBe('3초 뒤 병합한 내용으로 이 집을 바꿉니다. 그때까지 보낸 변경은 병합 결과에 들어갑니다.')
+    expect(upcomingText('reset', 0, 'move')).toBe('곧 옮기는 중인 집을 다시 올려 서버의 집을 바꿉니다.')
+    expect(upcomingText('branchGone', 5, 'merge')).toBe(upcomingText('branchGone', 5))
+    expect([upcomingTitle('reset'), upcomingTitle('reset', 'revert'), upcomingTitle('reset', 'merge'), upcomingTitle('reset', 'move'), upcomingTitle('branchGone', 'merge')])
+      .toEqual(['되돌리기 예고', '되돌리기 예고', '병합 예고', '집 바꿈 예고', '브랜치 삭제 예고'])
+    for (const cause of ['merge', 'move'] as const) expect(upcomingText('reset', 3, cause)).not.toContain('되돌')
+  })
+
+  it('보내지 못한 변경의 이유는 원인을 따르고, 원인이 없으면 지금의 되돌리기 문구다', () => {
+    expect(strandedText(2, 'epoch', false)).toBe('그사이 집이 되돌려져 보내지 못한 변경이 2개 있습니다. 파일로 저장하거나 버릴 수 있습니다.')
+    expect(strandedText(2, 'epoch', true, 'revert')).toBe('그사이 집이 되돌려져 보내지 못한 변경이 2개 있습니다. 파일로 저장하거나 되돌리기 전 브랜치로 옮기거나 버릴 수 있습니다.')
+    expect(strandedText(1, 'epoch', false, 'merge')).toBe('그사이 큰 병합으로 집이 바뀌어 보내지 못한 변경이 1개 있습니다. 파일로 저장하거나 버릴 수 있습니다.')
+    expect(strandedText(1, 'epoch', false, 'move')).toBe('그사이 옮기는 중인 집이 다시 올라와 보내지 못한 변경이 1개 있습니다. 파일로 저장하거나 버릴 수 있습니다.')
+    // 권한·브랜치 삭제가 이유면 원인과 관계없다.
+    expect(strandedText(1, 'forbidden', false, 'merge')).toBe(strandedText(1, 'forbidden', false))
+    expect(strandedText(1, 'branch-gone', false, 'merge')).toBe(strandedText(1, 'branch-gone', false))
+  })
+
+  it('큰 병합의 예고와 교체를 받으면 병합 예고를 보이고, 보내지 못한 변경을 병합 때문이라고 알린다', async () => {
+    const w = make()
+    // 마지막 커밋을 읽지 못해도 원인으로 병합임을 안다.
+    const a = await w.open('ann', { latestMerge: async () => { throw new Error('끊김') } })
+    w.room().upcoming('reset', 3000, 'merge')
+    await until(() => a.session.getSnapshot().live!.upcoming !== null)
+    expect(a.session.getSnapshot().live!.upcoming).toMatchObject({ action: 'reset', cause: 'merge' })
+    a.offline()
+    await until(() => a.session.getSnapshot().live!.status === 'offline')
+    a.session.edit(updateEntity(a.session.getSnapshot().scene, 'rooms', 'room-living', { name: '병합 전에 고침' }), '이름')
+    w.room().reset(applyChanges(homeScene, merged(homeScene, '큰 병합')), undefined, 'merge')
+    a.online()
+    await until(() => a.session.getSnapshot().live!.stranded === 1)
+    const live = a.session.getSnapshot().live!
+    expect(live).toMatchObject({ strandedReason: 'epoch', strandedCause: 'merge', canMove: false, upcoming: null })
+    expect(strandedText(live.stranded, live.strandedReason!, live.canMove, live.strandedCause ?? undefined)).toContain('큰 병합으로 집이 바뀌어')
+    await until(() => a.notices.some((n) => n.text.includes('병합')))
+    expect(a.notices.at(-1)!.text).toBe('병합한 내용으로 이 집이 바뀌었습니다. 화면을 새 내용으로 바꾸고 실행 취소 기록을 비웠습니다.')
+  })
+
+  it('원인이 되돌리기면 마지막 커밋이 병합이어도 되돌리기로, 원인이 병합이면 병합 커밋을 읽어 알린다', async () => {
+    const w = make()
+    let reads = 0
+    const a = await w.open('ann', { latestMerge: async () => { reads += 1; return { commitId: 'm', by: '밥', from: '큰 안' } } })
+    w.room().reset(applyChanges(homeScene, merged(homeScene, '되돌림')), undefined, 'revert')
+    await until(() => a.notices.length > 0)
+    expect(a.notices.at(-1)!.text).toBe('이 집이 되돌려졌습니다. 화면을 새 내용으로 바꾸고 실행 취소 기록을 비웠습니다.')
+    expect(reads).toBe(0)
+    w.room().reset(applyChanges(homeScene, merged(homeScene, '큰 병합')), undefined, 'merge')
+    await until(() => a.notices.length > 1)
+    expect(a.notices.at(-1)!.text).toContain('‘큰 안’ 브랜치가 이 브랜치에 병합되었습니다.')
+    w.room().reset(applyChanges(homeScene, merged(homeScene, '다시 올림')), undefined, 'move')
+    await until(() => a.notices.length > 2)
+    expect(a.notices.at(-1)!.text).toBe('옮기는 중인 집을 다시 올려 서버의 집이 바뀌었습니다. 화면을 새 내용으로 바꾸고 실행 취소 기록을 비웠습니다.')
+    expect(reads).toBe(1)
+  })
+
+  it('이 탭이 보낸 병합의 교체면 커밋을 읽지 못해도 알리지 않는다', async () => {
+    const w = make()
+    const a = await w.open('ann', { latestMerge: async () => { throw new Error('끊김') }, mergingHere: () => true })
+    w.room().reset(applyChanges(homeScene, merged(homeScene, '내 병합')), undefined, 'merge')
+    await until(() => roomName(a.session) === '내 병합')
+    await new Promise((resolve) => { setTimeout(resolve, 30) })
+    expect(a.notices).toEqual([])
+  })
+
+  it('보내지 못한 변경의 원인이 섞이면 원인 없이(되돌리기 문구로) 보인다', async () => {
+    const w = make()
+    const a = await w.open('ann')
+    a.offline()
+    await until(() => a.session.getSnapshot().live!.status === 'offline')
+    a.session.edit(updateEntity(a.session.getSnapshot().scene, 'rooms', 'room-living', { name: '첫째' }), '이름')
+    w.room().reset(structuredClone(w.room().scene), undefined, 'merge')
+    a.online()
+    await until(() => a.session.getSnapshot().live!.stranded === 1)
+    expect(a.session.getSnapshot().live!.strandedCause).toBe('merge')
+    a.offline()
+    await until(() => a.session.getSnapshot().live!.status === 'offline')
+    a.session.edit(updateEntity(a.session.getSnapshot().scene, 'rooms', 'room-living', { name: '둘째' }), '이름')
+    w.room().reset(structuredClone(w.room().scene), undefined, 'revert')
+    a.online()
+    await until(() => a.session.getSnapshot().live!.stranded === 2)
+    expect(a.session.getSnapshot().live).toMatchObject({ strandedReason: 'epoch', strandedCause: null })
   })
 })

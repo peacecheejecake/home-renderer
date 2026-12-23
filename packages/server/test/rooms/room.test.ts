@@ -1,4 +1,4 @@
-import { PROTOCOL_VERSION, type Confirm, type Reject, type Welcome } from '@home-renderer/collab'
+import { PROTOCOL_VERSION, type Confirm, type Reject, type Reset, type Upcoming, type Welcome } from '@home-renderer/collab'
 import { afterEach, describe, expect, it } from 'vitest'
 import { RoomManager } from '../../src/rooms/manager.ts'
 import { Browser } from '../helpers.ts'
@@ -202,6 +202,48 @@ describe('M3-8과 맞춘 것', () => {
     await room.close()
     const later = await LiveClient.open(r.f.owner, r.path())
     expect((await later.hello(0, 1)).autoCommitBranch).toBe('auto-1')
+  })
+
+  it('교체의 원인을 reset과, 끊긴 사이 교체가 있었던 탭의 welcome에 싣고 방을 다시 열어도 남긴다(M5-8 후속)', async () => {
+    r = await startRooms()
+    const room = (await r.manager.open(r.f.spaceId, 'main'))!
+    const watching = await LiveClient.open(r.f.owner, r.path())
+    await watching.hello()
+    const from = watching.messages.length
+    await room.replace('merge', (view) => ({ scene: structuredClone(view.scene), write: () => ({ result: undefined }) }))
+    const reset = await watching.waitFor((m): m is Reset => m.type === 'reset', from)
+    expect(reset).toMatchObject({ epoch: 2, cause: 'merge' })
+    expect(reset.autoCommitBranch).toBeUndefined()
+    const old = await LiveClient.open(r.f.owner, r.path())
+    const welcome = await old.hello(0, 1)
+    expect(welcome).toMatchObject({ epoch: 2, cause: 'merge' })
+    expect(welcome.autoCommitBranch).toBeUndefined()
+    // 처음 여는 탭과 같은 세대의 탭에는 주지 않는다.
+    expect((await (await LiveClient.open(r.f.owner, r.path())).hello(0, 0)).cause).toBeUndefined()
+    expect((await (await LiveClient.open(r.f.owner, r.path())).hello(0, 2)).cause).toBeUndefined()
+    await room.close()
+    expect((await (await LiveClient.open(r.f.owner, r.path())).hello(0, 1)).cause).toBe('merge')
+    // 원인 없이 바꾸면(Room.reset) 앞 원인이 남지 않는다.
+    const reopened = (await r.manager.open(r.f.spaceId, 'main'))!
+    await reopened.reset(structuredClone(reopened.view.scene))
+    expect((await (await LiveClient.open(r.f.owner, r.path())).hello(0, 2)).cause).toBeUndefined()
+    await reopened.replace('revert', (view) => ({ scene: structuredClone(view.scene), write: () => ({ result: undefined, autoCommitBranch: 'auto-9' }) }))
+    expect(await (await LiveClient.open(r.f.owner, r.path())).hello(0, 1)).toMatchObject({ epoch: 4, cause: 'revert', autoCommitBranch: 'auto-9' })
+  })
+
+  it('되돌리기 예고에만 원인을 싣는다(M5-8 후속)', async () => {
+    r = await startRooms()
+    const room = (await r.manager.open(r.f.spaceId, 'main'))!
+    const a = await LiveClient.open(r.f.owner, r.path())
+    await a.hello()
+    const from = a.messages.length
+    room.notifyUpcoming('reset', 1000, 'merge')
+    room.notifyUpcoming('branchGone', 1000)
+    await a.waitFor((m): m is Upcoming => m.type === 'upcoming' && m.action === 'branchGone', from)
+    expect(a.messages.slice(from).filter((m) => m.type === 'upcoming')).toEqual([
+      { type: 'upcoming', action: 'reset', inMs: 1000, cause: 'merge' },
+      { type: 'upcoming', action: 'branchGone', inMs: 1000 },
+    ])
   })
 })
 

@@ -1,4 +1,4 @@
-import { COLLAB_LIMITS, touchedKeys, type Confirm, type LogEntry, type Reject, type RoomState, type RoomStore } from '@home-renderer/collab'
+import { COLLAB_LIMITS, replaceCause, touchedKeys, type Confirm, type LogEntry, type Reject, type ReplaceCause, type RoomState, type RoomStore } from '@home-renderer/collab'
 import { emptyScene, findEntity, kinds, sceneImages, type Change, type EntityOf, type Kind, type Scene } from '@home-renderer/scene-core'
 import type { DatabaseSync } from 'node:sqlite'
 import { transaction } from '../db/sqlite.ts'
@@ -45,14 +45,14 @@ export interface SpaceRoomStore extends RoomStore {
    * 작업본을 통째로 바꾼다(RoomStore.reset). autoCommitBranch는 이 되돌리기가 만든 자동 커밋 브랜치이며,
    * 이전 세대로 다시 연결한 탭에 welcome.autoCommitBranch로 알린다.
    * within은 같은 트랜잭션 안에서 먼저 부른다(이력 커밋, M3-10). 던지면 아무것도 바뀌지 않는다.
-   * within이 돌려준 autoCommitBranch가 있으면 state의 것 대신 쓴다.
+   * within이 돌려준 autoCommitBranch가 있으면 state의 것 대신 쓴다. cause는 교체의 원인이며 welcome.cause로 알린다(없으면 원인 모름).
    */
-  reset(branchId: string, state: { scene: Scene; seq: number; epoch: number; autoCommitBranch?: string }, within?: () => { autoCommitBranch?: string } | void): Promise<void>
+  reset(branchId: string, state: { scene: Scene; seq: number; epoch: number; autoCommitBranch?: string; cause?: ReplaceCause }, within?: () => { autoCommitBranch?: string } | void): Promise<void>
   /**
-   * 변경 기록의 범위(기록이 빠짐없는 시작 floor, 이 seq 뒤부터)와 끝(seq), 마지막 되돌리기의 자동 커밋 브랜치.
+   * 변경 기록의 범위(기록이 빠짐없는 시작 floor, 이 seq 뒤부터)와 끝(seq), 마지막 되돌리기의 자동 커밋 브랜치와 마지막 교체의 원인.
    * 작업본이 없으면 null
    */
-  logRange(branchId: string): Promise<{ floor: number; seq: number; count: number; autoCommitBranch: string | null } | null>
+  logRange(branchId: string): Promise<{ floor: number; seq: number; count: number; autoCommitBranch: string | null; cause: ReplaceCause | null } | null>
 }
 
 export interface RoomStores {
@@ -69,7 +69,7 @@ const IMAGE_SCAN_ROWS = 2000
 const IMAGE_SCAN_LOG_ROWS = 50
 const yieldToLoop = () => new Promise<void>((resolve) => setImmediate(resolve))
 
-interface BranchRow { seq: number; epoch: number; log_floor: number; head: string; auto_commit_branch: string | null }
+interface BranchRow { seq: number; epoch: number; log_floor: number; head: string; auto_commit_branch: string | null; reset_cause: string | null }
 interface ClientRow { client_id: string; user_id: string; last_op_no: number; rejects: string }
 
 /** 장면에서 요소 표를 뺀 나머지(schemaVersion 등). 변경(Change)은 요소만 바꾸므로 만들 때와 reset 때만 쓴다. */
@@ -82,11 +82,11 @@ function headOf(scene: Scene): string {
 export function createRoomStores(db: DatabaseSync, options: { now?: () => number } = {}): RoomStores {
   const now = options.now ?? Date.now
   const q = {
-    branch: db.prepare('SELECT seq, epoch, log_floor, head, auto_commit_branch FROM room_branches WHERE space_id = ? AND branch_id = ?'),
+    branch: db.prepare('SELECT seq, epoch, log_floor, head, auto_commit_branch, reset_cause FROM room_branches WHERE space_id = ? AND branch_id = ?'),
     insertBranch: db.prepare(`INSERT INTO room_branches (space_id, branch_id, seq, epoch, log_floor, head, updated_at)
       VALUES (?, ?, 0, 1, 0, ?, ?) ON CONFLICT DO NOTHING`),
     advance: db.prepare('UPDATE room_branches SET seq = ?, updated_at = ? WHERE space_id = ? AND branch_id = ?'),
-    resetBranch: db.prepare(`UPDATE room_branches SET seq = ?, epoch = ?, log_floor = ?, head = ?, auto_commit_branch = ?, updated_at = ?
+    resetBranch: db.prepare(`UPDATE room_branches SET seq = ?, epoch = ?, log_floor = ?, head = ?, auto_commit_branch = ?, reset_cause = ?, updated_at = ?
       WHERE space_id = ? AND branch_id = ?`),
     setFloor: db.prepare('UPDATE room_branches SET log_floor = MAX(log_floor, ?) WHERE space_id = ? AND branch_id = ?'),
     deleteBranch: db.prepare('DELETE FROM room_branches WHERE space_id = ? AND branch_id = ?'),
@@ -258,7 +258,7 @@ export function createRoomStores(db: DatabaseSync, options: { now?: () => number
           writeEntities(branchId, state.scene, allKeys(state.scene))
           q.clearLog.run(spaceId, branchId)
           q.clearRejects.run(spaceId, branchId)
-          q.resetBranch.run(state.seq, state.epoch, state.seq, headOf(state.scene), state.autoCommitBranch ?? null, now(), spaceId, branchId)
+          q.resetBranch.run(state.seq, state.epoch, state.seq, headOf(state.scene), state.autoCommitBranch ?? null, state.cause ?? null, now(), spaceId, branchId)
         })
       },
 
@@ -310,7 +310,7 @@ export function createRoomStores(db: DatabaseSync, options: { now?: () => number
         const row = branch(branchId)
         if (!row) return null
         const { n } = q.logCount.get(spaceId, branchId) as { n: number }
-        return { floor: row.log_floor, seq: row.seq, count: n, autoCommitBranch: row.auto_commit_branch }
+        return { floor: row.log_floor, seq: row.seq, count: n, autoCommitBranch: row.auto_commit_branch, cause: replaceCause(row.reset_cause) ?? null }
       },
     }
     return self

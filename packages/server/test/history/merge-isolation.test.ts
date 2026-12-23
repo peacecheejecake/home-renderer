@@ -41,7 +41,7 @@ async function tab(b: Browser, branchId: string) {
 
 async function prepare() {
   const room = (await t.manager.open(t.f.spaceId, 'main'))!
-  await room.replace(() => ({ scene: worstScene(), write: () => ({ result: undefined }) }))
+  await room.replace('merge', () => ({ scene: worstScene(), write: () => ({ result: undefined }) }))
   const base = (await t.commit(t.f.owner, '처음')).data.commit as Commit
   const branch = async (name: string) =>
     (await t.f.owner.request('POST', t.api('/branches'), { json: { name, from: base.id, requestId: newRequestId() } })).data.branch.id as string

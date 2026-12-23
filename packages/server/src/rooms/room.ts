@@ -1,7 +1,7 @@
 import {
   findConflicts, pickEntities, PROTOCOL_VERSION, touchedKeys,
   type BatchKind, type ClientMessage, type Closed, type Confirm, type Hello, type Reject, type Reset, type RoomState,
-  type ImagePurged, type Submit, type Tick, type Upcoming, type Welcome,
+  type ImagePurged, type ReplaceCause, type Submit, type Tick, type Upcoming, type Welcome,
 } from '@home-renderer/collab'
 import { checkBatch, type Actor, type BatchOutcome, type Change, type Rejection, type Scene, type WireChange } from '@home-renderer/scene-core'
 import { randomUUID } from 'node:crypto'
@@ -20,6 +20,8 @@ export interface RoomOptions {
   logFloor: number
   /** 마지막 되돌리기가 만든 자동 커밋 브랜치(store.logRange) */
   autoCommitBranch?: string | null
+  /** 마지막 교체의 원인(store.logRange) */
+  resetCause?: ReplaceCause | null
   limits: RoomLimits
   now: () => number
   log: RoomLog
@@ -153,6 +155,7 @@ export class Room {
   #state: RoomState
   #logFloor: number
   #autoCommitBranch: string | null
+  #resetCause: ReplaceCause | null
   /** 마지막으로 모두에게 보낸 시각(performance.now). 조용하면 tick을 보낸다. */
   #lastBroadcast = performance.now()
   readonly #ticker: NodeJS.Timeout
@@ -186,6 +189,7 @@ export class Room {
     this.#state = options.state
     this.#logFloor = options.logFloor
     this.#autoCommitBranch = options.autoCommitBranch ?? null
+    this.#resetCause = options.resetCause ?? null
     this.#limits = options.limits
     this.#now = options.now
     this.#log = options.log
@@ -260,10 +264,11 @@ export class Room {
   /**
    * 작업본을 통째로 바꾸고 세대를 올린다(접속 중 되돌리기, 다른 커밋으로 바꾸기. M3-10).
    * 모든 탭에 reset을 보내며, 이전 세대의 대기 묶음은 이후 EPOCH로 거절된다. seq는 이어 간다.
+   * cause는 교체의 원인으로 reset과 이후 welcome에 실린다(없으면 원인 모름, 앱은 되돌리기 문구를 쓴다).
    */
-  reset(scene: Scene, options: { autoCommitBranch?: string } = {}): Promise<RoomView> {
+  reset(scene: Scene, options: { autoCommitBranch?: string; cause?: ReplaceCause } = {}): Promise<RoomView> {
     return this.#enqueue(async () => {
-      await this.#reset(scene, options.autoCommitBranch)
+      await this.#reset(scene, options.autoCommitBranch, options.cause)
       return this.view
     })
   }
@@ -272,13 +277,14 @@ export class Room {
    * 같은 차례 안에서 지금 장면을 보고 바꿀 장면을 정한 뒤 작업본을 바꾼다(M3-10 되돌리기).
    * prepare가 skip을 돌려주면 아무것도 바꾸지 않는다. write는 작업본 교체와 같은 트랜잭션 안에서 부른다.
    * 그래서 자동 커밋, 새 커밋, 작업본 교체가 함께 남거나 함께 남지 않는다. 그사이 다른 묶음은 처리되지 않는다.
+   * cause는 교체의 원인이다. 앱이 예고(notifyUpcoming)와 같은 원인으로 '보낼 수 없음'의 이유를 보이므로 반드시 준다.
    */
-  replace<T>(prepare: (view: RoomView) => ReplaceStep<T> | Promise<ReplaceStep<T>>): Promise<T> {
+  replace<T>(cause: ReplaceCause, prepare: (view: RoomView) => ReplaceStep<T> | Promise<ReplaceStep<T>>): Promise<T> {
     return this.#enqueue(async () => {
       const step = await prepare(this.view)
       if ('skip' in step) return step.skip
       let result!: T
-      await this.#reset(step.scene, undefined, () => {
+      await this.#reset(step.scene, undefined, cause, () => {
         const written = step.write()
         result = written.result
         return written.autoCommitBranch !== undefined ? { autoCommitBranch: written.autoCommitBranch } : {}
@@ -287,23 +293,24 @@ export class Room {
     })
   }
 
-  async #reset(scene: Scene, given: string | undefined, within?: () => { autoCommitBranch?: string }) {
+  async #reset(scene: Scene, given: string | undefined, cause: ReplaceCause | undefined, within?: () => { autoCommitBranch?: string }) {
     const epoch = this.#state.epoch + 1
     const seq = this.#state.seq
     let autoCommitBranch = given ?? null
-    await this.#store.reset(this.branchId, { scene, seq, epoch, ...(autoCommitBranch !== null && { autoCommitBranch }) }, within && (() => {
+    await this.#store.reset(this.branchId, { scene, seq, epoch, ...(autoCommitBranch !== null && { autoCommitBranch }), ...(cause !== undefined && { cause }) }, within && (() => {
       const extra = within()
       if (extra.autoCommitBranch !== undefined) autoCommitBranch = extra.autoCommitBranch
       return extra
     }))
     this.#autoCommitBranch = autoCommitBranch
+    this.#resetCause = cause ?? null
     this.#state = { ...this.#state, scene, epoch }
     this.#logFloor = seq
     this.#recent = []
     this.#recentKeys = 0
     for (const held of this.#held.values()) for (const h of held.values()) h.peer.queued -= 1
     this.#held.clear()
-    const message: Reset = { type: 'reset', epoch, seq, scene, ...(autoCommitBranch !== null && { autoCommitBranch }) }
+    const message: Reset = { type: 'reset', epoch, seq, scene, ...(autoCommitBranch !== null && { autoCommitBranch }), ...(cause !== undefined && { cause }) }
     this.#broadcast(message)
   }
 
@@ -431,6 +438,8 @@ export class Room {
       // 마지막 되돌리기의 브랜치만 둔다. 되돌리기가 두 번 있었고 두 번째가 자동 커밋을 만들지 않았으면(바뀐 것이 없었으면)
       // 첫 세대의 탭은 첫 브랜치를 받지 못한다. 그 탭의 대기 묶음은 어차피 이전 세대라 적용되지 않고, M3-8이 파일로 보존한다.
       ...(hello.epoch > 0 && hello.epoch < epoch && this.#autoCommitBranch !== null && { autoCommitBranch: this.#autoCommitBranch }),
+      // 원인도 같은 탭에만, 마지막 교체의 것만 준다. 끊긴 사이 교체가 여럿이면 이전 것의 원인은 알리지 못한다.
+      ...(hello.epoch > 0 && hello.epoch < epoch && this.#resetCause !== null && { cause: this.#resetCause }),
     }
     peer.send(welcome)
     peer.ready = true
@@ -591,11 +600,14 @@ export class Room {
 
   /**
    * 곧 작업본을 바꾸거나(되돌리기) 브랜치를 지운다고 접속자에게 미리 알린다(VC-4, 계획 1장 8번). 줄을 거치지 않고 바로 보낸다.
-   * 실제 처리는 부르는 쪽이 inMs쯤 기다린 뒤에 한다. 그사이 보낸 편집은 자동 커밋에 들어간다.
+   * 실제 처리는 부르는 쪽이 inMs쯤 기다린 뒤에 한다. 그사이 보낸 편집은 자동 커밋(병합이면 병합 결과)에 들어간다.
+   * reset 예고는 cause(교체의 원인)를 함께 보낸다. 뒤따르는 replace와 같은 값을 준다.
    */
-  notifyUpcoming(action: Upcoming['action'], inMs: number): void {
+  notifyUpcoming(action: 'branchGone', inMs: number): void
+  notifyUpcoming(action: 'reset', inMs: number, cause: ReplaceCause): void
+  notifyUpcoming(action: Upcoming['action'], inMs: number, cause?: ReplaceCause): void {
     if (this.#status !== 'open') return
-    const data = JSON.stringify({ type: 'upcoming', action, inMs } satisfies Upcoming)
+    const data = JSON.stringify({ type: 'upcoming', action, inMs, ...(action === 'reset' && cause !== undefined && { cause }) } satisfies Upcoming)
     for (const peer of this.#peers) if (peer.ready) peer.sendRaw(data)
   }
 

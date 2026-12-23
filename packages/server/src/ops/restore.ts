@@ -70,6 +70,8 @@ async function sha256File(path: string): Promise<string> {
 
 const tableExists = (db: DatabaseSync, name: string) =>
   db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined
+const columnExists = (db: DatabaseSync, table: string, column: string) =>
+  db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name = ?').get(table, column) !== undefined
 
 /**
  * 복구로 방의 세대를 이만큼 올린다. 사라진 미래에 되돌리기가 있었다면 탭이 그 세대 번호를 들고 있을 수 있어,
@@ -81,6 +83,9 @@ export const RESTORE_EPOCH_JUMP = 1_000_000
 export function resetRooms(db: DatabaseSync, now: number): number {
   if (!tableExists(db, 'room_branches')) return 0
   const changed = Number(db.prepare('UPDATE room_branches SET epoch = epoch + ?, auto_commit_branch = NULL, updated_at = ?').run(RESTORE_EPOCH_JUMP, now).changes)
+  // 복구한 시점의 마지막 교체 원인(예: 병합)을 남기면 다시 연결한 탭이 복구를 그 원인으로 알린다. 원인 모름(옛 문구 '되돌려져')으로 둔다.
+  // 원인 열이 생기기 전의 백업이면 열이 없다. 그 백업은 나중 이전(migration)이 NULL로 더한다.
+  if (columnExists(db, 'room_branches', 'reset_cause')) db.exec('UPDATE room_branches SET reset_cause = NULL')
   if (tableExists(db, 'room_clients')) db.exec('DELETE FROM room_clients')
   return changed
 }

@@ -170,9 +170,10 @@ export function moveRoutes(options: MoveRouteOptions): (deps: AppDeps) => Route[
       const token = createHash('sha256').update(JSON.stringify(scene)).digest('hex')
       if (!await rooms.createWorkingCopy(spaceId, MAIN_BRANCH, scene)) {
         // 앞서 넣은 장면이 있다(이 기기의 집이 그사이 바뀌어 다시 보낸 경우). 방의 차례 안에서 통째로 바꾼다.
+        // 옮기는 사람이 기다리지 않고 다시 보내는 요청이라 예고하지 않는다. 그사이 연 탭의 대기 편집은 원인 move로 알린다.
         const room = await rooms.open(spaceId, MAIN_BRANCH)
         if (!room) return { status: 404, json: { error: 'NOT_FOUND' } }
-        await room.replace(() => ({ scene, write: () => ({ result: undefined }) }))
+        await room.replace('move', () => ({ scene, write: () => ({ result: undefined }) }))
       }
       q.token.run(token, ctx.user!.id, id)
       return { status: 200, json: { sceneToken: token } }

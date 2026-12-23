@@ -220,7 +220,7 @@ export class RoomManager {
     this.opened += 1
     const k = key(spaceId, branchId)
     const room: Room = new Room({
-      store, branchId, state, logFloor: range?.floor ?? state.seq, autoCommitBranch: range?.autoCommitBranch ?? null, limits: this.limits, now: this.#now, log: this.#log, yieldBetweenTasks: this.#yield,
+      store, branchId, state, logFloor: range?.floor ?? state.seq, autoCommitBranch: range?.autoCommitBranch ?? null, resetCause: range?.cause ?? null, limits: this.limits, now: this.#now, log: this.#log, yieldBetweenTasks: this.#yield,
       ...(this.#names && { names: this.#names }),
       onFailed: () => {
         const entry = this.#rooms.get(k)

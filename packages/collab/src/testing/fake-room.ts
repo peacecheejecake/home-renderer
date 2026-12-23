@@ -4,7 +4,7 @@ import { findConflicts } from '../conflicts.ts'
 import { pickPresenceColor, type PresenceMessage, type PresencePeer } from '../presence.ts'
 import {
   COLLAB_LIMITS, PROTOCOL_VERSION, parseClientMessage,
-  type ClientMessage, type Closed, type Confirm, type Hello, type Reject, type ServerMessage, type Submit, type Welcome,
+  type ClientMessage, type Closed, type Confirm, type Hello, type Reject, type ReplaceCause, type ServerMessage, type Submit, type Welcome,
 } from '../protocol.ts'
 
 /**
@@ -64,6 +64,7 @@ export class FakeRoom {
   #epoch: number
   /** 마지막 되돌리기의 자동 커밋 브랜치 */
   #autoCommitBranch: string | null = null
+  #cause: ReplaceCause | null = null
   #log: Confirm[] = []
   readonly #clients = new Map<string, ClientRecord>()
   readonly #held = new Map<string, Map<number, Submit>>()
@@ -195,6 +196,7 @@ export class FakeRoom {
       rejects: record.rejects,
       // 실제 방(server/src/rooms/room.ts)처럼 이전 세대에서 온 클라이언트에게만 마지막 자동 커밋 브랜치를 알린다.
       ...(hello.epoch > 0 && hello.epoch < this.#epoch && this.#autoCommitBranch !== null && { autoCommitBranch: this.#autoCommitBranch }),
+      ...(hello.epoch > 0 && hello.epoch < this.#epoch && this.#cause !== null && { cause: this.#cause }),
     }
     this.#send(conn, welcome)
     conn.passive = hello.passive === true
@@ -282,9 +284,10 @@ export class FakeRoom {
   }
 
   /** 접속 중 되돌리기: 작업본을 바꾸고 세대를 올린다. 기록과 최근 거절을 비우고 lastOpNo는 남긴다. */
-  reset(scene: Scene, autoCommitBranch?: string) {
+  reset(scene: Scene, autoCommitBranch?: string, cause?: ReplaceCause) {
     this.#epoch += 1
     this.#autoCommitBranch = autoCommitBranch ?? null
+    this.#cause = cause ?? null
     this.#scene = scene
     this.#log = []
     for (const record of this.#clients.values()) record.rejects = []
@@ -294,6 +297,7 @@ export class FakeRoom {
         this.#send(conn, {
           type: 'reset', epoch: this.#epoch, seq: this.#seq, scene,
           ...(autoCommitBranch !== undefined && { autoCommitBranch }),
+          ...(cause !== undefined && { cause }),
         })
       }
     }
@@ -301,8 +305,8 @@ export class FakeRoom {
   }
 
   /** 되돌리기나 브랜치 삭제를 예고한다(M3-10의 Upcoming). 처리는 reset이나 removeBranch로 따로 한다. */
-  upcoming(action: 'reset' | 'branchGone', inMs: number) {
-    for (const conn of this.#conns) if (conn.clientId) this.#send(conn, { type: 'upcoming', action, inMs })
+  upcoming(action: 'reset' | 'branchGone', inMs: number, cause?: ReplaceCause) {
+    for (const conn of this.#conns) if (conn.clientId) this.#send(conn, { type: 'upcoming', action, inMs, ...(cause !== undefined && { cause }) })
   }
 
   /** 소유자가 사진을 완전히 지웠다고 알린다(protocol의 ImagePurged). */

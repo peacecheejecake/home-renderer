@@ -2,7 +2,7 @@ import { applyChanges, updateEntity, type Change } from '@home-renderer/scene-co
 import { homeScene } from '@home-renderer/scene-core/fixtures/home'
 import { describe, expect, it } from 'vitest'
 import {
-  COLLAB_LIMITS, PRESENCE_COLORS, PRESENCE_LIMITS, PROTOCOL_VERSION, PresenceTracker, findConflicts, parseClientMessage, pickPresenceColor,
+  COLLAB_LIMITS, PRESENCE_COLORS, PRESENCE_LIMITS, PROTOCOL_VERSION, PresenceTracker, REPLACE_CAUSES, findConflicts, parseClientMessage, pickPresenceColor, replaceCause,
 } from '../src/index.ts'
 import { VirtualClock } from '../src/testing/index.ts'
 
@@ -108,5 +108,12 @@ describe('겹침 알림', () => {
     // 자기 확정만 겹치면 알리지 않는다.
     expect(findConflicts(mine, 'a', [{ seq: 4, clientId: 'a', changes: rename('a0') }])).toEqual([])
     expect(applyChanges(homeScene, mine).rooms['room-living']!.name).toBe('a1')
+  })
+})
+
+describe('교체 원인 값 거르기 (M5-8 후속)', () => {
+  it('알려진 원인만 남기고 모르는 값과 문자열이 아닌 값은 원인 모름이다', () => {
+    for (const cause of REPLACE_CAUSES) expect(replaceCause(cause)).toBe(cause)
+    for (const value of [undefined, null, '', 'future-cause', 'MERGE', 1, {}, ['merge']]) expect(replaceCause(value)).toBeUndefined()
   })
 })

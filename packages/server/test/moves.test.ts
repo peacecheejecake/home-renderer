@@ -6,6 +6,7 @@ import { createHistoryStores } from '../src/history/store.ts'
 import { SpaceTrash } from '../src/history/trash.ts'
 import { MOVE_COMMIT_MESSAGE, moveRoutes } from '../src/moves/routes.ts'
 import { RoomManager } from '../src/rooms/manager.ts'
+import { createRoomStores } from '../src/rooms/store.ts'
 import { BodySlots } from '../src/http/io.ts'
 import { Browser, partialRequest, startServer, type Harness } from './helpers.ts'
 import { png } from './image-fixtures.ts'
@@ -124,6 +125,8 @@ describe('집 옮기기(M3-13)', () => {
     const second = await owner.request('POST', `/api/spaces/${spaceId}/move/scene?requestId=${id}`, { json: { requestId: id, scene: changed } })
     expect(second.status).toBe(200)
     expect(second.data.sceneToken).not.toBe(first.data.sceneToken)
+    // 작업본 교체의 원인은 이사(move)다. 그사이 연 탭은 되돌리기가 아니라 이 원인으로 알린다(M5-8 후속).
+    expect(await createRoomStores(h.store.db).forSpace(spaceId).logRange('main')).toMatchObject({ cause: 'move' })
     const stale = await owner.request('POST', `/api/spaces/${spaceId}/move/finish`, { json: { requestId: id, sceneToken: first.data.sceneToken } })
     expect(stale.status).toBe(409)
     expect(stale.data.error).toBe('SCENE_CHANGED')

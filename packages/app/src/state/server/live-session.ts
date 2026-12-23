@@ -1,5 +1,5 @@
 import type {
-  CollabClient, CollabEvent, ConnectionStatus, StrandReason, StrandedExport,
+  CollabClient, CollabEvent, ConnectionStatus, ReplaceCause, StrandReason, StrandedExport,
 } from '@home-renderer/collab'
 import { findEntity, type Change, type ElementRef, type FurnitureVersion, type Scene, type Selection } from '@home-renderer/scene-core'
 import type { Home } from '../homes.ts'
@@ -18,10 +18,15 @@ export interface LiveSnapshot {
   stranded: number
   storage: 'ok' | 'failed'
   canEdit: boolean
-  /** 예고된 되돌리기·브랜치 삭제. at은 처리 예정 시각(Date.now 기준). 처리되었거나 없으면 null */
-  upcoming: { action: 'reset' | 'branchGone'; at: number } | null
+  /** 예고된 되돌리기·병합·브랜치 삭제. at은 처리 예정 시각(Date.now 기준), cause는 교체의 원인(옛 서버면 없다). 처리되었거나 없으면 null */
+  upcoming: { action: 'reset' | 'branchGone'; at: number; cause?: ReplaceCause } | null
   /** 보낼 수 없게 된 변경의 이유(여럿이면 가장 무거운 것). 없으면 null */
   strandedReason: StrandReason | null
+  /**
+   * strandedReason이 epoch일 때 세대를 바꾼 교체의 원인. 그 이유의 묶음이 모두 같은 원인일 때만 있고,
+   * 모르거나 원인이 섞였으면 null(되돌리기 문구)이다.
+   */
+  strandedCause: ReplaceCause | null
   /** 되돌리기 전 자동 커밋 브랜치. 보낼 수 없게 된 변경을 여기로 옮길 수 있다. */
   autoCommitBranch: string | null
   /** 다른 브랜치로 옮길 수 있다(권한이 회수되었으면 파일로만 저장한다). */
@@ -187,9 +192,11 @@ export class ServerHomeSession implements HomeSession {
     const stranded = this.client.stranded()
     const reason = stranded.reduce<StrandReason | null>((worst, s) => (!worst || STRAND_WEIGHT[s.reason] > STRAND_WEIGHT[worst] ? s.reason : worst), null)
     const auto = stranded.find((s) => s.autoCommitBranch !== undefined)?.autoCommitBranch ?? null
+    const causes = new Set(stranded.filter((s) => s.reason === 'epoch').map((s) => s.cause ?? null))
+    const cause = reason === 'epoch' && causes.size === 1 ? [...causes][0]! : null
     return {
       status: state.status, pending: state.pending, stranded: state.stranded, storage: state.storage, canEdit: state.canEdit,
-      upcoming: previous?.upcoming ?? null, strandedReason: reason, autoCommitBranch: auto,
+      upcoming: previous?.upcoming ?? null, strandedReason: reason, strandedCause: cause, autoCommitBranch: auto,
       canMove: auto !== null && stranded.some((s) => s.canMove && s.autoCommitBranch === auto), signedOut: this.signedOut,
     }
   }
@@ -240,12 +247,14 @@ export class ServerHomeSession implements HomeSession {
         break
       case 'upcoming':
         // 처리 예정 시각은 collab의 시계(브라우저에서는 Date.now)로 온다. 시험에서는 같은 시계를 둘 다에 준다.
-        this.setUpcoming({ action: event.action, at: event.at })
+        this.setUpcoming({ action: event.action, at: event.at, ...(event.cause !== undefined && { cause: event.cause }) })
         return
       case 'reset':
         this.setUpcoming(null)
-        // 큰 병합은 작업본을 통째로 바꾸는 길로 온다(M5-6 교체 경로). 되돌리기와 같은 사건이라 마지막 커밋을 보고 문구를 고른다.
-        if (this.options.latestMerge && !event.autoCommitBranch) {
+        // 큰 병합은 작업본을 통째로 바꾸는 길로 온다(M5-6 교체 경로). 원인(cause)이 병합이면 병합 커밋을 읽어 누가 병합했는지 알린다.
+        // 원인을 보내지 않는 옛 서버면 되돌리기와 구분되지 않아 마지막 커밋을 보고 문구를 고른다.
+        if (event.cause === 'merge' && this.options.mergingHere?.()) return
+        if (this.options.latestMerge && !event.autoCommitBranch && (event.cause === undefined || event.cause === 'merge')) {
           void this.mergeOrReset(event)
           return
         }

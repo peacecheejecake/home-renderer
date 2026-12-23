@@ -13,6 +13,7 @@ import { merge } from './0090-merge.ts'
 import { ai } from './0120-ai.ts'
 import { productImports } from './0130-product-imports.ts'
 import { appSessions } from './0140-app-sessions.ts'
+import { roomResetCause } from './0150-room-reset-cause.ts'
 
 /** 서버의 모든 DB 변경. 새 변경은 파일을 더하고 여기에 적는다. */
-export const MIGRATIONS: readonly Migration[] = [accounts, images, library, rooms, history, sharing, memos, agents, moves, withdrawals, merge, ai, productImports, appSessions]
+export const MIGRATIONS: readonly Migration[] = [accounts, images, library, rooms, history, sharing, memos, agents, moves, withdrawals, merge, ai, productImports, appSessions, roomResetCause]

@@ -2,8 +2,8 @@ import { applyChanges, checkBatch, createId, type Actor, type Note, type Scene, 
 import { systemClock, type Clock } from './clock.ts'
 import { CollabStorageError, type PendingStore, type StoredBatch, type StoredScene, type StoreWrite, type StrandReason } from './pending.ts'
 import {
-  COLLAB_LIMITS, PROTOCOL_VERSION,
-  type BatchKind, type ClientMessage, type Closed, type Confirm, type Conflict, type Reject, type Reset, type ServerMessage,
+  COLLAB_LIMITS, PROTOCOL_VERSION, replaceCause,
+  type BatchKind, type ClientMessage, type Closed, type Confirm, type Conflict, type Reject, type ReplaceCause, type Reset, type ServerMessage,
   type Submit, type SubmittedBatch, type Tick, type Welcome,
 } from './protocol.ts'
 import { PresenceTracker } from './presence-client.ts'
@@ -163,11 +163,11 @@ export type CollabEvent =
    * 곧 작업본을 바꾸거나(reset) 브랜치를 지운다(branchGone)는 예고(protocol의 Upcoming). at은 처리 예정 시각(clock.now 기준)이다.
    * 대기 묶음은 연결되어 있으면 이미 보냈다. 앱은 사용자에게 알린다. 결과는 reset 사건이나 status 'branch-gone'으로 온다.
    */
-  | { type: 'upcoming'; action: 'reset' | 'branchGone'; at: number }
+  | { type: 'upcoming'; action: 'reset' | 'branchGone'; at: number; cause?: ReplaceCause }
   /** 장면 전체를 받았다(오래 끊겨 기록이 지워졌거나 세대가 바뀌었다). */
   | { type: 'snapshot'; seq: number }
-  /** 세대가 바뀌었다. 실행 취소 기록을 비웠다. */
-  | { type: 'reset'; epoch: number; autoCommitBranch?: string }
+  /** 세대가 바뀌었다. 실행 취소 기록을 비웠다. cause는 서버가 알린 교체의 원인이다(모르면 없다). */
+  | { type: 'reset'; epoch: number; autoCommitBranch?: string; cause?: ReplaceCause }
   /** 보낼 수 없게 된 묶음이 생겼다. */
   | { type: 'stranded'; reason: StrandReason; batches: BatchInfo[] }
   | { type: 'storage'; ok: boolean; quota: boolean; message?: string }
@@ -193,6 +193,8 @@ export interface StrandedBatch {
   batch: SubmittedBatch
   reason: StrandReason
   autoCommitBranch?: string
+  /** reason이 epoch일 때 세대를 바꾼 교체의 원인. 모르면 없다. */
+  cause?: ReplaceCause
   /** 다른 브랜치로 옮길 수 있다. 권한이 없으면 파일로만 저장한다. */
   canMove: boolean
 }
@@ -271,6 +273,8 @@ export class CollabClient {
   #scene: Scene | null = null
   #seq = 0
   #epoch = 0
+  /** 지금 세대로 바꾼 교체의 원인(reset·welcome에서 받음). 이전 세대 묶음의 EPOCH 거절에 붙인다. 모르면 undefined */
+  #epochCause: ReplaceCause | undefined
   readonly #early = new Map<number, Confirm>()
   readonly #own: Lane
   #nextOpNo = 1
@@ -442,6 +446,7 @@ export class CollabClient {
       clientId: e.clientId, opNo: e.opNo, epoch: e.epoch, baseSeq: e.baseSeq, createdAt: e.createdAt, batch: e.batch,
       reason: e.stranded!.reason,
       ...(e.stranded!.autoCommitBranch !== undefined && { autoCommitBranch: e.stranded!.autoCommitBranch }),
+      ...withCause(replaceCause(e.stranded!.cause)),
       canMove: e.stranded!.reason !== 'forbidden',
     }))
   }
@@ -673,12 +678,14 @@ export class CollabClient {
    * 세대가 달라 거절된 묶음은 버리지 않고 stranded로 옮긴다. 끊긴 사이 되돌리기가 있었는데 그 전에 보낸 묶음의 거절이
    * 재연결 응답(rejects)으로 먼저 오는 경우다. 번호는 서버가 처리했다.
    */
-  #epochRejected(lane: Lane, reject: Reject) {
+  #epochRejected(lane: Lane, reject: Reject, cause: ReplaceCause | undefined) {
     if (reject.rejection.code !== 'EPOCH') return false
     const entry = lane.entries.find((e) => e.opNo === reject.opNo && e.state === 'pending')
     if (!entry) return false
     entry.burned = true
-    this.#strand(lane, (e) => e === entry, { reason: 'epoch' })
+    // 자동 커밋 브랜치는 원래부터 붙이지 않는다(그 묶음이 어느 교체 전의 것인지 알 수 없다). 원인은 지금 세대의 것을 붙여
+    // 같은 교체로 보낼 수 없게 된 다른 묶음과 원인이 섞여 보이지 않게 한다.
+    this.#strand(lane, (e) => e === entry, { reason: 'epoch', ...withCause(cause) })
     return true
   }
 
@@ -810,14 +817,17 @@ export class CollabClient {
     switch (message.type) {
       case 'welcome': return this.#welcome(message)
       case 'confirm': return this.#confirmArrived(message)
-      case 'reject': if (message.clientId === this.clientId) this.#rejectedOwn(message); return
+      case 'reject': if (message.clientId === this.clientId) this.#rejectedOwn(message, this.#epochCause); return
       case 'reset': return this.#reset(message)
       case 'closed': return this.#closedBy(message)
       case 'imagePurged': this.#emit({ type: 'imagePurged', hash: message.hash }); return
       case 'upcoming':
         // 예고 뒤 확정된 편집은 되돌리기 전 자동 커밋에 들어가므로, 보내지 못한 것이 있으면 지금 보낸다.
         this.#trySubmit()
-        this.#emit({ type: 'upcoming', action: message.action, at: this.#clock.now() + message.inMs })
+        this.#emit({
+          type: 'upcoming', action: message.action, at: this.#clock.now() + message.inMs,
+          ...(message.action === 'reset' && withCause(replaceCause(message.cause))),
+        })
         return
       case 'tick': return this.#tick(message)
       case 'presence': this.presence.receive(message); return
@@ -894,18 +904,21 @@ export class CollabClient {
     this.#epoch = welcome.epoch
     // 끊긴 사이 되돌리기가 있었으면 서버가 그 자동 커밋 브랜치를 알려 준다. 보낼 수 없게 된 묶음을 거기로 옮기게 한다.
     const autoCommitBranch = welcome.autoCommitBranch
+    const cause = replaceCause(welcome.cause)
+    // welcome.cause는 이전 세대로 온 탭에만 오고 늘 지금 세대를 만든 교체의 것이다. 세대가 바뀌었는데 원인이 없으면 원인 모름이다.
+    if (epochChanged || cause !== undefined) this.#epochCause = cause
     if (epochChanged) {
       this.#undo = []
       this.#redo = []
       for (const lane of this.#lanes.values()) this.#dropSettled(lane, Infinity)
-      this.#emit({ type: 'reset', epoch: welcome.epoch, ...(autoCommitBranch !== undefined && { autoCommitBranch }) })
+      this.#emit({ type: 'reset', epoch: welcome.epoch, ...(autoCommitBranch !== undefined && { autoCommitBranch }), ...withCause(cause) })
     }
     for (const confirm of welcome.confirms) this.#confirmArrived(confirm)
     this.#drain()
-    for (const reject of welcome.rejects) if (reject.clientId === this.clientId) this.#rejectedOwn(reject)
-    this.#settle(this.#own, welcome.lastOpNo, welcome.seq, welcome.epoch, autoCommitBranch)
+    for (const reject of welcome.rejects) if (reject.clientId === this.clientId) this.#rejectedOwn(reject, this.#epochCause)
+    this.#settle(this.#own, welcome.lastOpNo, welcome.seq, welcome.epoch, epochWhy(autoCommitBranch, cause))
     this.#burnUpTo(this.#own, welcome.lastOpNo)
-    this.#strand(this.#own, (e) => e.epoch !== welcome.epoch, epochWhy(autoCommitBranch))
+    this.#strand(this.#own, (e) => e.epoch !== welcome.epoch, epochWhy(autoCommitBranch, cause))
     this.#ready = true
     this.#retryDelay = this.#t.retryMinMs
     this.#setStatus('online')
@@ -918,7 +931,7 @@ export class CollabClient {
   }
 
   /** lastOpNo 이하인데 확정도 거절도 받지 못한 묶음은 서버가 처리한 것이다. 장면에 결과가 들어 있다. */
-  #settle(lane: Lane, lastOpNo: number, seq: number, epoch: number, autoCommitBranch?: string) {
+  #settle(lane: Lane, lastOpNo: number, seq: number, epoch: number, why: NonNullable<StoredBatch['stranded']>) {
     const unknown = lane.entries.filter((e) => e.state === 'pending' && e.opNo <= lastOpNo)
     // 이전 세대에 보낸 묶음은 그 세대에 적용됐는지, 세대가 바뀐 뒤 EPOCH로 거절됐는지 알 수 없다
     // (되돌리기가 최근 거절을 비우거나 거절이 recentRejects를 넘었을 수 있다). 처리됨으로 두면 조용히 사라질 수 있으므로
@@ -926,7 +939,7 @@ export class CollabClient {
     const older = unknown.filter((e) => e.epoch !== epoch)
     if (older.length > 0) {
       for (const entry of older) entry.burned = true
-      this.#strand(lane, (e) => older.includes(e), epochWhy(autoCommitBranch))
+      this.#strand(lane, (e) => older.includes(e), why)
     }
     const processed = unknown.filter((e) => e.epoch === epoch)
     if (processed.length === 0) return
@@ -1016,8 +1029,8 @@ export class CollabClient {
     for (const lane of [...this.#lanes.values()]) this.#dropSettled(lane, this.#seq)
   }
 
-  #rejectedOwn(reject: Reject) {
-    if (this.#burnRejected(this.#own, reject) || this.#epochRejected(this.#own, reject)) { this.#changed(); return }
+  #rejectedOwn(reject: Reject, cause: ReplaceCause | undefined) {
+    if (this.#burnRejected(this.#own, reject) || this.#epochRejected(this.#own, reject, cause)) { this.#changed(); return }
     const entry = this.#own.entries.find((e) => e.opNo === reject.opNo && e.state === 'pending')
     if (!entry) return
     this.#own.entries = this.#own.entries.filter((e) => e !== entry)
@@ -1030,7 +1043,9 @@ export class CollabClient {
 
   #reset(reset: Reset) {
     const autoCommitBranch = reset.autoCommitBranch
-    const why = { reason: 'epoch' as const, ...(autoCommitBranch !== undefined && { autoCommitBranch }) }
+    const cause = replaceCause(reset.cause)
+    this.#epochCause = cause
+    const why = epochWhy(autoCommitBranch, cause)
     this.#strand(this.#own, () => true, why)
     for (const lane of this.#lanes.values()) {
       this.#dropSettled(lane, Infinity)
@@ -1045,7 +1060,7 @@ export class CollabClient {
     this.#early.clear()
     this.#undo = []
     this.#redo = []
-    this.#emit({ type: 'reset', epoch: reset.epoch, ...(autoCommitBranch !== undefined && { autoCommitBranch }) })
+    this.#emit({ type: 'reset', epoch: reset.epoch, ...(autoCommitBranch !== undefined && { autoCommitBranch }), ...withCause(cause) })
     this.#scheduleSceneSave()
     this.#armAck()
     this.#trySubmit()
@@ -1165,21 +1180,23 @@ export class CollabClient {
           this.#closeLane(lane)
           break
         }
+        const laneCause = replaceCause(message.cause) ?? (message.epoch === this.#epoch ? this.#epochCause : undefined)
         for (const reject of message.rejects) {
-          if (reject.clientId === lane.clientId && !this.#burnRejected(lane, reject)) this.#laneRejected(lane, reject)
+          if (reject.clientId === lane.clientId && !this.#burnRejected(lane, reject)) this.#laneRejected(lane, reject, laneCause)
         }
-        this.#settle(lane, message.lastOpNo, message.epoch === this.#epoch ? message.seq : Infinity, message.epoch, message.autoCommitBranch)
-        this.#strand(lane, (e) => e.epoch !== message.epoch, epochWhy(message.autoCommitBranch))
+        const why = epochWhy(message.autoCommitBranch, replaceCause(message.cause))
+        this.#settle(lane, message.lastOpNo, message.epoch === this.#epoch ? message.seq : Infinity, message.epoch, why)
+        this.#strand(lane, (e) => e.epoch !== message.epoch, why)
         this.#burnUpTo(lane, message.lastOpNo)
         lane.ready = true
         if (lane.conn) this.#sendEntries(lane, lane.conn, lane.connNo)
         break
       }
       case 'reject':
-        if (message.clientId === lane.clientId && !this.#burnRejected(lane, message)) this.#laneRejected(lane, message)
+        if (message.clientId === lane.clientId && !this.#burnRejected(lane, message)) this.#laneRejected(lane, message, this.#epochCause)
         break
       case 'reset': {
-        const why = { reason: 'epoch' as const, ...(message.autoCommitBranch !== undefined && { autoCommitBranch: message.autoCommitBranch }) }
+        const why = epochWhy(message.autoCommitBranch, replaceCause(message.cause))
         this.#strand(lane, () => true, why)
         break
       }
@@ -1202,8 +1219,8 @@ export class CollabClient {
     this.#changed()
   }
 
-  #laneRejected(lane: Lane, reject: Reject) {
-    if (this.#epochRejected(lane, reject)) return
+  #laneRejected(lane: Lane, reject: Reject, cause: ReplaceCause | undefined) {
+    if (this.#epochRejected(lane, reject, cause)) return
     const entry = lane.entries.find((e) => e.opNo === reject.opNo && e.state === 'pending')
     if (!entry) return
     lane.entries = lane.entries.filter((e) => e !== entry)
@@ -1330,8 +1347,12 @@ export class CollabClient {
 }
 
 /** 세대가 달라 보낼 수 없게 된 이유. 서버가 되돌리기 전 자동 커밋 브랜치를 알려 주었으면 함께 둔다. */
-function epochWhy(autoCommitBranch: string | undefined): NonNullable<StoredBatch['stranded']> {
-  return { reason: 'epoch', ...(autoCommitBranch !== undefined && { autoCommitBranch }) }
+function epochWhy(autoCommitBranch: string | undefined, cause: ReplaceCause | undefined): NonNullable<StoredBatch['stranded']> {
+  return { reason: 'epoch', ...(autoCommitBranch !== undefined && { autoCommitBranch }), ...withCause(cause) }
+}
+
+function withCause(cause: ReplaceCause | undefined): { cause?: ReplaceCause } {
+  return cause !== undefined ? { cause } : {}
 }
 
 function info(entry: Entry): BatchInfo {

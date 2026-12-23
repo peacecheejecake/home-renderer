@@ -182,7 +182,7 @@ describe('되돌리기(M3-10 기준 4·5)', () => {
     const started = Date.now()
     const pending = revert(t.f.owner, { target: { commitId: first.id, branchId: 'main' }, expectedHead: second.id })
     const upcoming = await writer.waitFor((m): m is Upcoming => m.type === 'upcoming', from)
-    expect(upcoming).toEqual({ type: 'upcoming', action: 'reset', inMs: 150 })
+    expect(upcoming).toEqual({ type: 'upcoming', action: 'reset', inMs: 150, cause: 'revert' })
     // 예고 뒤 기다리는 동안 보낸 편집은 자동 커밋에 들어간다.
     await edit(writer, [thickness('w1', 333)])
     const res = await pending
@@ -198,6 +198,7 @@ describe('되돌리기(M3-10 기준 4·5)', () => {
     const reset = await writer.waitFor((m): m is Reset => m.type === 'reset', from)
     expect(reset.epoch).toBe(2)
     expect(reset.autoCommitBranch).toBe(res.data.autoCommitBranch)
+    expect(reset.cause).toBe('revert')
     expect(sameScene(reset.scene, await storedScene(first.id))).toBe(true)
     expect(writer.messages.slice(from).findIndex((m) => m.type === 'upcoming')).toBeLessThan(writer.messages.slice(from).findIndex((m) => m.type === 'reset'))
     expect(sameScene(await t.working(), await storedScene(first.id))).toBe(true)

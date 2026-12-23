@@ -6,7 +6,7 @@ import type { ElementRef, Selection } from '@home-renderer/scene-core'
 import { useEffect, useEffectEvent, useMemo, useState } from 'react'
 import { downloadUnsent } from '../browser.ts'
 import type { LiveControls, LiveSnapshot } from '../state/server/live-session.ts'
-import { blockedText, statusLabel, strandedText, upcomingText } from '../state/server/live-text.ts'
+import { blockedText, statusLabel, strandedText, upcomingText, upcomingTitle } from '../state/server/live-text.ts'
 import { Menu } from './Menu.tsx'
 import { notify, notifyError } from './toasts.tsx'
 
@@ -173,7 +173,7 @@ function StrandedActions({ live, controls, title, saver, onOpenBranch }: {
   }
   return (
     <div className="notice stranded" role="alert">
-      <p><b>보내지 못한 변경</b> {strandedText(live.stranded, live.strandedReason, live.canMove)}</p>
+      <p><b>보내지 못한 변경</b> {strandedText(live.stranded, live.strandedReason, live.canMove, live.strandedCause ?? undefined)}</p>
       <div>
         <button type="button" disabled={busy} onClick={() => {
           downloadUnsent(saver, controls.exportStranded(), title)
@@ -214,7 +214,7 @@ export function LiveNotices({ live, controls, title, saver, onLeave, onSignIn, o
     <div className="live-notices">
       {upcoming && (
         <div className="notice upcoming" role="alert">
-          <p><b>{upcoming.action === 'reset' ? '되돌리기 예고' : '브랜치 삭제 예고'}</b> {upcomingText(upcoming.action, Math.max(0, Math.ceil((upcoming.at - Date.now()) / 1000)))}</p>
+          <p><b>{upcomingTitle(upcoming.action, upcoming.cause)}</b> {upcomingText(upcoming.action, Math.max(0, Math.ceil((upcoming.at - Date.now()) / 1000)), upcoming.cause)}</p>
         </div>
       )}
       {live.signedOut && live.status === 'offline' && (

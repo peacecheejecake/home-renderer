@@ -1,5 +1,6 @@
 import { createWebSocketTransport, MemoryPendingStore, MemoryTabHub, openCollabClient, type CollabClient } from '@home-renderer/collab'
 import { afterEach, describe, expect, it } from 'vitest'
+import { DatabaseSync } from 'node:sqlite'
 import { WebSocket } from 'ws'
 import { resetRooms, RESTORE_EPOCH_JUMP } from '../../src/ops/restore.ts'
 import type { Browser } from '../helpers.ts'
@@ -58,6 +59,25 @@ describe('DB가 과거로 돌아간 뒤의 실시간 방(M3-17 기준 1·3)', ()
     a.submit({ label: '두께', changes: [thickness('w1', 223)] })
     await until(() => a.state.pending === 0 && b.view()?.walls.w1?.thickness === 223, 10_000)
   }, 30_000)
+
+  it('복구하면 마지막 교체의 원인을 비워 다시 연결한 탭이 원인 모름으로 받는다(M5-8 후속)', async () => {
+    r = await startRooms()
+    const room = (await r.manager.open(r.f.spaceId, 'main'))!
+    await room.replace('merge', (view) => ({ scene: structuredClone(view.scene), write: () => ({ result: undefined }) }))
+    expect((await (await LiveClient.open(r.f.owner, r.path())).hello(0, 1)).cause).toBe('merge')
+    await rewind(r)
+    const welcome = await (await LiveClient.open(r.f.owner, r.path())).hello(0, 1)
+    expect(welcome.epoch).toBe(2 + RESTORE_EPOCH_JUMP)
+    expect(welcome.cause).toBeUndefined()
+  })
+
+  it('원인 열이 생기기 전의 DB도 복구할 수 있다', () => {
+    const db = new DatabaseSync(':memory:')
+    db.exec("CREATE TABLE room_branches (space_id TEXT, branch_id TEXT, epoch INTEGER, auto_commit_branch TEXT, updated_at INTEGER); INSERT INTO room_branches VALUES ('s', 'main', 3, 'a', 0)")
+    expect(resetRooms(db, 1)).toBe(1)
+    expect(db.prepare('SELECT epoch, auto_commit_branch FROM room_branches').get()).toEqual({ epoch: 3 + RESTORE_EPOCH_JUMP, auto_commit_branch: null })
+    db.close()
+  })
 
   it('보통의 연결은 그대로 앞 번호를 기다린다(세대가 같거나 처음 온 탭)', async () => {
     r = await startRooms()

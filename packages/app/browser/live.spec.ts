@@ -70,13 +70,20 @@ async function renameRoom(page: Page, from: string, to: string) {
 
 /** 실시간 연결을 가로챈다. hold를 켜면 탭이 보낸 편집(submit)을 서버로 넘기지 않고 쥐고 있는다(보내지 못한 변경 만들기). */
 async function interceptLive(page: Page) {
-  const state = { hold: false, sockets: [] as WebSocketRoute[] }
+  const state = {
+    hold: false, sockets: [] as WebSocketRoute[],
+    /** 서버가 보낸 메시지를 바꿔 전한다(다른 원인의 교체를 흉내). 없으면 그대로 전한다. */
+    rewrite: null as ((message: Record<string, unknown>) => Record<string, unknown>) | null,
+  }
   await page.routeWebSocket(/\/live$/, (ws) => {
     const server = ws.connectToServer()
     state.sockets.push(ws)
     ws.onMessage((message) => {
       if (state.hold && typeof message === 'string' && message.includes('"type":"submit"')) return
       server.send(message)
+    })
+    server.onMessage((message) => {
+      ws.send(state.rewrite && typeof message === 'string' ? JSON.stringify(state.rewrite(JSON.parse(message) as Record<string, unknown>)) : message)
     })
   })
   return state
@@ -321,6 +328,42 @@ test('되돌리기를 예고하고, 되돌린 뒤 보내지 못한 변경을 되
   await moved.getByRole('button', { name: '그 브랜치 열기' }).click()
   await expect(roomLabel(guest, '되돌리기 전 거실')).toBeVisible({ timeout: 15_000 })
   await expect(roomLabel(guest, '안방')).toBeVisible()
+  await context.close()
+})
+
+test('병합 때문인 교체면 병합 예고를 보이고, 보내지 못한 변경을 병합 때문이라고 알린다(M5-8 후속)', async ({ browser, page }) => {
+  const spaceId = await ownerOpens(page)
+  const { guest, context, live, origin } = await guestJoins(browser, page, spaceId)
+  // 큰 병합의 교체 경로는 예고 → reset(자동 커밋 브랜치 없음)으로 온다. 실제 서버의 되돌리기 메시지에서 원인만 병합으로 바꿔 흉내 낸다.
+  live.rewrite = (message) => {
+    if (message.type !== 'upcoming' && message.type !== 'reset' && message.type !== 'welcome') return message
+    const { autoCommitBranch: _, ...rest } = message
+    return message.cause === undefined ? message : { ...rest, cause: 'merge' }
+  }
+  await renameRoom(page, '침실', '안방')
+  await expect(roomLabel(guest, '안방')).toBeVisible()
+  live.hold = true
+  await renameRoom(guest, '거실', '병합 전 거실')
+
+  const { branches } = await (await page.request.get(`/api/spaces/${spaceId}/branches`)).json() as { branches: { id: string; head: string | null }[] }
+  const head = branches.find((b) => b.id === 'main')!.head!
+  const replacing = page.request.post(`/api/spaces/${spaceId}/branches/main/revert`, {
+    data: { target: { commitId: head, branchId: 'main' }, expectedHead: head, requestId: 'revert-request-merge' }, headers: { origin },
+  })
+  await expect(guest.getByText('병합 예고')).toBeVisible()
+  await expect(guest.getByText(/병합한 내용으로 이 집을 바꿉니다/)).toBeVisible()
+  await expect(guest.getByText('되돌리기 예고')).toHaveCount(0)
+  expect((await replacing).ok()).toBe(true)
+  await expect(roomLabel(guest, '침실')).toBeVisible({ timeout: 10_000 })
+  await expect(guest.getByText('병합 예고')).toHaveCount(0)
+  await expect(guest.locator('.toast').filter({ hasText: '병합한 내용으로 이 집이 바뀌었습니다' })).toBeVisible()
+  await expect(guest.locator('.toast').filter({ hasText: '되돌려졌습니다' })).toHaveCount(0)
+
+  live.hold = false
+  for (const ws of live.sockets) await ws.close()
+  await expect(guest.getByText('그사이 큰 병합으로 집이 바뀌어 보내지 못한 변경이 1개 있습니다.')).toBeVisible({ timeout: 15_000 })
+  await expect(guest.getByRole('button', { name: '되돌리기 전 브랜치로 옮기기' })).toHaveCount(0)
+  await shot(guest, 'live-stranded-merge')
   await context.close()
 })
 

@@ -133,6 +133,27 @@ export interface Welcome {
    * reset.autoCommitBranch와 같은 뜻이다. 대기 묶음을 그 브랜치로 옮기거나 버리게 한다.
    */
   autoCommitBranch?: string
+  /**
+   * welcome.autoCommitBranch와 같은 조건(끊긴 사이 세대가 바뀌었다)에서 마지막 교체의 원인. reset.cause와 같은 뜻이다.
+   * 끊긴 사이 교체가 여러 번 있었으면 마지막 것만 준다.
+   */
+  cause?: ReplaceCause
+}
+
+/**
+ * 작업본을 통째로 바꾸는(세대를 올리는) 원인(M5-8 후속). 예고와 '보낼 수 없음' 문구를 원인에 맞게 고르려고 보낸다.
+ * - revert: 되돌리기, 다른 브랜치의 커밋으로 바꾸기
+ * - merge: 묶음 하나로 확정하기에 큰 병합(교체 경로)
+ * - move: 이 기기의 집을 옮기는 중 장면을 다시 올림
+ * 선택 필드라 PROTOCOL_VERSION은 그대로다. 없거나 모르는 값(새 서버가 더한 원인)이면 메시지를 버리지 않고
+ * 원인을 모르는 것으로 다룬다(replaceCause). 백업 복구로 세대가 오른 경우에는 원인을 비운다(옛 문구 '되돌려져'가 맞다).
+ */
+export const REPLACE_CAUSES = ['revert', 'merge', 'move'] as const
+export type ReplaceCause = typeof REPLACE_CAUSES[number]
+
+/** 받은 원인 값을 알려진 것만 남긴다. 모르는 값이나 문자열이 아닌 값은 undefined(원인 모름)다. */
+export function replaceCause(value: unknown): ReplaceCause | undefined {
+  return typeof value === 'string' && (REPLACE_CAUSES as readonly string[]).includes(value) ? value as ReplaceCause : undefined
 }
 
 /**
@@ -145,6 +166,8 @@ export interface Reset {
   seq: number
   scene: Scene
   autoCommitBranch?: string
+  /** 교체의 원인. 옛 서버는 보내지 않는다. */
+  cause?: ReplaceCause
 }
 
 /** 서버가 연결을 닫는다. 이유를 보고 다시 연결할지 정한다. */
@@ -192,6 +215,8 @@ export interface Upcoming {
   type: 'upcoming'
   action: 'reset' | 'branchGone'
   inMs: number
+  /** action이 reset일 때 교체의 원인. 옛 서버는 보내지 않는다. */
+  cause?: ReplaceCause
 }
 
 export type ServerMessage = Confirm | Reject | Welcome | Reset | Closed | Tick | ImagePurged | Upcoming | PresenceMessage

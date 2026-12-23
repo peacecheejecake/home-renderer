@@ -383,10 +383,10 @@ export class HistoryService {
       return this.#withRoom(spaceId, branchId, async (room) => {
         // 이미 같은 내용이면 예고 없이 끝낸다. 기다리는 사이 바뀌면 아래에서 다시 계산한다.
         if (room.peerCount > 0 && this.noticeMs > 0 && !sameScene(room.view.scene, prepared.scene)) {
-          room.notifyUpcoming('reset', this.noticeMs)
+          room.notifyUpcoming('reset', this.noticeMs, 'revert')
           await sleep(this.noticeMs)
         }
-        return room.replace((view) => {
+        return room.replace('revert', (view) => {
           const current = store.branchNow(branchId)
           if (!current || current.head !== branch.head) throw new HistoryError('CONFLICT', '확인한 뒤 다른 커밋이 있었습니다')
           const plan = planRevert(this.#revertInput(store, branch, prepared, view.scene, input))
@@ -568,10 +568,10 @@ export class HistoryService {
       try {
         const result = await this.#withRoom(spaceId, branchId, async (room) => {
           if (room.peerCount > 0 && this.noticeMs > 0) {
-            room.notifyUpcoming('reset', this.noticeMs)
+            room.notifyUpcoming('reset', this.noticeMs, 'merge')
             await sleep(this.noticeMs)
           }
-          return room.replace(async (view) => {
+          return room.replace('merge', async (view) => {
             const outcome = resolved(await compute(view.scene))
             const growth = findStoredSceneGrowth(view.scene, outcome.scene)
             if (growth) throw new HistoryError('INVALID', `병합하면 집이 저장 한도(${growth.limit} ${growth.max})를 넘습니다`)

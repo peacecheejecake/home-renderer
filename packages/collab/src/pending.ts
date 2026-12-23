@@ -1,6 +1,6 @@
 import type { Scene } from '@home-renderer/scene-core'
 import { z } from 'zod'
-import type { SubmittedBatch } from './protocol.ts'
+import type { ReplaceCause, SubmittedBatch } from './protocol.ts'
 
 /**
  * 보내지 못한 변경을 브라우저에 두는 저장소(계획 2.6). 새로고침하거나 탭을 닫아도 남아, 다시 연 탭이나 다른 탭이 이어 보낸다.
@@ -59,7 +59,7 @@ export interface StoredBatch {
   /** 만든 시각(epoch ms) */
   createdAt: number
   /** 보낼 수 없게 되어 사용자의 선택(파일 저장, 다른 브랜치로 옮기기, 버리기)을 기다린다. */
-  stranded?: { reason: StrandReason; autoCommitBranch?: string }
+  stranded?: { reason: StrandReason; autoCommitBranch?: string; cause?: ReplaceCause }
   /** 사용자가 버렸다. 서버가 번호를 처리할 때까지 내용 없이 남긴다. */
   discarded?: true
 }
@@ -107,6 +107,8 @@ const storedBatchSchema = z.object({
   stranded: z.object({
     reason: z.enum(['epoch', 'forbidden', 'branch-gone']),
     autoCommitBranch: z.string().optional(),
+    // 새 앱이 더한 원인 값도 묶음을 읽을 수 있게 문자열이면 받는다. 쓸 때 replaceCause로 걸러 모르는 값은 원인 모름이 된다.
+    cause: z.string().optional(),
   }).optional(),
   discarded: z.literal(true).optional(),
 })

@@ -32,6 +32,14 @@ describe.each(stores)('대기 변경 저장소: %s', (_, make) => {
     expect(await store.clients('r2')).toEqual(['a'])
   })
 
+  it('보낼 수 없게 된 묶음의 교체 원인을 저장하고, 모르는 원인 값이 있어도 묶음을 읽는다', async () => {
+    const store = make()
+    await store.write('r1', 'a', { put: [batch(1, { stranded: { reason: 'epoch', cause: 'merge' } })] })
+    await store.write('r1', 'b', { put: [batch(1, { stranded: { reason: 'epoch', cause: 'future-cause' as never } })] })
+    expect((await store.read('r1', 'a')).batches[0]!.stranded).toEqual({ reason: 'epoch', cause: 'merge' })
+    expect(await store.read('r1', 'b')).toMatchObject({ unreadable: 0, batches: [{ opNo: 1, stranded: { reason: 'epoch' } }] })
+  })
+
   it('장면은 더 새로운 것만 쓴다', async () => {
     const store = make()
     await store.writeScene('r', { scene: homeScene, seq: 5, epoch: 1 })

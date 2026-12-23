@@ -484,6 +484,49 @@ describe('보낼 수 없게 된 묶음 (기준 6)', () => {
     expect(b.client.stranded()).toEqual([expect.objectContaining({ reason: 'epoch', clientId: a.client.clientId, batch: expect.objectContaining({ id }) })])
   })
 
+  it('끊긴 사이 세대 때문에 거절된 묶음에도 교체의 원인을 남긴다(M5-8 후속)', async () => {
+    const w = world({ net: { delay: () => 50, serverNoticeDelay: () => 200 } })
+    const a = await w.browser().open()
+    await w.run()
+    const id = edit(a, '병합과 겹침')
+    await w.run(10)
+    a.offline()
+    w.room.reset(homeScene, undefined, 'merge')
+    await w.run(500)
+    expect(w.room.rejectedBatches.get(id)).toBe('EPOCH')
+    a.online()
+    await w.run(3000)
+    expect(a.client.stranded()).toEqual([expect.objectContaining({ reason: 'epoch', cause: 'merge', batch: expect.objectContaining({ id }) })])
+  })
+
+  it('이어받은 묶음을 보내는 중에 교체가 와도 그 원인을 남긴다(M5-8 후속)', async () => {
+    let closedTab = ''
+    let resets = 0
+    // 이어받은 묶음의 확정을 잃게 해, 이어받은 연결이 묶음을 쥔 채로 교체(reset)를 받게 한다.
+    // 탭 자신의 연결이 받는 첫 reset도 잃게 해, 이어받은 연결의 reset이 먼저 묶음을 보낼 수 없음으로 두는 순서를 만든다.
+    const w = world({
+      net: {
+        delay: () => 50,
+        dropServerMessage: (m) => (m.type === 'confirm' && m.clientId === closedTab) || (m.type === 'reset' && ++resets === 1),
+      },
+    })
+    const browser = w.browser()
+    const [a, b] = [await browser.open(), await browser.open()]
+    await w.run()
+    a.offline()
+    await w.run()
+    closedTab = a.client.clientId
+    const own = edit(a, '닫힌 탭의 편집')
+    await a.close()
+    await w.run(1000)
+    expect(b.client.state.adopted).toEqual([closedTab])
+    expect(w.room.confirmedBatches.get(own)).toBe(1)
+    expect(b.client.stranded()).toEqual([])
+    w.room.reset(homeScene, undefined, 'merge')
+    await w.run(3000)
+    expect(b.client.stranded()).toEqual([expect.objectContaining({ clientId: closedTab, reason: 'epoch', cause: 'merge', batch: expect.objectContaining({ id: own }) })])
+  })
+
   it('권한이 회수되면 파일로만 저장하게 하고 편집을 막는다', async () => {
     const w = world()
     const a = await w.browser().open()

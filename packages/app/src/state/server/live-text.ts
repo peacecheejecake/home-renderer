@@ -1,4 +1,4 @@
-import type { CollabEvent, CollabState, Conflict, ConnectionStatus, PresenceEvent, Reject } from '@home-renderer/collab'
+import type { CollabEvent, CollabState, Conflict, ConnectionStatus, PresenceEvent, Reject, ReplaceCause } from '@home-renderer/collab'
 import { findEntity, type ElementRef, type Kind, type Note, type Scene } from '@home-renderer/scene-core'
 import { elementName } from '../names.ts'
 
@@ -184,8 +184,13 @@ export function describeEvent(event: CollabEvent, ctx: LiveContext): LiveNotice[
     case 'snapshot':
       // 세션은 처음 장면을 받은 뒤에 만들어지므로 여기 오는 것은 다시 받은 경우다.
       return [{ text: '오래 끊겨 있어 집 전체를 새로 받았습니다. 그 전의 편집은 실행 취소할 수 없습니다.' }]
-    case 'reset':
-      return [{ text: '이 집이 되돌려졌습니다. 화면을 새 내용으로 바꾸고 실행 취소 기록을 비웠습니다.', error: true }]
+    case 'reset': {
+      // 병합(cause merge)은 보통 세션이 병합 커밋을 읽어 알린다(live-session.ts mergeOrReset). 읽지 못했을 때 이 문구다.
+      const what = event.cause === 'merge' ? '병합한 내용으로 이 집이 바뀌었습니다.'
+        : event.cause === 'move' ? '옮기는 중인 집을 다시 올려 서버의 집이 바뀌었습니다.'
+          : '이 집이 되돌려졌습니다.'
+      return [{ text: `${what} 화면을 새 내용으로 바꾸고 실행 취소 기록을 비웠습니다.`, error: true }]
+    }
     case 'stranded':
       // 보낼 수 없게 된 묶음은 처리할 때까지 편집 화면에 계속 보여준다(strandedText).
       return []
@@ -223,17 +228,29 @@ export function describePresence(event: PresenceEvent, ctx: Pick<LiveContext, 'v
   return [{ text: `${who}의 편집으로 ${what}이(가) 지워졌습니다. ${event.moving.length > 0 ? '옮기기를 그만두었습니다.' : '선택을 풀었습니다.'}`, error: true }]
 }
 
-/** 되돌리기·브랜치 삭제 예고(Upcoming)의 문구 */
-export function upcomingText(action: 'reset' | 'branchGone', seconds: number): string {
-  const when = seconds > 0 ? `${seconds}초 뒤` : '곧'
-  return action === 'reset'
-    ? `${when} 다른 사람이 이 집을 되돌립니다. 그때까지 고친 것은 되돌리기 전 기록에 남습니다.`
-    : `${when} 이 브랜치가 지워집니다. 그때까지 보내지 못한 변경은 파일로 저장하거나 버릴 수 있습니다.`
+/** 예고(Upcoming)의 제목. cause는 교체(reset)의 원인이며 없으면(옛 서버) 되돌리기로 본다. */
+export function upcomingTitle(action: 'reset' | 'branchGone', cause?: ReplaceCause): string {
+  if (action === 'branchGone') return '브랜치 삭제 예고'
+  return cause === 'merge' ? '병합 예고' : cause === 'move' ? '집 바꿈 예고' : '되돌리기 예고'
 }
 
-/** 보낼 수 없게 된 묶음의 설명(기준 4, M3-8 기준 6) */
-export function strandedText(count: number, reason: 'epoch' | 'forbidden' | 'branch-gone', canMove: boolean): string {
-  const why = reason === 'forbidden' ? '이 집을 고칠 권한이 없어져' : reason === 'branch-gone' ? '브랜치가 지워져' : '그사이 집이 되돌려져'
+/** 되돌리기·병합·브랜치 삭제 예고(Upcoming)의 문구. cause가 없으면(옛 서버) 되돌리기 문구다. */
+export function upcomingText(action: 'reset' | 'branchGone', seconds: number, cause?: ReplaceCause): string {
+  const when = seconds > 0 ? `${seconds}초 뒤` : '곧'
+  if (action === 'branchGone') return `${when} 이 브랜치가 지워집니다. 그때까지 보내지 못한 변경은 파일로 저장하거나 버릴 수 있습니다.`
+  // 병합의 교체 경로는 기다린 뒤 그때의 작업본으로 다시 계산하므로 그사이 확정된 편집은 병합 결과에 들어간다(자동 커밋 없음).
+  if (cause === 'merge') return `${when} 병합한 내용으로 이 집을 바꿉니다. 그때까지 보낸 변경은 병합 결과에 들어갑니다.`
+  if (cause === 'move') return `${when} 옮기는 중인 집을 다시 올려 서버의 집을 바꿉니다.`
+  return `${when} 다른 사람이 이 집을 되돌립니다. 그때까지 고친 것은 되돌리기 전 기록에 남습니다.`
+}
+
+/** 보낼 수 없게 된 묶음의 설명(기준 4, M3-8 기준 6). cause는 reason이 epoch일 때 세대를 바꾼 원인이며 없으면 되돌리기 문구다. */
+export function strandedText(count: number, reason: 'epoch' | 'forbidden' | 'branch-gone', canMove: boolean, cause?: ReplaceCause): string {
+  const why = reason === 'forbidden' ? '이 집을 고칠 권한이 없어져'
+    : reason === 'branch-gone' ? '브랜치가 지워져'
+      : cause === 'merge' ? '그사이 큰 병합으로 집이 바뀌어'
+        : cause === 'move' ? '그사이 옮기는 중인 집이 다시 올라와'
+          : '그사이 집이 되돌려져'
   const choices = canMove ? '파일로 저장하거나 되돌리기 전 브랜치로 옮기거나 버릴 수 있습니다.' : '파일로 저장하거나 버릴 수 있습니다.'
   return `${why} 보내지 못한 변경이 ${count}개 있습니다. ${choices}`
 }
