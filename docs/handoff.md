@@ -37,7 +37,8 @@ subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
 
 - M1~M3 완료. M3-17은 로컬 부분만 완료(집 PC 공개 시험은 도메인 준비 중, Lightsail 배포는 승인 대기).
 - M4: M4-13 1번을 뺀 모든 task 완료. M4-1 실측 보고서는 [plans/m4-1-report.md](plans/m4-1-report.md), 그 뒤 결정은 [M4 계획](plans/m4.md) 8장 'M4-1 결과와 그 뒤 결정'.
-- M5: M5-1~M5-13 완료(M5-11은 2026-12-23, 남긴 한계는 m5.md M5-11 메모). 남은 것은 M5-14, M5-15.
+- M5: M5-1~M5-14 완료(M5-11·M5-14는 2026-12-23, 남긴 한계는 m5.md 각 메모). 남은 것은 M5-15. 앱 껍데기 사용법은 [mobile.md](mobile.md).
+- 다른 컴퓨터에서 server `deploy.test.ts`가 ERR_PNPM_NO_OFFLINE_META로 실패하면 `pnpm install --lockfile-only --force`로 pnpm 캐시를 채운다.
 - 브라우저 시험: `playwright test`는 `packages/app/dist`를 그대로 띄우므로 rebase 뒤에는 `pnpm --filter @home-renderer/app test:browser`처럼 빌드를 포함해 돌린다(오래된 dist로 돌리면 엉뚱하게 실패한다).
 - 작업표는 [tasks.md](tasks.md)의 'M4 자동화, M5 비교·병합·앱' 표가 최신이다.
 
@@ -45,7 +46,7 @@ subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
 
 1. **M4-13 1번(사용자 참여 중).** `pnpm local`(AI 켬)에서 같은 평면도 1장을 수동 입력과 AI 초안 수정으로 각각 시간을 재고, 가구 3개(수동 대 스크린샷 등록)와 방 2개(수동 대 사진 색 제안)도 잰다. 결과를 m4.md M4-13 결과와 tasks.md 묶음 7에 적는다. 초안 수정이 수동보다 느리면 평면도는 축소안(벽은 수동, 축척·가려진 치수·방 이름·문·창·설비만 제안)으로 바꾸는 task를 만든다. 승인받은 유료 비용은 약 $0.5.
 2. **부품 '알아볼 만함' 평가(사용자 몫).** `samples/m4-1/review/`의 6개를 1~3점으로 `ratings.json`에 넣으면 `prototypes/m4-1`로 무료 재채점한다.
-3. **M5-14 Capacitor 웹뷰 껍데기.** 사용자에게 유료 Apple Developer 계정이 있다. 계정을 쓰는 일마다 승인받는다. 이전 컴퓨터의 시뮬레이터는 지웠다.
+3. ~~M5-14 Capacitor 웹뷰 껍데기~~ 완료(2026-12-23, `4e42cb4`). 사용자에게 유료 Apple Developer 계정이 있다. 계정을 쓰는 일마다 승인받는다. 이전 컴퓨터의 시뮬레이터는 지웠다.
 4. **M5-15 실제 기기 시험.** 승인 필요.
 5. ~~M5-11(선택)~~ 완료(2026-12-23).
 6. **집 PC 공개 시험·배포.** 도메인 필요. Lightsail·R2는 승인 필요.
