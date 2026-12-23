@@ -73,3 +73,31 @@ describe('웹 링크 열기', () => {
     expect(open).toHaveBeenCalledExactlyOnceWith('http://shop.example/', '_blank', 'noopener,noreferrer')
   })
 })
+
+describe('웹 주소 공유', () => {
+  it('Web Share가 있으면 주소를 보내고, 닫으면 cancelled, 막히면 unsupported다', async () => {
+    const share = vi.fn(async (_: ShareData) => {})
+    const links = createWebLinkOpener(vi.fn(), () => ({ share }))
+    expect(links.canShareLink()).toBe(true)
+    expect(await links.shareLink({ url: 'https://home.example/#share=t', title: '집' })).toBe('shared')
+    expect(share).toHaveBeenCalledWith({ url: 'https://home.example/#share=t', title: '집' })
+    share.mockRejectedValueOnce(new DOMException('x', 'AbortError'))
+    expect(await links.shareLink({ url: 'https://home.example/' })).toBe('cancelled')
+    share.mockRejectedValueOnce(new DOMException('x', 'NotAllowedError'))
+    expect(await links.shareLink({ url: 'https://home.example/' })).toBe('unsupported')
+    share.mockRejectedValueOnce(new Error('boom'))
+    await expect(links.shareLink({ url: 'https://home.example/' })).rejects.toMatchObject({ code: 'SHARE_FAILED' })
+    await expect(links.shareLink({ url: 'javascript:alert(1)' })).rejects.toMatchObject({ code: 'LINK_REFUSED' })
+  })
+
+  it('Web Share가 없으면 보내지 않고 unsupported다', async () => {
+    const links = createWebLinkOpener(vi.fn(), () => ({}))
+    expect(links.canShareLink()).toBe(false)
+    expect(await links.shareLink({ url: 'https://home.example/' })).toBe('unsupported')
+  })
+
+  it('웹 로그인의 앱을 연 주소는 이 페이지 주소다', async () => {
+    vi.stubGlobal('location', { href: 'http://localhost:5352/?code=a&state=s' })
+    expect(await createWebLoginOpener(vi.fn()).launchUrl()).toBe('http://localhost:5352/?code=a&state=s')
+  })
+})

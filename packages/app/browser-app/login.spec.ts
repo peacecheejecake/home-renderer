@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page, type WebSocketRoute } from '@playwright/test'
 import { APP_ORIGIN, SERVER_ORIGIN } from '../playwright.app.config.ts'
 
 /**
@@ -129,4 +129,48 @@ test('확인 화면에서 취소하면 앱으로 돌아와 로그인하지 않�
   await expect(button(page, 'Google로 로그인')).toBeVisible()
   expect(page.url()).toMatch(new RegExp(`^${APP_ORIGIN}/(#/)?$`))
   expect(await storedToken(page)).toBeNull()
+})
+
+test('앱과 서버의 실시간 프로토콜 버전이 다르면 편집을 막고 새로 고치기 대신 앱 업데이트를 안내한다(M5-14 기준 3)', async ({ page }) => {
+  const title = `앱 집 ${Date.now()}-${++homes}`
+  // outdated를 켜면 서버가 다른 프로토콜 버전으로 맞이하는 것처럼 welcome을 바꿔 전한다(서버가 업데이트된 상황).
+  const live = { outdated: false, sockets: [] as WebSocketRoute[] }
+  await page.routeWebSocket(/\/live$/, (ws) => {
+    const server = ws.connectToServer()
+    live.sockets.push(ws)
+    ws.onMessage((message) => server.send(message))
+    server.onMessage((message) => {
+      if (typeof message !== 'string' || !live.outdated) return ws.send(message)
+      const parsed = JSON.parse(message) as { type: string }
+      ws.send(parsed.type === 'welcome' ? JSON.stringify({ ...parsed, protocol: 999 }) : message)
+    })
+  })
+  await page.goto('/')
+  await page.getByRole('button', { name: /예시 집/ }).click()
+  await page.getByLabel('집 이름').fill(title)
+  await page.getByLabel('집 이름').press('Enter')
+  await expect(page.locator('.save')).toHaveText('저장됨', { timeout: 15_000 })
+  await button(page, '내 집 목록으로').click()
+  await signIn(page, 'app-outdated')
+  await button(page, `${title} 서버로 옮기기`).click()
+  await page.getByRole('dialog').getByRole('button', { name: '옮기기', exact: true }).click()
+  await expect(page.getByText('서버로 옮겼습니다.')).toBeVisible({ timeout: 20_000 })
+  const open = page.getByRole('list', { name: '서버의 집 목록' }).getByRole('button', { name: `${title} 열기` })
+  await open.click()
+  await expect(status(page)).toHaveText('실시간 연결됨', { timeout: 15_000 })
+
+  // 편집 중에 서버가 바뀌어 다시 연결하면 편집을 막고 앱 업데이트를 안내한다.
+  live.outdated = true
+  for (const ws of live.sockets) await ws.close()
+  await expect(status(page)).toHaveText('업데이트 필요', { timeout: 15_000 })
+  await expect(page.getByText('앱을 최신 버전으로 업데이트해 주세요.', { exact: false })).toBeVisible()
+  // 웹뷰 앱은 새로 고쳐도 같은 코드라 새로 고치기 단추를 보이지 않는다.
+  await expect(button(page, '새로 고치기')).toHaveCount(0)
+  await expect(page.getByText(/새로 고쳐 주세요|새로 고친 뒤/)).toHaveCount(0)
+
+  // 처음 열 때부터 버전이 다르면 열기를 멈추고 같은 안내를 한다.
+  await button(page, '내 집 목록으로').click()
+  await open.click()
+  await expect(page.getByRole('alert')).toContainText('앱을 최신 버전으로 업데이트한 뒤 다시 열어 주세요.', { timeout: 15_000 })
+  await expect(button(page, '새로 고치기')).toHaveCount(0)
 })

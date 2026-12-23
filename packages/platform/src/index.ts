@@ -3,6 +3,13 @@
  * 구현은 이 파일을 참조하고, 이 파일은 구현을 참조하지 않는다. 웹 구현은 `@home-renderer/platform/web`에 있다.
  */
 
+/**
+ * 네이티브 앱(Capacitor 웹뷰) 안인지. 네이티브 다리가 페이지 스크립트보다 먼저 `Capacitor`를 넣는다.
+ * 앱 빌드를 일반 브라우저에서 시험할 때는 false다. 네이티브 구현(`@home-renderer/platform/native`)을 불러오기 전에 본다.
+ */
+export const isNativeApp = (): boolean =>
+  (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor?.isNativePlatform?.() === true
+
 export interface Platform {
   readonly files: FilePicker
   readonly saver: FileSaver
@@ -15,8 +22,8 @@ export interface Platform {
 }
 
 /**
- * 짧은 비밀값(앱 세션 토큰, 진행 중인 로그인의 검증값)을 두는 곳(M5-13). 앱은 기기의 안전한 저장소(Keychain, Keystore)에
- * 두고(M5-14), 다시 시작해도 남는다. 웹은 쿠키로 로그인하므로 쓰지 않는다. 웹 구현은 웹뷰 앱 빌드를 브라우저에서 시험할 때만
+ * 짧은 비밀값(앱 세션 토큰, 진행 중인 로그인의 검증값)을 두는 곳(M5-13). 앱은 기기의 안전한 저장소(iOS Keychain, Android
+ * Keystore로 암호화한 앱 전용 저장소)에 두고(M5-14), 다시 시작해도 남는다. 웹은 쿠키로 로그인하므로 쓰지 않는다. 웹 구현은 웹뷰 앱 빌드를 브라우저에서 시험할 때만
  * 쓰는 대용품(이 탭의 sessionStorage)이라 안전한 저장소가 아니다.
  *
  * 키는 앱이 정한 짧은 이름, 값은 문자열이다. 저장하지 못하면 `STORAGE_FAILED`로 실패한다.
@@ -42,6 +49,11 @@ export interface LoginOpener {
    * 앱은 시스템 브라우저로 열고, 로그인 뒤 돌아온 주소로 끝난다. 사용자가 로그인 창을 닫으면 null이다.
    */
   openLogin(url: string): Promise<LoginCallback | null>
+  /**
+   * 앱을 연 주소. 로그인 창에 있는 동안 OS가 앱을 끝냈다가 로그인 응답 주소로 다시 연 경우 그 주소다(앱이 이 주소를 확인한다).
+   * 웹은 이 페이지의 주소다. 앱을 그냥 열었으면 null이다.
+   */
+  launchUrl(): Promise<string | null>
 }
 
 export interface LinkOpener {
@@ -51,6 +63,13 @@ export interface LinkOpener {
    * http·https 주소만 연다. 다른 주소(javascript: 등)이거나 주소가 아니면 열지 않고 false다.
    */
   openExternal(url: string): boolean
+  /** 주소를 공유 창(다른 앱으로 보내기)으로 보낼 수 있는지. 웹은 브라우저가 Web Share를 받을 때만 true다. */
+  canShareLink(): boolean
+  /**
+   * 주소를 공유 창으로 보낸다. 사용자의 누르기 동작 안에서 바로 부른다. http·https 주소만 받는다(아니면 `LINK_REFUSED`).
+   * 사용자가 닫으면 `cancelled`, 공유 창을 쓸 수 없으면 `unsupported`다. 그 밖의 실패는 `SHARE_FAILED`다.
+   */
+  shareLink(link: { url: string; title?: string }): Promise<'shared' | 'cancelled' | 'unsupported'>
 }
 
 export interface ResumeInfo {

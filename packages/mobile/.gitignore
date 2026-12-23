@@ -1,0 +1,6 @@
+# 개발 서버 데이터(pnpm mobile serve)와 시험 결과
+/.data/
+/results/
+# Xcode 빌드 결과(scripts/run.ts가 여기에 둔다)
+/ios/DerivedData/
+/ios-uitest/DerivedData/

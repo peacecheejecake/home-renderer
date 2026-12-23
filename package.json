@@ -10,6 +10,7 @@
     "mcp": "node packages/mcp/server/main.ts",
     "local": "node packages/server/scripts/local.ts",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "mobile": "node packages/mobile/scripts/run.ts"
   }
 }

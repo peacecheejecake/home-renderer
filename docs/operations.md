@@ -300,7 +300,7 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 - 권한: 앱 토큰도 쿠키 세션과 같은 세션 표와 권한 함수를 거친다. 앱의 로그아웃은 그 토큰만, 모든 기기 로그아웃·탈퇴는 웹과 앱 세션을 모두 끝내고 열린 실시간 연결도 바로 닫는다. 구성원 회수도 같다. 한 사람의 앱 세션만 골라 끊는 화면은 아직 없다. 급하면 그 사람이 '모든 기기에서 로그아웃'을 하거나, 운영자가 `sqlite3 <DB> "DELETE FROM sessions WHERE kind = 'app' AND user_id = '<id>'"` 뒤 서버를 다시 시작한다(열린 연결은 다시 시작할 때 끊긴다).
 - CORS: 앱 출처에만 `Access-Control-Allow-Origin: <그 출처>`를 주고 자격 증명(쿠키)은 허용하지 않는다. 예비 요청(OPTIONS)은 `authorization, content-type, x-image-sha256` 머리글을 받는다.
 - `capacitor://localhost`, `https://localhost`는 같은 껍데기를 쓰는 모든 앱이 내는 출처다. 출처만으로는 아무것도 열리지 않고 토큰이 있어야 한다.
-- 돌아올 주소: 앱 스킴은 같은 스킴을 등록한 다른 앱이 코드를 받을 수 있다. 정상 흐름의 코드는 PKCE 때문에 쓰지 못하지만, 남이 스스로 시작한 시도에서 스킴 쪽을 골라 피해자가 확인을 누르면 그 앱이 토큰을 얻을 수 있다. **운영에서는 Universal Link·App Link(https)만 넣는다.** 운영 설정에 https가 아닌 주소가 있으면 서버가 시작할 때 `config.warning`으로 경고한다. 그 도메인 연결 파일과 경로(`/app/callback`)는 앱 껍데기(M5-14)에서 둔다. 지금 Caddy는 `/app/callback`을 앱 정적 파일로 보낸다.
+- 돌아올 주소: 앱 스킴은 같은 스킴을 등록한 다른 앱이 코드를 받을 수 있다. 정상 흐름의 코드는 PKCE 때문에 쓰지 못하지만, 남이 스스로 시작한 시도에서 스킴 쪽을 골라 피해자가 확인을 누르면 그 앱이 토큰을 얻을 수 있다. **운영에서는 Universal Link·App Link(https)만 넣는다.** 운영 설정에 https가 아닌 주소가 있으면 서버가 시작할 때 `config.warning`으로 경고한다. 그 도메인 연결 파일(`apple-app-site-association`, `assetlinks.json`)과 앱 쪽 연결은 서명 팀 ID·인증서 지문이 필요해 M5-15에서 둔다([앱 껍데기](mobile.md) 5장). 지금 Caddy는 `/app/callback`을 앱 정적 파일로 보낸다.
 - 복구(5장)와 DB를 되돌리는 배포는 웹 세션과 함께 앱 세션, 앱 로그인 시도와 코드를 모두 지운다. 앱은 다음 요청에서 로그인하지 않은 상태가 되고 토큰을 지운다.
 - 기록: `app-login.confirmed`, `app-login.ok`(사용자 id만), `app-login.rejected`(이유 코드만). 토큰·코드·state는 남기지 않는다.
 - 앞단 접근 기록: 앱의 WebSocket은 토큰을 `Sec-WebSocket-Protocol` 머리글에 싣는다. Caddy 등 앞단의 접근 기록을 켤 때는 `Authorization`, `Cookie`와 함께 이 머리글도 가린다(Caddy는 앞의 둘만 기본으로 가린다). 지금 Caddyfile에는 접근 기록이 없다.
@@ -311,7 +311,7 @@ Lightsail 방화벽은 80, 443만 연다(22는 내 주소로 좁힌다). 5331은
 
 앱(웹뷰) 빌드는 `HOME_RENDERER_SERVER_ORIGIN=https://<서버 주소> pnpm --filter @home-renderer/app build:app`으로 `packages/app/dist-app/`에 만든다(M5-12). 이 값은 빌드할 때만 읽는 출처(https, 개발용으로 localhost http만 허용, 경로 없음)이고, 앱의 CSP `connect-src`와 앱 코드의 서버 주소에 들어간다. 앱 빌드에는 에이전트 연결이 없다. 서버 설정이 아니다.
 
-`HOME_RENDERER_LOGIN_REDIRECT`(앱 빌드, M5-13)는 로그인 뒤 서버가 돌려보낼 앱 주소다. 없으면 `<서버 주소>/app/callback`이다. 서버의 `HOME_RENDERER_WEBVIEW_REDIRECTS`에 같은 글자로 넣는다. 앱 빌드를 일반 브라우저에서 시험하는 `pnpm --filter @home-renderer/app test:browser:app`은 앱을 `http://localhost:5352`, 서버를 `http://127.0.0.1:5353`에 띄우고 돌아올 주소를 `http://localhost:5352/`로 둔다(포트는 `APP_PORT`, `APP_SERVER_PORT`로 바꾼다). 이 시험에서 토큰은 탭의 sessionStorage(platform 웹 구현의 시험용 대용품)에 두며, 실제 앱은 기기의 안전한 저장소에 둔다(M5-14).
+`HOME_RENDERER_LOGIN_REDIRECT`(앱 빌드, M5-13)는 로그인 뒤 서버가 돌려보낼 앱 주소다. 없으면 `<서버 주소>/app/callback`이다. 서버의 `HOME_RENDERER_WEBVIEW_REDIRECTS`에 같은 글자로 넣는다. 앱 빌드를 일반 브라우저에서 시험하는 `pnpm --filter @home-renderer/app test:browser:app`은 앱을 `http://localhost:5352`, 서버를 `http://127.0.0.1:5353`에 띄우고 돌아올 주소를 `http://localhost:5352/`로 둔다(포트는 `APP_PORT`, `APP_SERVER_PORT`로 바꾼다). 이 시험에서 토큰은 탭의 sessionStorage(platform 웹 구현의 시험용 대용품)에 두며, 실제 앱은 iOS Keychain, Android Keystore로 암호화해 둔다(M5-14, [앱 껍데기](mobile.md)).
 
 ## 4. 배포와 되돌리기
 

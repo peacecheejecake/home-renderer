@@ -1,6 +1,7 @@
 import type { CollabEvent, CollabState, Conflict, ConnectionStatus, PresenceEvent, Reject, ReplaceCause } from '@home-renderer/collab'
 import { findEntity, type ElementRef, type Kind, type Note, type Scene } from '@home-renderer/scene-core'
 import { elementName } from '../names.ts'
+import { OUTDATED } from './outdated.ts'
 
 /**
  * 실시간 편집(collab)의 상태와 사건을 화면 문구로 바꾼다(M3-14). 화면을 모르는 순수 함수라 Node에서 시험한다.
@@ -38,7 +39,7 @@ export function statusLabel(state: Pick<CollabState, 'status' | 'pending' | 'str
         if (signedOut) return { text: `로그인 필요${unsent}`, detail: '로그인이 풀려 서버에 연결하지 못합니다. 다시 로그인하면 보내지 못한 변경을 보냅니다.', tone: 'error' }
         return { text: `끊김${unsent}`, detail: '서버와 연결이 끊겼습니다. 계속 고칠 수 있고, 고친 것은 이 브라우저에 두었다가 다시 연결되면 보냅니다.', tone: 'warn' }
       case 'outdated':
-        return { text: '새 버전 필요', detail: '앱이 서버와 맞지 않습니다. 새로 고치면 보내지 못한 변경을 이어서 보냅니다.', tone: 'error' }
+        return { text: OUTDATED.label, detail: OUTDATED.detail, tone: 'error' }
       case 'forbidden':
         return { text: '권한 없음', detail: '이 집을 고칠 권한이 없습니다.', tone: 'error' }
       case 'branch-gone':
@@ -56,7 +57,7 @@ export function statusLabel(state: Pick<CollabState, 'status' | 'pending' | 'str
 /** 편집할 수 없는 상태의 설명. 편집할 수 있으면 null */
 export function blockedText(status: ConnectionStatus): string | null {
   switch (status) {
-    case 'outdated': return '앱이 새 버전으로 바뀌어 지금 화면으로는 고칠 수 없습니다. 새로 고쳐 주세요. 보내지 못한 변경은 이 브라우저에 남아 새로 고친 뒤 이어서 보냅니다.'
+    case 'outdated': return OUTDATED.blocked
     case 'forbidden': return '이 집을 고칠 권한이 없어졌습니다.'
     case 'branch-gone': return '이 브랜치가 지워졌습니다. 더 고칠 수 없습니다.'
     default: return null

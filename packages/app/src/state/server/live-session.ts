@@ -8,6 +8,7 @@ import type { ServerRole } from './api.ts'
 import { describeEvent, describePresence, type LiveNotice } from './live-text.ts'
 import { mergedNoticeText, type LatestMerge } from './merge.ts'
 import type { ServerImages } from './server-images.ts'
+import { OUTDATED } from './outdated.ts'
 
 /** 서버 집의 실시간 상태. 편집 화면이 연결 표시, 예고, 보내지 못한 변경 처리를 그리는 데 쓴다. */
 export interface LiveSnapshot {
@@ -495,7 +496,7 @@ function renameProblem(error: unknown): string {
 function blockedReason(reason: 'loading' | 'outdated' | 'forbidden' | 'branch-gone' | 'closed' | 'waiting' | 'nothing'): string {
   switch (reason) {
     case 'loading': return '아직 집을 받는 중입니다.'
-    case 'outdated': return '앱을 새로 고쳐야 합니다.'
+    case 'outdated': return OUTDATED.reason
     case 'forbidden': return '이 집을 고칠 권한이 없습니다.'
     case 'branch-gone': return '이 브랜치가 지워졌습니다.'
     case 'closed': return '이미 나온 집입니다.'

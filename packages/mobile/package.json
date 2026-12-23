@@ -1,0 +1,30 @@
+{
+  "name": "@home-renderer/mobile",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "웹뷰 앱 껍데기(M5-14). app의 앱 빌드(dist-app)를 Capacitor로 iOS·Android 앱에 싣는다.",
+  "scripts": {
+    "ios": "node scripts/run.ts ios",
+    "android": "node scripts/run.ts android",
+    "check": "node scripts/check.ts",
+    "test": "vitest run",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@capacitor/android": "9.2.0",
+    "@capacitor/app": "9.0.2",
+    "@capacitor/browser": "9.0.2",
+    "@capacitor/core": "9.2.0",
+    "@capacitor/filesystem": "9.0.0",
+    "@capacitor/ios": "9.2.0",
+    "@capacitor/share": "9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "9.2.0",
+    "@playwright/test": "1.64.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

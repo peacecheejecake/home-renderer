@@ -6,7 +6,7 @@ import type { HomeLibrary } from '../desk.ts'
 import { UserError, errorMessage } from '../errors.ts'
 import { Store } from '../store.ts'
 import { cropImage } from '../library-photos.ts'
-import { OfflineError, ServerError, type ServerApi } from './api.ts'
+import { imageSrcOrMissing, OfflineError, ServerError, type ServerApi } from './api.ts'
 import { withoutMetadata } from './clean-image.ts'
 
 /** 라이브러리 사진의 긴 변. 서버 한도(LIBRARY_IMAGE_LIMITS)와 이 기기의 라이브러리(LibraryPhotos)와 같다. */
@@ -81,13 +81,15 @@ export class ServerLibraryPhotos implements PhotoInput {
       // 같은 사진을 받는 중에 다시 묻지 않게 먼저 적어 둔다. 실패하면 지워 다음에 다시 묻는다.
       const now = Date.now()
       for (const id of ids) if (!this.urls.has(id)) this.urls.set(id, { url: null, at: now })
-      this.api.imageUrls(null, ids).then((result) => {
-        for (const id of ids) {
+      this.api.imageUrls(null, ids).then(async (result) => {
+        // 화면에 넣을 주소로 바꾼다(앱은 받아서 blob 주소). 받지 못하면 다음에 다시 묻는다.
+        const srcs = await Promise.all(ids.map((id) => {
           const entry = result[id]
-          this.urls.set(id, { url: entry?.status === 'ok' ? this.api.baseUrl + entry.url : null, at: now })
-        }
+          return entry?.status === 'ok' ? imageSrcOrMissing(this.api, entry.url) : null
+        }))
+        ids.forEach((id, i) => this.urls.set(id, { url: srcs[i] ?? null, at: now }))
         for (const listener of [...this.listeners]) listener()
-      }, () => {
+      }).catch(() => {
         for (const id of ids) if (this.urls.get(id)?.url === null) this.urls.delete(id)
       })
     })

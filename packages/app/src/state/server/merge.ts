@@ -4,6 +4,7 @@ import { compareMarks } from '../compare.ts'
 import { UserError } from '../errors.ts'
 import { OfflineError, isServerError, type MergePreviewReady, type ServerApi, type ServerRole } from './api.ts'
 import { serverMessage } from './server-library.ts'
+import { OUTDATED } from './outdated.ts'
 
 /**
  * 병합 화면(M5-8, VC-6, VC-7)의 계산과 문구. 화면을 모르며 Node 시험에서 바로 부른다.
@@ -39,7 +40,7 @@ export function mergeBlockedReason(input: { status: string; canEdit: boolean; ro
   switch (input.status) {
     case 'online': break
     case 'branch-gone': return '이 브랜치가 지워져 병합할 수 없습니다.'
-    case 'outdated': return '앱이 새 버전으로 바뀌어 병합할 수 없습니다. 새로 고친 뒤 다시 해 주세요.'
+    case 'outdated': return OUTDATED.merge
     case 'forbidden': return '이 집을 고칠 권한이 없어 병합할 수 없습니다.'
     default: return '서버에 연결되어 있지 않아 병합할 수 없습니다. 연결되면 다시 해 주세요.'
   }

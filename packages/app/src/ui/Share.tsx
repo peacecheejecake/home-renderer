@@ -1,10 +1,12 @@
 import { formatCommitTime, MAIN_BRANCH, type Commit } from '@home-renderer/history'
 import type { Scene } from '@home-renderer/scene-core'
 import { LINK_LIMITS, SHARE_NOTICES, shareUrl, type ShareOptions } from '@home-renderer/sharing'
-import { useEffect, useEffectEvent, useId, useState } from 'react'
+import { useContext, useEffect, useEffectEvent, useId, useState } from 'react'
 import type { ServerApi, ServerRole, ShareBlock, ShareLinkInfo, SpaceMember } from '../state/server/api.ts'
 import { serverMessage } from '../state/server/server-library.ts'
+import { publicOrigin } from '../target.ts'
 import { loadCommitScene } from './History.tsx'
+import { Links } from './links.ts'
 import { Modal } from './Modal.tsx'
 import { notify } from './toasts.tsx'
 
@@ -99,6 +101,15 @@ function RecipientPreview({ kind, include, recipient, problem }: {
 /** 만든 링크의 주소. 이 화면에서 한 번만 보인다. */
 function CreatedLink({ url, onDone }: { url: string; onDone(): void }) {
   const id = useId()
+  const links = useContext(Links)
+  const share = async () => {
+    try {
+      const result = await links!.shareLink({ url, title: '우리 집 3D 공유 링크' })
+      if (result === 'unsupported') notify('공유 창을 열 수 없습니다. 주소를 복사해 보내 주세요.', { error: true })
+    } catch {
+      notify('공유하지 못했습니다. 주소를 복사해 보내 주세요.', { error: true })
+    }
+  }
   const copy = async () => {
     try {
       await navigator.clipboard.writeText(url)
@@ -113,7 +124,7 @@ function CreatedLink({ url, onDone }: { url: string; onDone(): void }) {
       <input id={id} className="wide-input" readOnly value={url} onFocus={(e) => e.currentTarget.select()} />
       <div>
         <button type="button" className="main" onClick={() => void copy()}>주소 복사</button>
-        {'share' in navigator && <button type="button" onClick={() => void navigator.share({ url }).catch(() => {})}>공유</button>}
+        {links?.canShareLink() && <button type="button" onClick={() => void share()}>공유</button>}
         <button type="button" onClick={onDone}>확인</button>
       </div>
     </div>
@@ -143,7 +154,7 @@ function NewLinkForm({ api, spaceId, onCreated }: { api: ServerApi; spaceId: str
       const { token } = await api.createLink(spaceId, {
         kind, label: label.trim() || null, expiresAt, ...(kind === 'read' && { include }),
       })
-      setCreated(shareUrl(location.origin, token))
+      setCreated(shareUrl(publicOrigin(), token))
       setLabel('')
       onCreated()
     } catch (error) {

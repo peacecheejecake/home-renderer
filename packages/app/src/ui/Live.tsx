@@ -12,6 +12,7 @@ import type { LiveControls, LiveSnapshot } from '../state/server/live-session.ts
 import { blockedText, statusLabel, strandedText, upcomingText, upcomingTitle } from '../state/server/live-text.ts'
 import { Menu } from './Menu.tsx'
 import { notify, notifyError } from './toasts.tsx'
+import { OUTDATED } from '../state/server/outdated.ts'
 
 /** 화면을 가렸다가 이만큼 지나 다시 보이면 연결된 것으로 보여도 새로 연결한다(휴대폰 화면 끄기, 기준 5). */
 const STALE_AFTER_HIDDEN_MS = 3_000
@@ -333,7 +334,7 @@ export function LiveNotices({ live, controls, title, saver, onLeave, onSignIn, o
         <div className="notice" role="alert">
           <p><b>고칠 수 없습니다.</b> {blocked}</p>
           <div>
-            {live.status === 'outdated' && <button type="button" className="main" onClick={() => location.reload()}>새로 고치기</button>}
+            {live.status === 'outdated' && OUTDATED.reload && <button type="button" className="main" onClick={() => location.reload()}>새로 고치기</button>}
             {live.status === 'branch-gone' && <button type="button" onClick={onLeave}>내 집 목록으로</button>}
           </div>
         </div>

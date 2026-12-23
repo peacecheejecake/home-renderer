@@ -12,3 +12,9 @@ export const appServerOrigin: string | null = (import.meta.env.VITE_HOME_RENDERE
 
 /** 웹뷰 앱 로그인(M5-13) 뒤 서버가 돌려보낼 앱 주소. 앱 빌드의 HOME_RENDERER_LOGIN_REDIRECT를 확인한 값이다. 웹은 null */
 export const appLoginRedirect: string | null = (import.meta.env.VITE_HOME_RENDERER_LOGIN_REDIRECT as string | undefined) || null
+
+/**
+ * 다른 사람에게 보내는 주소(공유 링크)의 출처. 웹은 이 페이지의 출처이고, 웹뷰 앱은 앱 안의 출처(capacitor://localhost 등)가
+ * 남의 기기에서 열리지 않으므로 서버 출처다(운영은 서버가 웹 앱도 같은 출처로 준다).
+ */
+export const publicOrigin = (): string => appServerOrigin ?? location.origin

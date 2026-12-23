@@ -32,6 +32,7 @@ function webviewFetch(seen: Headers[] = []): typeof fetch {
 /** 시스템 브라우저 대신: 서버 주소를 열어 (로그인한 브라우저로) 확인을 누르고, 돌아온 앱 주소를 준다. */
 function systemBrowser(browser: typeof fetch, decision: 'allow' | 'cancel' = 'allow', seen: string[] = []): LoginOpener {
   return {
+    launchUrl: async () => null,
     async openLogin(url) {
       seen.push(url)
       const start = await browser(url)

@@ -1,6 +1,6 @@
 import { UserError } from '../errors.ts'
 import type { HomeImages } from '../images.ts'
-import { isServerError, type ServerApi } from './api.ts'
+import { imageSrcOrMissing, isServerError, type ServerApi } from './api.ts'
 import { withoutMetadata } from './clean-image.ts'
 
 /** 서명한 주소는 한 시간 쓴다(M3-6). 조금 일찍 새로 받는다. */
@@ -100,17 +100,20 @@ export class ServerImages implements HomeImages {
       const at = this.now()
       // 받는 동안 같은 것을 다시 묻지 않는다. 앞서 받은 주소가 있으면 새 주소가 올 때까지 그것을 쓴다.
       for (const id of ids) this.loading.add(id)
-      this.api.imageUrls(this.spaceId, ids).then((result) => {
+      this.api.imageUrls(this.spaceId, ids).then(async (result) => {
+        // 화면에 넣을 주소로 바꾼다(앱은 받아서 blob 주소). 닿지 못한 것이 있으면 모두 잠시 뒤 다시 묻는다.
+        const srcs = await Promise.all(ids.map((id) => {
+          const entry = result[id]
+          return entry?.status === 'ok' ? imageSrcOrMissing(this.api, entry.url) : null
+        }))
         for (const id of ids) this.loading.delete(id)
         if (this.closed) return
-        for (const id of ids) {
+        ids.forEach((id, i) => {
           const entry = result[id]
-          this.known.set(id, {
-            url: entry?.status === 'ok' ? this.api.baseUrl + entry.url : null, deleted: entry?.status === 'deleted', at,
-          })
-        }
+          this.known.set(id, { url: srcs[i] ?? null, deleted: entry?.status === 'deleted', at })
+        })
         this.bump()
-      }, () => {
+      }).catch(() => {
         // 닿지 못했으면 잠시 뒤 다시 묻는다. 그동안은 읽는 중(또는 앞서 받은 주소)으로 둔다.
         setTimeout(() => {
           for (const id of ids) this.loading.delete(id)

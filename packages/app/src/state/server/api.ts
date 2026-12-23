@@ -65,20 +65,70 @@ export const isServerError = (error: unknown, code?: string): error is ServerErr
 export const isRetryable = (error: unknown) =>
   error instanceof OfflineError || (error instanceof ServerError && (error.status >= 500 || error.status === 429))
 
+/**
+ * 화면에 넣을 이미지 주소(ServerApi.imageSrc). 서버가 이미지를 주지 않으면(그사이 지워짐, 권한 없음) null로 '없는 사진'이 되고,
+ * 닿지 못했거나 서버 오류처럼 다시 하면 될 수 있는 실패는 그대로 던진다(부르는 쪽이 다시 묻는다).
+ */
+export async function imageSrcOrMissing(api: ServerApi, path: string): Promise<string | null> {
+  try {
+    return await api.imageSrc(path)
+  } catch (error) {
+    if (isRetryable(error)) throw error
+    return null
+  }
+}
+
 export interface ServerApiOptions {
   /** 같은 출처면 ''(기본) */
   baseUrl?: string
   fetch?: typeof fetch
+  /**
+   * 서버 이미지를 받아 blob 주소로 보인다(웹뷰 앱, M5-14). 앱은 다른 출처의 서버를 토큰(Authorization)으로 부르는데,
+   * `<img src>`는 머리글을 붙일 수 없고 서버는 서명한 주소에도 요청마다 권한을 다시 보기 때문이다. 웹은 같은 출처라 끈다.
+   */
+  objectUrls?: boolean
 }
 
 export class ServerApi {
   readonly baseUrl: string
   readonly fetch: typeof fetch
 
+  private readonly objectUrls: boolean
+  /** 받은 서버 이미지의 blob 주소. 이미지 경로(해시)가 같으면 내용이 같으므로 서명(쿼리)은 보지 않고 앱이 끝날 때까지 둔다. */
+  private readonly images = new Map<string, Promise<string>>()
+
   constructor(options: ServerApiOptions = {}) {
     this.baseUrl = options.baseUrl ?? ''
     const given = options.fetch
     this.fetch = given ?? ((input, init) => fetch(input, init))
+    this.objectUrls = options.objectUrls ?? false
+  }
+
+  /**
+   * 서버가 준 이미지 경로(imageUrls의 url)를 화면(`<img>`, 3D 재질)에 넣을 주소로 바꾼다. 웹은 서버 주소 그대로다.
+   * 앱(objectUrls)은 받아서 blob 주소를 준다. 받지 못하면 OfflineError나 ServerError이고, 다음에 다시 받는다.
+   */
+  async imageSrc(path: string): Promise<string> {
+    if (!this.objectUrls) return this.baseUrl + path
+    const key = path.split('?')[0]!
+    let found = this.images.get(key)
+    if (!found) {
+      found = this.fetchImage(path)
+      this.images.set(key, found)
+      found.catch(() => { if (this.images.get(key) === found) this.images.delete(key) })
+    }
+    return found
+  }
+
+  private async fetchImage(path: string): Promise<string> {
+    let res: Response
+    try {
+      res = await this.fetch(this.baseUrl + path, { credentials: 'same-origin' })
+    } catch (cause) {
+      throw new OfflineError('서버에 닿지 못했습니다', { cause })
+    }
+    if (!res.ok) throw new ServerError(res.status, 'IMAGE')
+    return URL.createObjectURL(await res.blob())
   }
 
   /** 응답 본문(JSON)을 돌려준다. 2xx가 아니면 ServerError, 닿지 못하면 OfflineError */

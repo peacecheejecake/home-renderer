@@ -2,6 +2,7 @@ import type { CollabClient } from '@home-renderer/collab'
 import { MAIN_BRANCH, shortId, type Branch, type Commit, type CommitPage, type HistoryStore } from '@home-renderer/history/core'
 import { UserError } from '../errors.ts'
 import type { ServerApi } from './api.ts'
+import { OUTDATED } from './outdated.ts'
 
 /** 내 편집이 확정되기를 기다리는 최대 시간. 그보다 늦으면 커밋하지 않고 알린다. */
 export const COMMIT_WAIT_MS = 10_000
@@ -76,7 +77,7 @@ export function commitBlockedReason(state: Pick<CollabClient['state'], 'status' 
   switch (state.status) {
     case 'online': break
     case 'branch-gone': return '이 브랜치가 지워져 커밋할 수 없습니다.'
-    case 'outdated': return '앱이 새 버전으로 바뀌어 커밋할 수 없습니다. 새로 고친 뒤 다시 해 주세요.'
+    case 'outdated': return OUTDATED.commit
     case 'forbidden': return '이 집을 고칠 권한이 없습니다.'
     default: return '서버에 연결되어 있지 않아 커밋, 브랜치 만들기, 되돌리기를 할 수 없습니다. 연결되면 다시 해 주세요.'
   }

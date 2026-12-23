@@ -37,3 +37,10 @@ test('빌드 결과에 키 모양 문자열과 Anthropic SDK 코드가 없다', 
   }
   expect(found).toEqual([])
 })
+
+test('웹 빌드에는 앱 껍데기(M5-14)의 네이티브 플러그인 코드가 없다', () => {
+  const scripts = files(dist).filter((f) => f.endsWith('.js'))
+  // 앱 빌드에서만 불러오는 @home-renderer/platform/native와 Capacitor 플러그인 등록
+  const found = scripts.filter((f) => /registerPlugin|SecureStore|LoginSession/.test(readFileSync(f, 'utf8')))
+  expect(found.map((f) => f.slice(dist.length + 1))).toEqual([])
+})

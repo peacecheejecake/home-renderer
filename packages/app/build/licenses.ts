@@ -44,6 +44,11 @@ function sourceUrl({ repository, homepage }: Manifest): string {
   return url.replace(/^git\+/, '').replace(/^git:\/\//, 'https://').replace(/^(ssh:\/\/)?git@github\.com[:/]/, 'https://github.com/').replace(/\.git$/, '')
 }
 
+/** 저장소·홈페이지를 적지 않은 패키지(@capacitor/synapse)는 배포된 소스가 있는 npm 쪽을 가리킨다. */
+function npmPage({ name, version }: Manifest): string {
+  return `https://www.npmjs.com/package/${name}/v/${version}`
+}
+
 /** 패키지 정보만으로는 알 수 없는 것: wasm에 함께 컴파일된 라이브러리와, LGPL이 요구하는 교체 방법 */
 const notes: Record<string, string> = {
   'libheif-js': [
@@ -86,7 +91,7 @@ export function collectLicenses(appFolder: string, only?: ReadonlySet<string>): 
       const unique = texts.filter(({ text }, i) => texts.findIndex((t) => t.text === text) === i)
       if (!manifest.license) throw new Error(`${manifest.name}: 라이선스를 알 수 없습니다`)
       entries.push({
-        name: manifest.name, version: manifest.version, license: manifest.license, source: sourceUrl(manifest),
+        name: manifest.name, version: manifest.version, license: manifest.license, source: sourceUrl(manifest) || npmPage(manifest),
         ...(notes[manifest.name] && { note: notes[manifest.name]! }),
         texts: unique.length > 0 ? unique : [{ file: 'LICENSE', text: standardText(manifest) }],
       })

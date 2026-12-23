@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">우리 집 3D</string>
+    <string name="title_activity_main">우리 집 3D</string>
+    <string name="package_name">dev.homerenderer.app</string>
+    <string name="custom_url_scheme">dev.homerenderer.app</string>
+</resources>

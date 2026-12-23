@@ -7,6 +7,7 @@ import { ServerHomeSession } from './live-session.ts'
 import { isOwnMerge, latestMerge } from './merge.ts'
 import { READER_TEXT } from './live-text.ts'
 import { ServerImages } from './server-images.ts'
+import { OUTDATED } from './outdated.ts'
 
 /** 서버가 권한 없음으로 연결을 닫을 때의 코드(server/src/live.ts CLOSE_FORBIDDEN) */
 export const CLOSE_FORBIDDEN = 4403
@@ -79,7 +80,7 @@ export async function connectRoom(deps: LiveDeps, spaceId: string, branchId: str
           void forgetSpaceScenes(deps.store, spaceId)
           finish(new UserError('이 집을 열 권한이 없습니다. 소유자가 내보냈거나, 읽기 권한만 있거나, 지워진 집일 수 있습니다.'))
         } else if (status === 'branch-gone') finish(new UserError('이 브랜치는 지워졌습니다.'))
-        else if (status === 'outdated') finish(new UserError('앱이 새 버전으로 바뀌었습니다. 새로 고친 뒤 다시 열어 주세요.'))
+        else if (status === 'outdated') finish(new UserError(OUTDATED.open))
         else if (ready) finish()
       }
       const stop = client.on(check)

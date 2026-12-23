@@ -15,6 +15,7 @@ import {
 import { answerQuestions, changeAnswer, formSuggestions } from '../state/ai/screenshot.ts'
 import { errorMessage } from '../state/errors.ts'
 import { useStore } from '../state/store.ts'
+import { imageSrcOrMissing } from '../state/server/api.ts'
 import { AiAction, AiJobWait, AiStartDialog, useAiStatus, type AiImages } from './Ai.tsx'
 import { Modal } from './Modal.tsx'
 import { FormSuggestionRows, Question } from './ScreenshotAi.tsx'
@@ -391,13 +392,14 @@ function useLibraryUrls(server: ServerSide, list: readonly ProductImportPhoto[])
   useEffect(() => {
     if (list.length === 0) return
     let stopped = false
-    server.api.imageUrls(null, list.map((p) => p.imageId)).then((found) => {
-      if (stopped) return
-      setUrls(new Map(list.map((p) => {
+    server.api.imageUrls(null, list.map((p) => p.imageId)).then(async (found) => {
+      const srcs = await Promise.all(list.map((p) => {
         const entry = found[p.imageId]
-        return [p.imageId, entry?.status === 'ok' ? server.api.baseUrl + entry.url : null]
-      })))
-    }, () => {
+        return entry?.status === 'ok' ? imageSrcOrMissing(server.api, entry.url) : null
+      }))
+      if (stopped) return
+      setUrls(new Map(list.map((p, i) => [p.imageId, srcs[i] ?? null])))
+    }).catch(() => {
       if (!stopped) setUrls(new Map(list.map((p) => [p.imageId, null])))
     })
     return () => { stopped = true }

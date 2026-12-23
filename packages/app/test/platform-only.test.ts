@@ -22,6 +22,7 @@ const FORBIDDEN: [RegExp, string][] = [
   [/['"`]pageshow['"`]/, 'pageshow → platform.lifecycle'],
   [/target\s*=\s*\{?\s*['"]_blank['"]/, '새 창 링크 → platform.links.openExternal'],
   [/\bdocument\s*\.\s*createElement\s*\(\s*['"]a['"]/, '링크를 만들어 누르는 내려받기 → platform.saver'],
+  [/\bnavigator\s*\.\s*share\b|['"]share['"]\s+in\s+navigator/, 'Web Share → platform.links.shareLink'],
 ]
 
 describe('앱은 웹뷰로 바뀌는 동작을 platform으로만 한다', () => {
@@ -45,7 +46,8 @@ describe('앱은 웹뷰로 바뀌는 동작을 platform으로만 한다', () => 
     const caught = (line: string) => FORBIDDEN.some(([pattern]) => pattern.test(code(line)))
     for (const bad of ["window.open(url, '_blank')", "location.assign(api.loginUrl('/'))", "window.location.href = '/auth/login'", "location = 'https://x'",
       "document.location = '/x'", "top.location = '/x'", "self.location.assign('/x')", "globalThis.open('https://x')", "location.replace('/auth/login')", "document.addEventListener('visibilitychange', f)", "window.addEventListener('pageshow', f)",
-      '<a href={u} target="_blank">', "const a = document.createElement('a')"]) expect(caught(bad), bad).toBe(true)
+      '<a href={u} target="_blank">', "const a = document.createElement('a')",
+      'navigator.share({ url })', "'share' in navigator && f()"]) expect(caught(bad), bad).toBe(true)
     for (const ok of ['location.replace(viewRouteOf(spaceId))', 'location.hash = MEMOS_ROUTE', 'location.reload()', 'if (location.href === x) f()',
       "// location.assign('/x')", "const u = 'https://a.example/b' // window.open"]) expect(caught(ok), ok).toBe(false)
   })
