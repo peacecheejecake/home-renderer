@@ -81,6 +81,67 @@ describe('시점 주고받기', () => {
   })
 })
 
+describe('누가 옮긴 시점인지 (M5-11 따라가기)', () => {
+  it('처음 시점, 화면 크기 맞춤, 모드·층 전환으로 스스로 옮긴 것은 사용자 움직임이 아니다', () => {
+    const c = start('orbit')
+    expect(c.takeReport(now)).not.toBeNull()
+    expect(c.reportedByUser).toBe(false)
+    c.resize(800, 600)
+    expect(c.takeReport(now)).not.toBeNull()
+    expect(c.reportedByUser).toBe(false)
+    c.sync(L, 'first-person', null, now)
+    expect(c.takeReport(now += 16)).not.toBeNull()
+    expect(c.reportedByUser).toBe(false)
+    c.sync('level-2', 'first-person', null, now)
+    expect(c.takeReport(now += 16)).not.toBeNull()
+    expect(c.reportedByUser).toBe(false)
+  })
+
+  it('끌기, 확대, 걷기, 처음 시점 단추는 사용자 움직임이다', () => {
+    const c = start('orbit')
+    c.takeReport(now)
+    const moves: ((c: CameraController) => void)[] = [
+      (c) => c.drag(10, 0), (c) => c.zoom(0.9), (c) => c.pan(5, 5), (c) => c.reset(),
+    ]
+    for (const move of moves) {
+      move(c)
+      expect(c.takeReport(now += 16)).not.toBeNull()
+      expect(c.reportedByUser).toBe(true)
+    }
+    const walker = start('first-person', at(1300, 2700))
+    walker.walk(0, 100)
+    expect(walker.takeReport(now += 16)).not.toBeNull()
+    expect(walker.reportedByUser).toBe(true)
+  })
+
+  it('알리기 전에 사용자 움직임과 스스로 옮긴 것이 겹치면 사용자 움직임으로 알린다', () => {
+    const c = start('orbit')
+    c.takeReport(now)
+    c.drag(10, 0)
+    c.sync(L, 'first-person', null, now)
+    expect(c.takeReport(now += 16)).not.toBeNull()
+    expect(c.reportedByUser).toBe(true)
+  })
+
+  it('스스로 옮긴 뒤 알리기 전에 사용자가 움직이면 사용자 움직임으로 알린다', () => {
+    const c = start('orbit')
+    c.takeReport(now)
+    c.sync(L, 'first-person', null, now)
+    c.drag(10, 0)
+    expect(c.takeReport(now += 16)).not.toBeNull()
+    expect(c.reportedByUser).toBe(true)
+  })
+
+  it('밖에서 받은 시점(따라가기)은 모드와 함께 와도 알리지 않는다', () => {
+    const c = start('orbit')
+    c.takeReport(now)
+    c.sync(L, 'first-person', at(1300, 2700, { heading: 30 }), now)
+    expect(c.takeReport(now += 16)).toBeNull()
+    c.sync(L, 'orbit', at(1400, 2700, { eyeHeight: 6000, pitch: -60 }), now)
+    expect(c.takeReport(now += 16)).toBeNull()
+  })
+})
+
 describe('모드 전환', () => {
   it('궤도에서 보던 곳 근처의 방 안에 눈높이로 서고, 돌아오면 전의 궤도 시점이다', () => {
     const c = start('orbit')

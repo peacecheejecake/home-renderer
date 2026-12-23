@@ -51,7 +51,10 @@ import { PairStage, PairToggle } from './Pair.tsx'
 import { useMatch, WIDE } from './media.ts'
 import { LazyPart, lazyPart } from './LazyPart.tsx'
 import { LicensesDialog } from './Licenses.tsx'
-import { ForbiddenScreen, LiveNotices, LiveStatus, PeopleMenu, useLive, usePresence } from './Live.tsx'
+import {
+  FollowNotice, ForbiddenScreen, LiveNotices, LiveStatus, PeopleMenu, useFollow, useLive, usePresence, useSendViewpoint,
+} from './Live.tsx'
+import type { FollowTarget } from '../state/follow.ts'
 import { Menu } from './Menu.tsx'
 import { MemoDialog } from './Memos.tsx'
 import { Modal } from './Modal.tsx'
@@ -363,6 +366,17 @@ export function Editor({
   const uncertain = useMemo(() => uncertainEmphasis(scene, levelId), [scene, levelId])
   const aiHome = useMemo(() => (live ? { kind: 'server' as const, spaceId: live.spaceId } : { kind: 'local' as const, homeId: snapshot.id }), [live, snapshot.id])
   const presence = usePresence(live, levelId)
+  // 3D 시점 보내기와 따라가기(M5-11). 나란히 비교에서는 3D 보기일 때만 3D가 있다.
+  const threeShown = !sealed && (pair ? view === '3d' : view !== 'plan')
+  useSendViewpoint(live, three, threeShown)
+  const follow = useFollow(live, { three, levelId, chooseLevel: setChosenLevel })
+  const startFollow = (target: FollowTarget) => {
+    follow.start(target)
+    if (!threeShown) {
+      setSheet(false)
+      setView(wide && !pair ? 'split' : '3d')
+    }
+  }
   const sendMoving = live ? (bodies: readonly { kind: 'fixtures' | 'placements'; id: string; position: { x: number; y: number; elevation: number }; rotation: number; size: { width: number; depth: number; height: number } }[]) => live.client.presence.setLocal({ moving: [...bodies] }) : undefined
   /** 서버 집에 가구를 놓거나 바꾸기 전에 그 대표 사진을 공간에 잇는다(M3-6). 이 기기의 집은 그대로다. */
   const withImage = async (version: FurnitureVersion): Promise<FurnitureVersion | null> => {
@@ -548,6 +562,7 @@ export function Editor({
   // ── 3D ──
   const entered = useRef(false)
   const setMode = (mode: ThreeState['mode']) => {
+    follow.stop()
     if (three.get().mode !== mode) {
       const start = mode === 'first-person' && !entered.current ? walkStart(scene, levelId, selection) : null
       three.set({ viewpoint: start ?? three.get().viewpoint, mode })
@@ -566,6 +581,7 @@ export function Editor({
    * 지금 브랜치에 대상이 없으면(다른 브랜치에만 있거나 지워짐) '대상 없음'을 알리고 마지막으로 알던 위치로 간다.
    */
   const goToMemo = (navigation: MemoNavigation) => {
+    follow.stop()
     setDialog(null)
     setPast(null)
     setCompare(null)
@@ -670,7 +686,7 @@ export function Editor({
         {liveState ? <LiveStatus live={liveState} /> : (
           <p className="save" role="status" data-state={temporary ? 'temporary' : save.type}>{temporary ? '저장 안 함' : saveText[save.type]}</p>
         )}
-        {live && <PeopleMenu users={presence.users} />}
+        {live && <PeopleMenu users={presence.users} sights={presence.sights} follow={{ ...follow, start: startFollow }} />}
         {issueCount > 0 && !sealed && (
           <Menu label={`확인할 곳 ${issueCount}개`} className="issues" button={<><Icon name="warning" size={18} />{issueCount}</>}>
             {(close) => {
@@ -740,6 +756,7 @@ export function Editor({
         <LiveNotices live={liveState} controls={live} title={title} saver={workspace.platform.saver} onLeave={onLeave} onSignIn={onSignIn}
           onOpenBranch={onOpenBranch && ((branchId) => onOpenBranch(live.spaceId, branchId))} />
       )}
+      {live && !sealed && <FollowNotice follow={follow} />}
       {merging ? <MergeBanner state={merging} onClose={mergeFlow.close} pair={<PairToggle paired={paired} onChange={setPaired} />} />
         : compare ? <CompareBanner view={compare} onChange={() => setDialog({ type: 'compare' })} onClose={closeCompare} pair={<PairToggle paired={paired} onChange={setPaired} />} />
         : past && <PastBanner past={past} onClose={() => { setPast(null); setPastSelection(null) }} onHistory={() => setDialog({ type: 'history' })} />}
@@ -753,7 +770,7 @@ export function Editor({
         {pair ? (
           <PairStage pair={pair} view={view === '3d' ? '3d' : 'plan'} levelId={pairLevel(pair, chosenLevel, levelId)}
             onLevel={(id) => { select(null); setChosenLevel(id) }}
-            selected={compareFocus ?? pastSelection} three={three} onMode={setMode} underlayUrl={getImage} underlayOpacity={underlayOpacity} planRef={plan}
+            selected={compareFocus ?? pastSelection} three={three} onMode={setMode} onOwnMove={follow.stop} underlayUrl={getImage} underlayOpacity={underlayOpacity} planRef={plan}
             onSelect={(next, side) => {
               // 이전 쪽에만 있는 것(지운 것)은 이후 장면에서 고를 수 없으므로 목록에서 눌린 것처럼 둔다.
               if (side === 'before' && next && frozenScene && !findEntity(frozenScene, next.kind, next.id)) {
@@ -787,7 +804,8 @@ export function Editor({
                 onEmpty={() => chooseTool({ type: 'wall' })} tool={tool.type === 'place' ? tool : { type: 'select' }} snap={snap}
                 onChange={onArrange} onExitTool={() => setTool({ type: 'select' })}
                 readOnly={readOnly} onMoving={sendMoving} ghosts={overlay ? overlay.ghosts : live ? presence.ghosts : undefined}
-                marks={live && !overlay ? presence.three : undefined} emphasis={overlay?.emphasis} />
+                marks={live && !overlay ? presence.three : undefined} emphasis={overlay?.emphasis}
+                viewers={live && !overlay ? presence.viewers : undefined} onOwnMove={follow.stop} />
             </LazyPart>
           </div>
         )}

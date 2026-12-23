@@ -184,6 +184,83 @@ test('두 브라우저에서 방, 벽, 가구를 고치면 서로의 2D·3D·미
   await context.close()
 })
 
+test('3D를 보는 다른 사람의 위치와 시선이 미니맵과 3D에 보이고, 따라가면 그 시점을 따라가다 내가 움직이면 멈춘다 (M5-11)', async ({ browser, page }) => {
+  const problems = watch(page)
+  const spaceId = await ownerOpens(page)
+  const { guest, context } = await guestJoins(browser, page, spaceId)
+  const guestProblems = watch(guest)
+  const ownerMap = page.getByRole('group', { name: '미니맵' })
+  const people = () => page.getByRole('button', { name: '접속 중 2명' })
+  const followGuest = page.getByRole('button', { name: '손님 님 시점 따라가기' })
+  const following = page.getByText('손님 님의 시점을 따라가는 중입니다.')
+
+  await button(page, '나란히').click()
+  await expect(three(page)).toBeVisible()
+  // 손님이 3D를 보지 않으면 표시도 따라가기 단추도 없다.
+  await people().click()
+  await expect(page.getByRole('list', { name: '접속자 목록' })).toContainText('손님')
+  await expect(followGuest).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(ownerMap.locator('[data-part=viewer]')).toHaveCount(0)
+
+  await button(guest, '3D').click()
+  await expect(three(guest)).toBeVisible()
+  await expect(ownerMap.locator('[data-part=viewer]')).toHaveAttribute('aria-label', '손님의 위치', { timeout: 10_000 })
+  await expect(three(page).locator('[data-viewer]')).toHaveText('손님')
+  // 손님 쪽에도 내(집주인) 시점이 보인다.
+  await expect(guest.getByRole('group', { name: '미니맵' }).locator('[data-part=viewer]')).toHaveAttribute('aria-label', '집주인의 위치', { timeout: 10_000 })
+
+  // 따라가기를 켜면 손님의 보기 방법과 시점을 따라간다.
+  await people().click()
+  await followGuest.click()
+  await expect(following).toBeVisible()
+  await button(guest, '걷기').click()
+  await expect(button(page, '걷기')).toHaveAttribute('aria-pressed', 'true')
+  await three(guest).focus()
+  await guest.keyboard.down('KeyW')
+  await guest.waitForTimeout(600)
+  await guest.keyboard.up('KeyW')
+  const center = async (selector: string) => {
+    const box = (await ownerMap.locator(`${selector} circle`).boundingBox())!
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  const gap = async () => {
+    const [mine, theirs] = [await center('[data-part=viewpoint]'), await center('[data-part=viewer]')]
+    return Math.hypot(mine.x - theirs.x, mine.y - theirs.y)
+  }
+  await expect.poll(gap, { timeout: 10_000 }).toBeLessThan(1.5)
+  // 따라가는 동안 손님의 머리와 이름표가 내 눈앞을 가리지 않는다.
+  await expect(three(page).locator('[data-viewer]')).toBeHidden()
+  await shot(page, 'live-follow')
+
+  // 내가 3D를 움직이면 멈추고, 손님이 움직여도 더는 따라가지 않는다.
+  const box = (await three(page).boundingBox())!
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2, { steps: 5 })
+  await page.mouse.up()
+  await expect(following).toHaveCount(0)
+  await three(guest).focus()
+  await guest.keyboard.down('KeyS')
+  await guest.waitForTimeout(600)
+  await guest.keyboard.up('KeyS')
+  await expect.poll(gap, { timeout: 10_000 }).toBeGreaterThan(5)
+
+  // 다시 따라가다가 손님이 3D를 닫으면 표시가 사라지고 알린 뒤 멈춘다.
+  await people().click()
+  await followGuest.click()
+  await expect(following).toBeVisible()
+  await expect.poll(gap, { timeout: 10_000 }).toBeLessThan(1.5)
+  await button(guest, '평면도').click()
+  await expect(ownerMap.locator('[data-part=viewer]')).toHaveCount(0, { timeout: 10_000 })
+  await expect(page.getByText('손님 님이 3D 화면을 닫았거나 나가서 따라가기를 멈췄습니다.')).toBeVisible()
+  await expect(following).toHaveCount(0)
+
+  expect(problems).toEqual([])
+  expect(guestProblems).toEqual([])
+  await context.close()
+})
+
 test('끊긴 동안 편집하면 보내지 못한 수가 보이고, 다시 연결되면 보낸다. 화면이 다시 켜지면 새로 연결한다(기준 2, 5)', async ({ browser, page }) => {
   const spaceId = await ownerOpens(page)
   const { guest, context, live, origin } = await guestJoins(browser, page, spaceId)

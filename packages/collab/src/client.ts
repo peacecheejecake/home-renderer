@@ -922,7 +922,7 @@ export class CollabClient {
     this.#ready = true
     this.#retryDelay = this.#t.retryMinMs
     this.#setStatus('online')
-    this.presence.connected()
+    this.presence.connected({ viewpoint: welcome.presenceViewpoint === true })
     this.#scheduleSceneSave()
     for (const lane of this.#lanes.values()) this.#connectLane(lane)
     void this.#scan()

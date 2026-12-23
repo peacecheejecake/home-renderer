@@ -16,7 +16,9 @@ import { OVERLAY, attachGestures } from './gestures.ts'
 import { Joystick } from './Joystick.tsx'
 import { Lights } from './Lights.tsx'
 import { buildLevelModel, draftItem, ghostItem, reuseItems, type Item, type LevelModel } from './model.ts'
-import { markAnchor, markName, markedItems, PresenceOutlines, type PresenceMark } from './Presence.tsx'
+import {
+  markAnchor, markName, markedItems, PresenceOutlines, VIEWER_HIDE_WITHIN, VIEWER_LABEL_ABOVE, ViewerMarkers, type PresenceMark, type PresenceViewer,
+} from './Presence.tsx'
 import { Toolbar } from './Toolbar.tsx'
 import { useArrange } from './useArrange.ts'
 import type { ViewMode } from './view-math.ts'
@@ -47,8 +49,12 @@ export interface SceneViewProps {
    * onViewpointChange로 받은 값을 그대로 넣어도 된다. levelId가 다른 시점은 무시한다. null이면 기본 시점에서 시작한다.
    */
   viewpoint: Viewpoint | null
-  /** 조작이나 모드 전환으로 시점이 바뀌었다. 움직이는 동안 프레임마다 온다. */
-  onViewpointChange?: (viewpoint: Viewpoint) => void
+  /**
+   * 조작이나 모드 전환으로 시점이 바뀌었다. 움직이는 동안 프레임마다 온다.
+   * info.user는 사용자가 움직였는지다(끌기, 확대, 걷기, resetView). 모드나 층을 바꿔 스스로 옮긴 것과 화면 크기에 맞춘 것은 false다.
+   * 남의 시점을 따라가다가 내가 움직이면 풀 때 쓴다(M5-11).
+   */
+  onViewpointChange?: (viewpoint: Viewpoint, info: { user: boolean }) => void
   selection: Selection
   /** 요소를 눌렀다. 빈 곳을 누르거나 Esc를 누르면 null이 온다. 새로 놓거나 복제한 가구도 이것으로 고른다. */
   onSelect?: (selection: Selection) => void
@@ -87,6 +93,11 @@ export interface SceneViewProps {
    * 다른 사람의 커서는 평면도(editor-2d)에만 그린다.
    */
   marks?: readonly PresenceMark[]
+  /**
+   * 다른 사람의 3D 시점(M5-11, RT-3). 그 사람의 색으로 눈 자리에 머리와 시선 방향을 그리고 이름표를 띄운다.
+   * 다른 층의 시점은 그리지 않는다. 내 눈 바로 앞(VIEWER_HIDE_WITHIN 안)의 것은 가리지 않게 숨긴다. 눌리지 않는다.
+   */
+  viewers?: readonly PresenceViewer[]
   ref?: Ref<SceneViewHandle>
   className?: string
   style?: CSSProperties
@@ -95,7 +106,7 @@ export interface SceneViewProps {
 /** 장면을 3D로 보여준다. 부모 요소를 가득 채운다. */
 export function SceneView({
   scene, levelId, mode, viewpoint, onViewpointChange, selection, onSelect, onChange, tool = SELECT, onExitTool, snap,
-  readOnly = false, onMoving, ghosts, emphasis, marks, ref, className, style,
+  readOnly = false, onMoving, ghosts, emphasis, marks, viewers, ref, className, style,
 }: SceneViewProps) {
   const model = useLevelModel(scene, levelId)
   // 그래픽을 다시 시작해도 시점이 남도록 Canvas 밖에 둔다.
@@ -168,7 +179,7 @@ export function SceneView({
   )
   const labelNodes = useRef<(HTMLElement | null)[]>([])
   const poses = arranged.poses ?? undefined
-  const labels = useMemo((): (LabelAnchor & { text: string; color?: string | undefined })[] => [
+  const labels = useMemo((): (LabelAnchor & { text: string; color?: string | undefined; viewer?: string })[] => [
     ...ghostItems.flatMap(({ ghost }) => {
       const body = ghost.label ? (scene[ghost.kind] as Record<string, { position: { elevation: number }; size: { height: number } }>)[ghost.id] : undefined
       return body && ghost.label
@@ -179,7 +190,11 @@ export function SceneView({
       const anchor = markAnchor(markedItems(model, mark.selection ?? null), poses)
       return anchor ? [{ ...anchor, text: markName(mark), color: mark.color }] : []
     }),
-  ], [ghostItems, scene, marks, model, poses])
+    ...(viewers ?? []).flatMap(({ key, name, color, viewpoint: v }) => v.levelId !== levelId ? [] : [{
+      x: v.position.x, y: v.position.y, elevation: v.eyeHeight + VIEWER_LABEL_ABOVE, hideWithin: VIEWER_HIDE_WITHIN + VIEWER_LABEL_ABOVE,
+      text: name ?? '이름 없음', color, viewer: key,
+    }]),
+  ], [ghostItems, scene, marks, model, poses, viewers, levelId])
   const placeItem = tool.type === 'place' ? tool.item : null
   const draft = useMemo((): Item | null => placeItem && draftItem(scene, levelId, placeItem), [placeItem, scene, levelId])
   const editing = !readOnly && !!onChange
@@ -234,12 +249,14 @@ export function SceneView({
             {emphasized.length > 0 && <Highlights elevation={model.elevation} highlights={emphasized} poses={poses} />}
             {removed.length > 0 && <Highlights elevation={model.elevation} highlights={removed} ghost />}
             {marks && marks.length > 0 && <PresenceOutlines model={model} marks={marks} poses={poses} />}
+            {viewers && viewers.length > 0 && <ViewerMarkers viewers={viewers} levelId={levelId} elevation={model.elevation} />}
             <LabelTracker anchors={labels} nodes={labelNodes} floor={model.elevation} />
           </Canvas>
           <div className="home-renderer-3d-aim" aria-hidden />
           {labels.map((label, i) => (
             <div
               key={`${i}:${label.text}`} ref={(node) => { labelNodes.current[i] = node }} aria-hidden
+              {...(label.viewer !== undefined && { 'data-viewer': label.viewer })}
               style={{
                 position: 'absolute', left: 0, top: 0, visibility: 'hidden', pointerEvents: 'none', whiteSpace: 'nowrap',
                 padding: '2px 6px', borderRadius: 4, background: label.color ?? 'rgb(255 255 255 / 0.9)', color: label.color ? '#fff' : '#1e293b',

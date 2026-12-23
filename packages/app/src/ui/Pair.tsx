@@ -26,7 +26,7 @@ export function PairToggle({ paired, onChange }: { paired: boolean; onChange(pai
  * - 그 밖(휴대폰 세로, 좁은 창의 3D)은 한 화면에서 이전·이후를 눌러 바꾼다. 캔버스는 하나이고 시점은 그대로다.
  * 한쪽 장면에 그 층이 없으면 그쪽에 알림을 띄운다. 보기만 하며 고칠 수 없다.
  */
-export function PairStage({ pair, view, levelId, onLevel, selected, onSelect, three, onMode, underlayUrl, underlayOpacity, planRef }: {
+export function PairStage({ pair, view, levelId, onLevel, selected, onSelect, three, onMode, onOwnMove, underlayUrl, underlayOpacity, planRef }: {
   pair: Pair
   view: 'plan' | '3d'
   levelId: string
@@ -36,6 +36,8 @@ export function PairStage({ pair, view, levelId, onLevel, selected, onSelect, th
   onSelect(selection: Selection, side: PairSideName): void
   three: Store<ThreeState>
   onMode(mode: ViewMode): void
+  /** 내가 3D 시점을 움직였다(ThreePane과 같다). 따라가기를 푼다(M5-11). */
+  onOwnMove?: (() => void) | undefined
   underlayUrl(imageId: string): string | null | undefined
   underlayOpacity: number
   /** 이후 쪽(한 화면일 때는 보이는 쪽) 평면도. 부르는 쪽의 전체 보기가 양쪽에 맞춰진다. */
@@ -80,7 +82,7 @@ export function PairStage({ pair, view, levelId, onLevel, selected, onSelect, th
             <LazyPart what="3D 화면" waiting="3D 화면을 준비하는 중입니다…">
               <ThreePane scene={scene} levelId={levelId} selection={selection} onSelect={(next) => onSelect(next, name)} view={three} onMode={onMode}
                 onEmpty={() => {}} tool={{ type: 'select' }} snap={false} onChange={() => {}} onExitTool={() => {}} readOnly
-                emphasis={emphasis} ghosts={ghosts} chrome={primary} />
+                emphasis={emphasis} ghosts={ghosts} chrome={primary} onOwnMove={onOwnMove} />
             </LazyPart>
           )}
         </div>

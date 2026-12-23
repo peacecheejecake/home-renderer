@@ -1,7 +1,7 @@
 import type { Emphasis, EmphasisGhost, Point, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
 import { Profiler, StrictMode, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Minimap, PlanSpace, PlanView, usePlanViewport, type PlanTool } from '../src/index.ts'
+import { Minimap, PlanSpace, PlanView, usePlanViewport, type MinimapViewer, type PlanTool } from '../src/index.ts'
 import { EditorDemo } from './EditorDemo.tsx'
 import { PairDemo } from './PairDemo.tsx'
 import { compare, crowded, rearranged, uncertain } from './emphasis.ts'
@@ -18,6 +18,12 @@ const markings: Record<Marking, { label: string; make(): { scene: Scene; emphasi
   many: { label: '가구 100개', make: () => { const { before, after } = crowded(); return { scene: after, ...compare(before, after) } } },
 }
 const NONE: never[] = []
+/** ?viewers: 다른 사람의 3D 시점(M5-11). 하나는 다른 층이라 보이지 않아야 한다. */
+const VIEWERS: MinimapViewer[] = [
+  { key: 'tab-a', name: '지원', color: '#16a34a', viewpoint: { levelId: 'level-1', position: { x: 6000, y: 2400 }, eyeHeight: 1500, heading: 180, pitch: 0 } },
+  { key: 'tab-b', name: null, color: '#c026d3', viewpoint: { levelId: 'level-1', position: { x: 3000, y: 3000 }, eyeHeight: 1500, heading: 270, pitch: 0 } },
+  { key: 'tab-c', name: '다른 층', color: '#0891b2', viewpoint: { levelId: 'level-2', position: { x: 3000, y: 2000 }, eyeHeight: 1500, heading: 0, pitch: 0 } },
+]
 
 /** 시험이 화면 조작 중 평면도를 다시 그린 시간을 읽는다(개발용 React라 실제보다 느리다). */
 const renders: number[] = []
@@ -146,6 +152,7 @@ function Demo() {
         <div className="minimap">
           <Minimap scene={scene} levelId="level-1" selection={selection} viewpoint={viewpoint}
             onNavigate={({ levelId, position }) => setViewpoint((old) => ({ ...old, levelId, position }))}
+            viewers={query.has('viewers') ? VIEWERS : undefined}
             fullscreen={fullscreen} onFullscreenChange={setFullscreen} />
         </div>
       </div>

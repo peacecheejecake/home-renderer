@@ -3,7 +3,7 @@ import type { Clock } from './clock.ts'
 import {
   EMPTY_PRESENCE, PRESENCE_LIMITS,
   type PresenceBody, type PresenceIdentity, type PresenceMessage, type PresencePeer, type PresenceSelection, type PresenceState,
-  type PresenceUpdate,
+  type PresenceUpdate, type PresenceViewpoint,
 } from './presence.ts'
 import type { Confirm } from './protocol.ts'
 
@@ -47,6 +47,18 @@ export interface PresenceGhost {
   label: string
   color: string
 }
+
+/** 다른 탭의 3D 시점(M5-11). 미니맵과 3D에 그리고, 따라가기에 쓴다. */
+export interface PresenceSight {
+  clientId: string
+  userId: string
+  name: string | null
+  color: string
+  viewpoint: PresenceViewpoint
+}
+
+/** setLocal에 주는 것. viewpoint는 null로 지운다. */
+export type PresencePatch = Partial<Omit<PresenceState, 'dropOpNo' | 'viewpoint'>> & { viewpoint?: PresenceViewpoint | null }
 
 export type PresenceEvent =
   /** 접속자나 그 상태가 바뀌었다. 자주 온다(초당 수십 번). */
@@ -92,6 +104,12 @@ export class PresenceTracker {
   /** 끄기가 끝났고 아직 보내지 않았다. 보낼 때 놓은 묶음을 찾는다. */
   #dropFrom: number | null = null
   #online = false
+  /** 이번 연결에서 서버의 전체 목록(full)을 받았다. 그 전에는 다른 사람이 없는 것이 아니라 아직 모르는 것이다. */
+  #synced = false
+  /** 지금 연결의 서버가 viewpoint를 중계한다(welcome.presenceViewpoint). */
+  #viewpointOk = false
+  /** 마지막으로 보낸 상태(JSON). 서버가 viewpoint를 모를 때 시점만 바뀌면 같은 것을 다시 보내지 않는다. */
+  #lastSentState: string | null = null
   #dirty = false
   #timer: unknown = null
   #lastSent = -Infinity
@@ -110,11 +128,13 @@ export class PresenceTracker {
   // ---------- 내 상태 ----------
 
   /** 내 상태를 바꾼다. 준 필드만 바꾼다. 앱이 커서, 선택, 층, onMoving을 받을 때마다 부른다. */
-  setLocal(patch: Partial<Omit<PresenceState, 'dropOpNo'>>): void {
+  setLocal(patch: PresencePatch): void {
     if (this.#closed) return
     const next: PresenceState = { ...this.#local }
     for (const [key, value] of Object.entries(patch)) if (value !== undefined) (next as unknown as Record<string, unknown>)[key] = value
     delete next.dropOpNo
+    if (patch.viewpoint === null) delete next.viewpoint
+    else if (patch.viewpoint) next.viewpoint = roundViewpoint(patch.viewpoint)
     if (patch.cursor) next.cursor = { x: Math.round(patch.cursor.x), y: Math.round(patch.cursor.y) }
     if (patch.moving) {
       // 길이는 mm 정수로, 각도는 0.1도로 줄인다. 메시지가 작아져 크기 한도(messageBytes)에 걸리지 않는다.
@@ -217,6 +237,26 @@ export class PresenceTracker {
     return out
   }
 
+  /**
+   * 다른 탭(같은 사용자의 다른 탭 포함)의 3D 시점(M5-11). levelId를 주면 시점이 그 층에 있는 것만.
+   * 서버가 viewpoint를 모르면(예전 서버) 아무도 보내지 않으므로 빈 목록이다.
+   */
+  viewpoints(levelId?: string): PresenceSight[] {
+    return [...this.#peers.values()].flatMap((p) => {
+      const viewpoint = p.state?.viewpoint
+      if (!viewpoint || (levelId !== undefined && viewpoint.levelId !== levelId)) return []
+      return [{ clientId: p.clientId, userId: p.userId, name: p.name, color: p.color, viewpoint }]
+    })
+  }
+
+  /**
+   * 연결되어 있고 이번 연결의 전체 목록을 받았다. 아니면 다른 사람의 상태가 비어 있어도 떠난 것이 아니라 모르는 것이다.
+   * 따라가던 사람이 보이지 않을 때 끊긴 것인지 떠난 것인지 가릴 때 쓴다.
+   */
+  synced(): boolean {
+    return this.#online && this.#synced
+  }
+
   on(listener: (event: PresenceEvent) => void): () => void {
     this.#listeners.add(listener)
     return () => { this.#listeners.delete(listener) }
@@ -224,11 +264,13 @@ export class PresenceTracker {
 
   // ---------- CollabClient가 부른다 ----------
 
-  /** 연결이 준비됐다(welcome). 지금 상태를 보낸다. */
-  connected(): void {
+  /** 연결이 준비됐다(welcome). 지금 상태를 보낸다. viewpoint는 서버가 안다고 알린 경우(welcome.presenceViewpoint)에만 보낸다. */
+  connected(options: { viewpoint?: boolean } = {}): void {
     if (this.#closed) return
     this.#online = true
+    this.#viewpointOk = options.viewpoint === true
     this.#lastSent = -Infinity
+    this.#lastSentState = null
     if (!samePresence(this.#local, EMPTY_PRESENCE)) this.#dirty = true
     this.#schedule()
   }
@@ -236,6 +278,7 @@ export class PresenceTracker {
   /** 연결이 끊겼다. 다른 사람의 상태는 믿을 수 없으므로 지운다. */
   disconnected(): void {
     this.#online = false
+    this.#synced = false
     if (this.#timer !== null) this.#host.clock.clearTimeout(this.#timer)
     this.#timer = null
     const had = this.#peers.size > 0 || this.#linger.size > 0
@@ -249,6 +292,7 @@ export class PresenceTracker {
     if (this.#closed || !this.#online) return
     if (message.self) this.#self = message.self
     if (message.full) {
+      this.#synced = true
       const keep = new Set(message.peers.map((p) => p.clientId))
       for (const id of [...this.#peers.keys()]) if (!keep.has(id)) this.#remove(id)
     }
@@ -365,6 +409,14 @@ export class PresenceTracker {
       if (last >= this.#dropFrom && state.moving.length === 0) state = { ...state, dropOpNo: last }
       this.#dropFrom = null
     }
+    if (!this.#viewpointOk && state.viewpoint) {
+      state = { ...state }
+      delete state.viewpoint
+    }
+    const json = JSON.stringify(state)
+    // 서버가 viewpoint를 모르면 시점만 바뀐 상태는 보낸 것과 같다. 빈도 한도를 쓰지 않게 보내지 않는다.
+    if (json === this.#lastSentState) return
+    this.#lastSentState = json
     this.#host.send({ type: 'presence', clientId: this.#host.clientId, state })
   }
 
@@ -376,6 +428,20 @@ export class PresenceTracker {
         queueMicrotask(() => { throw error })
       }
     }
+  }
+}
+
+/** 위치·눈높이는 mm 정수로, 방향·기울기는 0.1도로 줄인다. 방향은 0 이상 360 미만으로 맞춘다. */
+function roundViewpoint(v: PresenceViewpoint): PresenceViewpoint {
+  const tenth = (n: number) => Math.round(n * 10) / 10
+  const heading = tenth(((v.heading % 360) + 360) % 360)
+  return {
+    levelId: v.levelId,
+    position: { x: Math.round(v.position.x), y: Math.round(v.position.y) },
+    eyeHeight: Math.round(v.eyeHeight),
+    heading: heading >= 360 ? 0 : heading,
+    pitch: Math.max(-90, Math.min(90, tenth(v.pitch))),
+    mode: v.mode,
   }
 }
 

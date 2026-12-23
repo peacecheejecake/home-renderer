@@ -63,6 +63,8 @@ export interface LabelAnchor {
   x: number
   y: number
   elevation: number
+  /** 카메라가 이 거리(mm) 안에 있으면 숨긴다. 따라가는 사람의 이름표가 눈앞에 붙지 않게 한다. */
+  hideWithin?: number | undefined
 }
 
 /**
@@ -81,8 +83,10 @@ export function LabelTracker(
     anchors.forEach((a, i) => {
       const node = nodes.current[i]
       if (!node) return
-      v.set(toMeters(a.x), toMeters(floor + a.elevation), toMeters(a.y)).project(camera)
-      const visible = v.z > -1 && v.z < 1 && Math.abs(v.x) <= 1.2 && Math.abs(v.y) <= 1.2
+      v.set(toMeters(a.x), toMeters(floor + a.elevation), toMeters(a.y))
+      const close = a.hideWithin !== undefined && v.distanceTo(camera.position) * 1000 <= a.hideWithin
+      v.project(camera)
+      const visible = !close && v.z > -1 && v.z < 1 && Math.abs(v.x) <= 1.2 && Math.abs(v.y) <= 1.2
       node.style.visibility = visible ? 'visible' : 'hidden'
       node.style.transform = `translate(${((v.x + 1) / 2) * size.width}px, ${((1 - v.y) / 2) * size.height}px) translate(-50%, -100%)`
     })

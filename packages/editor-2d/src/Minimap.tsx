@@ -19,14 +19,32 @@ export interface MinimapProps {
    * 시선 방향과 눈높이는 그대로 두면 된다.
    */
   onNavigate(destination: Destination): void
+  /** 다른 사람의 3D 시점(M5-11, RT-3). 그 사람의 색으로 위치와 시선 방향을 표시한다. 다른 층의 것은 그리지 않는다. */
+  viewers?: readonly MinimapViewer[] | undefined
   fullscreen: boolean
   onFullscreenChange(fullscreen: boolean): void
 }
 
+/** 다른 사람(다른 탭) 한 명의 3D 시점. collab의 접속 상태에서 만든다. */
+export interface MinimapViewer {
+  /** 탭마다 다른 열쇠(collab의 clientId) */
+  key: string
+  /** 이름. 없으면 '이름 없음' */
+  name: string | null
+  /** 그 사람의 색(CSS) */
+  color: string
+  viewpoint: Viewpoint
+}
+
 const MARKER = '#dc2626'
 
-/** 현재 위치와 시선 방향. 화면 밖이면 가장자리에 흐리게 붙여 어느 쪽인지 알린다. */
-function ViewpointMarker({ viewpoint, view }: { viewpoint: Viewpoint; view: PlanViewport }) {
+/**
+ * 시점의 위치와 시선 방향. 화면 밖이면 가장자리에 흐리게 붙여 어느 쪽인지 알린다.
+ * other가 있으면 다른 사람의 것이다. 그 사람의 색으로 조금 작게 그리고 이름을 붙인다.
+ */
+function ViewpointMarker({ viewpoint, view, other }: {
+  viewpoint: Viewpoint; view: PlanViewport; other?: { key: string; name: string; color: string }
+}) {
   const at = view.toScreen(viewpoint.position)
   const clamp = (n: number, max: number) => Math.max(10, Math.min(max - 10, n))
   const x = clamp(at.x, view.width)
@@ -34,19 +52,26 @@ function ViewpointMarker({ viewpoint, view }: { viewpoint: Viewpoint; view: Plan
   const outside = x !== at.x || y !== at.y
   // 바로 아래를 내려다볼 때도 방향이 남도록 수평으로 놓고 구한다.
   const { x: dx, y: dy } = viewDirection({ heading: viewpoint.heading, pitch: 0 })
+  const scale = other ? 0.8 : 1
   const corner = (forward: number, side: number) =>
-    `${x + forward * dx - side * dy} ${y + forward * dy + side * dx}`
+    `${x + scale * (forward * dx - side * dy)} ${y + scale * (forward * dy + side * dx)}`
+  const color = other?.color ?? MARKER
   return (
-    <g data-part="viewpoint" role="img" aria-label="현재 위치" pointerEvents="none" opacity={outside ? 0.55 : 1}>
-      <path d={`M${x} ${y}L${corner(26, -15)}A30 30 0 0 1 ${corner(26, 15)}Z`} fill={MARKER} fillOpacity="0.35"
-        stroke={MARKER} strokeWidth="1" />
-      <circle cx={x} cy={y} r="5.5" fill={MARKER} stroke="#fff" strokeWidth="2" />
+    <g data-part={other ? 'viewer' : 'viewpoint'} data-viewer={other?.key} role="img"
+      aria-label={other ? `${other.name}의 위치` : '현재 위치'} pointerEvents="none" opacity={outside ? 0.55 : 1}>
+      <path d={`M${x} ${y}L${corner(26, -15)}A${30 * scale} ${30 * scale} 0 0 1 ${corner(26, 15)}Z`} fill={color} fillOpacity="0.35"
+        stroke={color} strokeWidth="1" />
+      <circle cx={x} cy={y} r={5.5 * scale} fill={color} stroke="#fff" strokeWidth="2" />
+      {other && (
+        <text x={x} y={y + 16} textAnchor="middle" fontSize="11" fontWeight="600" fill={color} stroke="#fff" strokeWidth="3"
+          paintOrder="stroke">{other.name}</text>
+      )}
     </g>
   )
 }
 
 export function Minimap({
-  scene, levelId, selection, viewpoint, onNavigate, fullscreen, onFullscreenChange,
+  scene, levelId, selection, viewpoint, onNavigate, viewers, fullscreen, onFullscreenChange,
 }: MinimapProps) {
   const frame = useRef<HTMLDivElement>(null)
   const plan = usePlan(scene, levelId)
@@ -134,6 +159,9 @@ export function Minimap({
             </PlanSpace>
             <OpenRooms plan={plan} selection={selection} view={view} />
             <Labels labels={placeLabels(sources, view)} selection={selection} />
+            {viewers?.filter((v) => v.viewpoint.levelId === levelId).map((v) => (
+              <ViewpointMarker key={v.key} viewpoint={v.viewpoint} view={view} other={{ key: v.key, name: v.name ?? '이름 없음', color: v.color }} />
+            ))}
             {viewpoint?.levelId === levelId && <ViewpointMarker viewpoint={viewpoint} view={view} />}
           </>
         )}

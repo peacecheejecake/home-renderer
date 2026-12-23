@@ -469,6 +469,35 @@ test.describe('데스크톱', () => {
     await expect(marker).toHaveCount(0)
   })
 
+  test('미니맵에 다른 사람의 위치와 시선 방향을 그 사람의 색과 이름으로 표시하고, 다른 층의 것은 숨긴다 (M5-11)', async ({ page }) => {
+    await page.goto('/?viewers')
+    await expect(canvas(page, '미니맵').locator('[data-kind=walls]').first()).toBeAttached()
+    const map = canvas(page, '미니맵')
+    await expect(map.locator('[data-part=viewer]')).toHaveCount(2)
+    await expect(map.locator('[data-viewer=tab-c]')).toHaveCount(0)
+    const ji = map.locator('[data-viewer=tab-a]')
+    await expect(ji).toHaveAttribute('aria-label', '지원의 위치')
+    await expect(map.locator('[data-viewer=tab-b]')).toHaveAttribute('aria-label', '이름 없음의 위치')
+    expect(await ji.locator('circle').getAttribute('fill')).toBe('#16a34a')
+    const { at } = await matrix(page, '미니맵')
+    const spot = at(6000, 2400)
+    const dot = (await ji.locator('circle').boundingBox())!
+    expect(dot.x + dot.width / 2).toBeCloseTo(spot.x, 0)
+    expect(dot.y + dot.height / 2).toBeCloseTo(spot.y, 0)
+    // 방향 180은 아래(+y), 270은 왼쪽(-x)이다.
+    const offset = async (marker: typeof ji) => {
+      const c = (await marker.locator('circle').boundingBox())!
+      const cone = (await marker.locator('path').boundingBox())!
+      return { x: cone.x + cone.width / 2 - c.x - c.width / 2, y: cone.y + cone.height / 2 - c.y - c.height / 2 }
+    }
+    expect((await offset(ji)).y).toBeGreaterThan(6)
+    expect((await offset(map.locator('[data-viewer=tab-b]'))).x).toBeLessThan(-6)
+    // 내 시점은 그대로 따로 보이고, 누르면 다른 사람 표시와 관계없이 그곳으로 옮긴다.
+    await expect(map.locator('[data-part=viewpoint]')).toHaveCount(1)
+    await page.mouse.click(spot.x, spot.y)
+    await expect(page.getByTestId('viewpoint')).not.toHaveText('1300,1550')
+  })
+
   test('부모의 스타일과 관계없이 페이지를 넘치게 하지 않는다', async ({ page }) => {
     await open(page)
     expect(await page.evaluate(() => {

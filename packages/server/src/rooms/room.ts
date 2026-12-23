@@ -440,6 +440,8 @@ export class Room {
       ...(hello.epoch > 0 && hello.epoch < epoch && this.#autoCommitBranch !== null && { autoCommitBranch: this.#autoCommitBranch }),
       // 원인도 같은 탭에만, 마지막 교체의 것만 준다. 끊긴 사이 교체가 여럿이면 이전 것의 원인은 알리지 못한다.
       ...(hello.epoch > 0 && hello.epoch < epoch && this.#resetCause !== null && { cause: this.#resetCause }),
+      // 접속 상태의 viewpoint(M5-11)를 받아 중계한다. 이 표시가 없는 예전 서버에는 탭이 viewpoint를 보내지 않는다.
+      presenceViewpoint: true,
     }
     peer.send(welcome)
     peer.ready = true

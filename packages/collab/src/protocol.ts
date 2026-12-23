@@ -138,6 +138,11 @@ export interface Welcome {
    * 끊긴 사이 교체가 여러 번 있었으면 마지막 것만 준다.
    */
   cause?: ReplaceCause
+  /**
+   * 이 서버가 접속 상태의 viewpoint(M5-11)를 받아 중계한다. 없으면 탭은 viewpoint를 빼고 보낸다.
+   * 예전 서버는 모르는 필드가 든 접속 상태를 통째로 버리기 때문이다. protocol 번호는 올리지 않는다.
+   */
+  presenceViewpoint?: true
 }
 
 /**

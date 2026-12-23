@@ -29,6 +29,11 @@ export interface FakeRoomOptions {
   tickMs?: number
   /** 사용자 id별 이름. 없으면 사용자 id를 이름으로 쓴다. */
   names?: Readonly<Record<string, string>>
+  /**
+   * 접속 상태의 viewpoint(M5-11)를 모르는 예전 서버처럼 군다. welcome에 presenceViewpoint가 없고,
+   * viewpoint가 든 접속 상태는 형식이 틀린 것으로 보고 통째로 버린다.
+   */
+  legacyPresence?: boolean
 }
 
 export interface FakeConnectOptions {
@@ -76,6 +81,7 @@ export class FakeRoom {
   readonly #names: Readonly<Record<string, string>>
   #tickTimer: unknown = null
   #protocol = PROTOCOL_VERSION
+  readonly #legacyPresence: boolean
   #forbidden = false
   #branchGone = false
   /** 묶음마다 확정 수. 같은 묶음이 두 번 확정되면 시험이 잡는다. */
@@ -92,6 +98,7 @@ export class FakeRoom {
     this.#clock = options.clock
     this.#tickMs = options.tickMs ?? COLLAB_LIMITS.tickMs
     this.#names = options.names ?? {}
+    this.#legacyPresence = options.legacyPresence ?? false
     this.#armTick()
   }
 
@@ -130,6 +137,7 @@ export class FakeRoom {
         if (message.type === 'hello') this.#hello(conn, message)
         else if (conn.clientId !== message.clientId) return
         else if (message.type === 'presence') {
+          if (this.#legacyPresence && message.state?.viewpoint !== undefined) return
           this.presenceReceived += 1
           if (!conn.presence) return
           conn.presence = { ...conn.presence, state: message.state }
@@ -194,6 +202,7 @@ export class FakeRoom {
       confirms: canReplay ? this.#log.filter((c) => c.seq > hello.lastSeq) : [],
       ...(!canReplay && { snapshot: { seq: this.#seq, scene: this.#scene } }),
       rejects: record.rejects,
+      ...(!this.#legacyPresence && { presenceViewpoint: true as const }),
       // 실제 방(server/src/rooms/room.ts)처럼 이전 세대에서 온 클라이언트에게만 마지막 자동 커밋 브랜치를 알린다.
       ...(hello.epoch > 0 && hello.epoch < this.#epoch && this.#autoCommitBranch !== null && { autoCommitBranch: this.#autoCommitBranch }),
       ...(hello.epoch > 0 && hello.epoch < this.#epoch && this.#cause !== null && { cause: this.#cause }),

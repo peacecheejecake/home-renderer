@@ -46,6 +46,24 @@ export interface PresenceBody {
   size: { width: number; depth: number; height: number }
 }
 
+/**
+ * 3D 화면의 시점(M5-11, RT-3). scene-core의 Viewpoint에 보기 방법(mode)을 더한 모양이다.
+ * 위치와 눈높이는 mm 정수, 방향과 기울기는 0.1도로 줄여 보낸다(PresenceTracker.setLocal).
+ */
+export interface PresenceViewpoint {
+  levelId: string
+  /** 눈의 평면 좌표(mm) */
+  position: { x: number; y: number }
+  /** 그 층의 바닥에서 눈까지의 높이(mm) */
+  eyeHeight: number
+  /** 바라보는 방향(도). 0은 평면도의 위쪽(-y), 시계 방향으로 커진다. 0 이상 360 미만 */
+  heading: number
+  /** 올려다보는 각도(도). -90에서 90 */
+  pitch: number
+  /** 둘러보기(orbit)인지 걷기(first-person)인지. 따라가는 쪽이 같은 모드로 본다. */
+  mode: 'orbit' | 'first-person'
+}
+
 /** 탭 하나의 접속 상태. 장면에 저장하지 않는다. */
 export interface PresenceState {
   /** 보고 있는 층. 없으면 null */
@@ -60,6 +78,12 @@ export interface PresenceState {
    * 놓은 자리가 확정되기 전에 물체가 원래 자리로 돌아갔다가 다시 오는 깜박임을 막는다. 취소했으면 없다.
    */
   dropOpNo?: number
+  /**
+   * 3D 화면을 보고 있으면 그 시점(M5-11). 3D를 보지 않으면 없다.
+   * 나중에 더한 선택 필드다. 이 필드를 모르는 서버는 형식 검사(strictObject)에서 메시지를 통째로 버리므로,
+   * 탭은 welcome.presenceViewpoint가 있는 서버에만 보낸다. 이 필드를 모르는 탭은 받아도 쓰지 않는다.
+   */
+  viewpoint?: PresenceViewpoint
 }
 
 export const EMPTY_PRESENCE: PresenceState = { levelId: null, cursor: null, selection: null, moving: [] }
@@ -136,6 +160,14 @@ const presenceStateSchema = z.strictObject({
     size: z.strictObject({ width: length, depth: length, height: length }),
   })).max(PRESENCE_LIMITS.moving),
   dropOpNo: z.int().positive().optional(),
+  viewpoint: z.strictObject({
+    levelId: entityId,
+    position: z.strictObject({ x: coordinate, y: coordinate }),
+    eyeHeight: coordinate,
+    heading: z.number().finite().min(0).max(360),
+    pitch: z.number().finite().min(-90).max(90),
+    mode: z.enum(['orbit', 'first-person']),
+  }).optional(),
 })
 
 /** protocol.ts의 parseClientMessage가 쓴다. clientId 글자 수는 COLLAB_LIMITS.id(100)와 같다. */

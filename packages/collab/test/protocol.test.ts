@@ -39,12 +39,16 @@ describe('접속 상태 메시지의 형식 (M3-9)', () => {
     levelId: 'level-1', cursor: { x: 10, y: -20.5 }, selection: { kind: 'walls', id: 'w1' },
     moving: [{ kind: 'placements', id: 'p1', position: { x: 1, y: 2, elevation: 0 }, rotation: 90, size: { width: 1, depth: 2, height: 3 } }],
     dropOpNo: 3,
+    viewpoint: { levelId: 'level-1', position: { x: 100, y: -200 }, eyeHeight: 1500, heading: 359.9, pitch: -12.5, mode: 'first-person' },
   }
   const presence = { type: 'presence', clientId: 'tab-1', state }
 
   it('접속 상태와 이어받기 hello(passive)를 받는다', () => {
     expect(parseClientMessage(presence)).toEqual(presence)
     expect(parseClientMessage({ ...presence, state: null })).toEqual({ ...presence, state: null })
+    // viewpoint(M5-11)는 선택 필드다. 없는 상태(예전 탭)도 그대로 받는다.
+    const { viewpoint: _, ...older } = state
+    expect(parseClientMessage({ ...presence, state: older })).toEqual({ ...presence, state: older })
     const hello = { type: 'hello', protocol: PROTOCOL_VERSION, clientId: 'tab-1', lastSeq: 0, epoch: 0, passive: true }
     expect(parseClientMessage(hello)).toEqual(hello)
   })
@@ -60,6 +64,15 @@ describe('접속 상태 메시지의 형식 (M3-9)', () => {
       { ...presence, state: { ...state, moving: [{ ...state.moving[0], size: { width: -1, depth: 1, height: 1 } }] } },
       { ...presence, state: { ...state, levelId: 'x'.repeat(101) } },
       { ...presence, state: { ...state, dropOpNo: 0 } },
+      { ...presence, state: { ...state, viewpoint: { ...state.viewpoint, mode: 'top' } } },
+      { ...presence, state: { ...state, viewpoint: { ...state.viewpoint, pitch: 91 } } },
+      { ...presence, state: { ...state, viewpoint: { ...state.viewpoint, heading: -1 } } },
+      { ...presence, state: { ...state, viewpoint: { ...state.viewpoint, heading: 361 } } },
+      { ...presence, state: { ...state, viewpoint: { ...state.viewpoint, position: { x: PRESENCE_LIMITS.coordinate + 1, y: 0 } } } },
+      { ...presence, state: { ...state, viewpoint: { ...state.viewpoint, levelId: 'x'.repeat(101) } } },
+      { ...presence, state: { ...state, viewpoint: { ...state.viewpoint, eyeHeight: PRESENCE_LIMITS.coordinate + 1 } } },
+      { ...presence, state: { ...state, viewpoint: { ...state.viewpoint, name: '가짜' } } },
+      { ...presence, state: { ...state, viewpoint: null } },
       { ...presence, clientId: '' },
       { type: 'hello', protocol: PROTOCOL_VERSION, clientId: 'tab-1', lastSeq: 0, epoch: 0, passive: false },
     ]
@@ -68,7 +81,7 @@ describe('접속 상태 메시지의 형식 (M3-9)', () => {
     expect(parseClientMessage({ ...presence, state: { ...state, cursor: { x: Number.NaN, y: 0 } } })).toBeNull()
   })
 
-  it('끄는 물체를 상한까지 채운 가장 큰 메시지도 크기 한도 안에 든다', () => {
+  it('끄는 물체를 상한까지 채우고 시점까지 든 가장 큰 메시지도 크기 한도 안에 든다', () => {
     const tracker = new PresenceTracker({ clock: new VirtualClock(), clientId: 'x'.repeat(COLLAB_LIMITS.id), send: () => {}, view: () => null, nextOpNo: () => 1 })
     const uuid = () => crypto.randomUUID()
     tracker.setLocal({
@@ -77,9 +90,14 @@ describe('접속 상태 메시지의 형식 (M3-9)', () => {
         kind: 'placements' as const, id: uuid(), rotation: -123.456789,
         position: { x: -1234567.891, y: 7654321.123, elevation: 12345.678 }, size: { width: 12345.678, depth: 12345.678, height: 12345.678 },
       })),
+      viewpoint: {
+        levelId: uuid(), position: { x: -1234567.891, y: 7654321.123 }, eyeHeight: -1234567.891, heading: 123.456789, pitch: -12.345678,
+        mode: 'first-person',
+      },
     })
     const message = { type: 'presence', clientId: 'x'.repeat(COLLAB_LIMITS.id), state: { ...tracker.local(), dropOpNo: 2 ** 31 } }
     expect(tracker.local().moving).toHaveLength(PRESENCE_LIMITS.moving)
+    expect(tracker.local().viewpoint).toMatchObject({ position: { x: -1234568, y: 7654321 }, eyeHeight: -1234568, heading: 123.5, pitch: -12.3 })
     expect(parseClientMessage(message)).not.toBeNull()
     expect(new TextEncoder().encode(JSON.stringify(message)).length).toBeLessThan(PRESENCE_LIMITS.messageBytes)
   })

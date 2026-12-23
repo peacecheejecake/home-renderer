@@ -1,6 +1,6 @@
 export { PlanView, PlanSpace, usePlanViewport } from './PlanView.tsx'
 export type { PlanPointerEvent, PlanTool, PlanViewProps } from './PlanView.tsx'
-export { Minimap, type MinimapProps } from './Minimap.tsx'
+export { Minimap, type MinimapProps, type MinimapViewer } from './Minimap.tsx'
 export type { Destination } from './navigate.ts'
 export type { Camera as PlanCamera, PlanViewport } from './camera.ts'
 export type { ViewportHandle } from './Viewport.tsx'

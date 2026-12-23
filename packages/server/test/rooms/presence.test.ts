@@ -70,6 +70,22 @@ describe('접속자와 이름·색 (기준 1)', () => {
     expect(owner1.closeCode).toBeNull()
   })
 
+  it('시점(viewpoint, M5-11)도 중계하고 welcome으로 안다고 알린다. 형식이 틀린 시점은 상태째 버린다', async () => {
+    const { owner1, writer } = await room()
+    expect(owner1.messages.find((m) => m.type === 'welcome')).toMatchObject({ presenceViewpoint: true })
+    const viewpoint = { levelId: LEVEL, position: { x: 1200, y: 3400 }, eyeHeight: 1500, heading: 45.5, pitch: -5, mode: 'first-person' as const }
+    owner1.send({ type: 'presence', clientId: owner1.clientId, state: state(1, { viewpoint: { ...viewpoint, mode: 'top' as never } }) })
+    await sleep(150)
+    expect(seen(writer).get(owner1.clientId)!.state).toBeNull()
+    owner1.send({ type: 'presence', clientId: owner1.clientId, state: state(2, { viewpoint }) })
+    await until(() => seen(writer).get(owner1.clientId)?.state?.cursor?.x === 2)
+    expect(seen(writer).get(owner1.clientId)!.state!.viewpoint).toEqual(viewpoint)
+    // 시점이 없는 상태(예전 탭)도 그대로 받는다.
+    owner1.send({ type: 'presence', clientId: owner1.clientId, state: state(3) })
+    await until(() => seen(writer).get(owner1.clientId)?.state?.cursor?.x === 3)
+    expect(seen(writer).get(owner1.clientId)!.state).not.toHaveProperty('viewpoint')
+  })
+
   it('잦은 상태는 flushMs마다 하나로 합쳐 보내고, 한도를 넘는 것은 닫지 않고 버린다', async () => {
     const { owner1, writer } = await room()
     const from = writer.messages.length

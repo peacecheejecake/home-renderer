@@ -265,3 +265,98 @@ describe('놓은 뒤 확정 기다리기 (PresenceTracker)', () => {
     expect(sent.at(-1)?.state).toEqual({ levelId: L, cursor: null, selection: null, moving: [] })
   })
 })
+
+describe('3D 시점 (M5-11)', () => {
+  const view = (x: number, heading = 90.04) => ({
+    levelId: L, position: { x, y: 2000.6 }, eyeHeight: 1500.4, heading, pitch: -10.06, mode: 'first-person' as const,
+  })
+
+  it('시점이 다른 사람에게 보이고, 시점의 층으로 걸러내며, null로 지운다', async () => {
+    const { w, min1, ji } = await people()
+    min1.client.presence.setLocal({ levelId: L, viewpoint: view(1000.4) })
+    await w.run(200)
+    expect(ji.client.presence.viewpoints(L)).toEqual([{
+      clientId: min1.client.clientId, userId: 'min', name: '민', color: expect.any(String),
+      viewpoint: { levelId: L, position: { x: 1000, y: 2001 }, eyeHeight: 1500, heading: 90, pitch: -10.1, mode: 'first-person' },
+    }])
+    expect(ji.client.presence.viewpoints('level-2')).toEqual([])
+    expect(ji.client.presence.viewpoints()).toHaveLength(1)
+    // 보고 있는 층(levelId)이 아니라 시점의 층으로 거른다.
+    min1.client.presence.setLocal({ viewpoint: { ...view(1000), levelId: 'level-2' } })
+    await w.run(200)
+    expect(ji.client.presence.viewpoints(L)).toEqual([])
+    expect(ji.client.presence.viewpoints('level-2')).toHaveLength(1)
+    min1.client.presence.setLocal({ viewpoint: null })
+    await w.run(200)
+    expect(ji.client.presence.viewpoints()).toEqual([])
+    expect(min1.client.presence.local()).not.toHaveProperty('viewpoint')
+  })
+
+  it('방향은 0 이상 360 미만으로, 기울기는 -90에서 90으로 맞춘다', async () => {
+    const { w, min1, ji } = await people()
+    min1.client.presence.setLocal({ viewpoint: { ...view(0, 359.97), pitch: 90.3 } })
+    await w.run(200)
+    expect(ji.client.presence.viewpoints()[0]?.viewpoint).toMatchObject({ heading: 0, pitch: 90 })
+    min1.client.presence.setLocal({ viewpoint: view(0, -90) })
+    await w.run(200)
+    expect(ji.client.presence.viewpoints()[0]?.viewpoint.heading).toBe(270)
+  })
+
+  it('시점을 프레임마다 바꿔도 sendIntervalMs마다 마지막 것만 보낸다', async () => {
+    const { w, min1, ji } = await people()
+    const before = w.room.presenceReceived
+    for (let i = 0; i < 100; i++) {
+      min1.client.presence.setLocal({ viewpoint: view(i) })
+      await w.run(1)
+    }
+    await w.run(200)
+    const sent = w.room.presenceReceived - before
+    expect(sent).toBeGreaterThan(0)
+    expect(sent).toBeLessThanOrEqual(Math.ceil(100 / PRESENCE_LIMITS.sendIntervalMs) + 1)
+    expect(ji.client.presence.viewpoints()[0]?.viewpoint.position.x).toBe(99)
+  })
+
+  it('예전 서버(presenceViewpoint 없음)에는 시점을 빼고 보내 커서와 선택은 그대로 보이고, 시점만 바뀌면 보내지 않는다', async () => {
+    const w = world({ room: { names: { min: '민', ji: '지' }, legacyPresence: true } })
+    const min = await w.browser().open({ endpoint: { online: true, userId: 'min' } })
+    const ji = await w.browser().open({ endpoint: { online: true, userId: 'ji' } })
+    await w.run()
+    min.client.presence.setLocal({ levelId: L, cursor: { x: 10, y: 20 }, viewpoint: view(500) })
+    await w.run(200)
+    // 예전 서버는 viewpoint가 든 메시지를 통째로 버린다. 빼고 보냈으므로 커서가 닿는다.
+    expect(ji.client.presence.cursors(L).map((c) => c.point)).toEqual([{ x: 10, y: 20 }])
+    expect(ji.client.presence.viewpoints()).toEqual([])
+    const before = w.room.presenceReceived
+    for (let i = 0; i < 20; i++) {
+      min.client.presence.setLocal({ viewpoint: view(i) })
+      await w.run(60)
+    }
+    expect(w.room.presenceReceived).toBe(before)
+    min.client.presence.setLocal({ cursor: { x: 30, y: 40 } })
+    await w.run(200)
+    expect(ji.client.presence.cursors(L).map((c) => c.point)).toEqual([{ x: 30, y: 40 }])
+  })
+
+  it('다시 연결하면 시점을 다시 보낸다. 끊긴 동안은 synced가 false라 떠난 것과 가린다', async () => {
+    const { w, min1, ji } = await people()
+    min1.client.presence.setLocal({ viewpoint: view(700) })
+    await w.run(200)
+    expect(ji.client.presence.viewpoints()).toHaveLength(1)
+    expect(ji.client.presence.synced()).toBe(true)
+    ji.offline()
+    await w.run(100)
+    expect(ji.client.presence.viewpoints()).toEqual([])
+    expect(ji.client.presence.synced()).toBe(false)
+    ji.online()
+    await w.run(1000)
+    expect(ji.client.presence.synced()).toBe(true)
+    expect(ji.client.presence.viewpoints()).toHaveLength(1)
+    min1.offline()
+    await w.run(100)
+    expect(ji.client.presence.viewpoints()).toEqual([])
+    expect(ji.client.presence.synced()).toBe(true)
+    min1.online()
+    await w.run(1000)
+    expect(ji.client.presence.viewpoints().map((s) => s.viewpoint.position.x)).toEqual([700])
+  })
+})

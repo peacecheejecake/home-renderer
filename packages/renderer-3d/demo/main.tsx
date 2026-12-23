@@ -5,7 +5,7 @@ import { StrictMode, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   DEFAULT_EYE_HEIGHT, EMPHASIS_COLORS, SceneView, captureLimit, captureScene, releaseCapture,
-  type BodyGhost, type EditorSnapSettings, type MovingBody, type PresenceMark, type SceneTool, type SceneViewHandle, type ViewMode,
+  type BodyGhost, type EditorSnapSettings, type MovingBody, type PresenceMark, type PresenceViewer, type SceneTool, type SceneViewHandle, type ViewMode,
 } from '../src/index.ts'
 import { demoVersions, furnish } from './furniture.ts'
 import { compareEmphasis, compareGhosts, demoScene } from './scene.ts'
@@ -24,6 +24,8 @@ export interface DemoBridge {
   setSelection: (selection: Selection) => void
   /** 지금까지 받은 시점 알림 */
   reports: Viewpoint[]
+  /** 알림마다 사용자가 움직였는지(onViewpointChange의 info.user) */
+  reportedByUser: boolean[]
   /** false면 알림을 속성에 되돌려 넣지 않는다. */
   echo: boolean
   setMounted: (mounted: boolean) => void
@@ -48,6 +50,8 @@ export interface DemoBridge {
   pairReports: Viewpoint[]
   /** 다른 사람의 선택(M3-9) */
   setMarks: (marks: PresenceMark[]) => void
+  /** 다른 사람의 3D 시점(M5-11) */
+  setViewers: (viewers: PresenceViewer[]) => void
   setSnap: (snap: Partial<EditorSnapSettings>) => void
   view: SceneViewHandle | null
   /** 데모의 부품 가구 사본 */
@@ -58,6 +62,7 @@ declare global {
 }
 
 const reports: Viewpoint[] = []
+const reportedByUser: boolean[] = []
 const pairReports: Viewpoint[] = []
 const edits: DemoBridge['edits'] = []
 const moving: MovingBody[][] = []
@@ -86,13 +91,14 @@ function Demo() {
   const [pairScene, setPairScene] = useState(demoScene)
   const [pairEmphasis, setPairEmphasis] = useState<Emphasis[]>([])
   const [marks, setMarks] = useState<PresenceMark[]>([])
+  const [viewers, setViewers] = useState<PresenceViewer[]>([])
   const [snap, setSnap] = useState<Partial<EditorSnapSettings>>({})
   const [undo, setUndo] = useState<Change[][]>([])
 
   window.demo = {
     scene, initialScene: demoScene, setScene, setMode, viewpoint, setViewpoint, selection, setSelection, reports,
     setMounted, captureScene, captureLimit, releaseCapture, furnish: (count) => furnish(demoScene, count),
-    edits, moving, setTool, setReadOnly, setGhosts, setMarks, setSnap, versions: demoVersions,
+    edits, moving, setTool, setReadOnly, setGhosts, setMarks, setViewers, setSnap, versions: demoVersions, reportedByUser,
     setEmphasis, setPairScene, setPairEmphasis, pairReports,
     get view() { return view.current },
     get echo() { return options.echo },
@@ -190,7 +196,7 @@ function Demo() {
         {mounted && (
           <SceneView
             ref={view} scene={scene} levelId={LEVEL} mode={mode} viewpoint={viewpoint} selection={selection}
-            onSelect={setSelection} tool={tool} readOnly={readOnly} ghosts={ghosts} emphasis={emphasis} marks={marks} snap={snap}
+            onSelect={setSelection} tool={tool} readOnly={readOnly} ghosts={ghosts} emphasis={emphasis} marks={marks} viewers={viewers} snap={snap}
             onExitTool={() => setTool(SELECT)}
             onMoving={(bodies) => { moving.push(bodies) }}
             onChange={(changes, info) => {
@@ -198,8 +204,9 @@ function Demo() {
               setUndo([...undo, invertChanges(scene, changes)])
               setScene(applyChanges(scene, changes))
             }}
-            onViewpointChange={(v) => {
+            onViewpointChange={(v, { user }) => {
               reports.push(v)
+              reportedByUser.push(user)
               setLatest(v)
               if (options.echo) setViewpoint(v)
             }}

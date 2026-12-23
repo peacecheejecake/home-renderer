@@ -1,9 +1,12 @@
-import type { PresenceUser } from '@home-renderer/collab'
+import type { PresenceSight, PresenceUser } from '@home-renderer/collab'
 import type { PresenceMark as PlanMark } from '@home-renderer/editor-2d'
 import type { BodyGhost, PresenceMark as SceneMark } from '@home-renderer/renderer-3d'
 import type { FileSaver, Lifecycle } from '@home-renderer/platform'
-import type { ElementRef, Selection } from '@home-renderer/scene-core'
-import { useEffect, useEffectEvent, useMemo, useState } from 'react'
+import type { ElementRef, Selection, Viewpoint } from '@home-renderer/scene-core'
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { FollowController, type FollowTarget } from '../state/follow.ts'
+import { Store, useStore } from '../state/store.ts'
+import type { ThreeState } from './ThreePane.tsx'
 import { downloadUnsent } from '../browser.ts'
 import type { LiveControls, LiveSnapshot } from '../state/server/live-session.ts'
 import { blockedText, statusLabel, strandedText, upcomingText, upcomingTitle } from '../state/server/live-text.ts'
@@ -37,10 +40,22 @@ export interface PresenceView {
   three: SceneMark[]
   /** 다른 사람이 끄는 중인 물체(PlanEditor·SceneView ghosts) */
   ghosts: BodyGhost[]
+  /** 지금 층에 있는 다른 사람의 3D 시점(미니맵 viewers, SceneView viewers. M5-11) */
+  viewers: SightMark[]
+  /** 모든 층의 다른 사람 3D 시점. 따라가기 목록에 쓴다. */
+  sights: PresenceSight[]
   users: PresenceUser[]
 }
 
-const EMPTY: PresenceView = { plan: [], three: [], ghosts: [], users: [] }
+/** 다른 사람의 시점. editor-2d의 MinimapViewer, renderer-3d의 PresenceViewer와 같은 모양이다. */
+export interface SightMark {
+  key: string
+  name: string | null
+  color: string
+  viewpoint: Viewpoint
+}
+
+const EMPTY: PresenceView = { plan: [], three: [], ghosts: [], viewers: [], sights: [], users: [] }
 
 /** 접속 상태를 화면 부품의 모양으로 바꾼다. 지금 층의 것만 */
 export function usePresence(live: LiveControls | undefined, levelId: string): PresenceView {
@@ -57,7 +72,12 @@ export function usePresence(live: LiveControls | undefined, levelId: string): Pr
       plan.set(s.clientId, { ...(old ?? { key: s.clientId, name: s.name, color: s.color }), selection })
       three.push({ key: s.clientId, name: s.name, color: s.color, selection })
     }
-    return { plan: [...plan.values()], three, ghosts: presence.ghosts(levelId), users: presence.users() }
+    const sights = presence.viewpoints()
+    const viewers = sights.filter((s) => s.viewpoint.levelId === levelId).map(({ clientId, name, color, viewpoint }) => {
+      const { mode: _, ...view } = viewpoint
+      return { key: clientId, name, color, viewpoint: view }
+    })
+    return { plan: [...plan.values()], three, ghosts: presence.ghosts(levelId), viewers, sights, users: presence.users() }
   }, [live, levelId, tick])
 }
 
@@ -106,6 +126,78 @@ export function useLive(live: LiveControls | undefined, { levelId, selection, sh
   }, [live, lifecycle])
 }
 
+/**
+ * 내 3D 시점을 접속 상태로 보낸다(M5-11). 3D 화면이 보일 때만 보내고, 닫으면 지운다.
+ * 시점은 움직이는 동안 프레임마다 바뀌지만 접속 상태가 sendIntervalMs마다 마지막 것만 보낸다.
+ */
+export function useSendViewpoint(live: LiveControls | undefined, three: Store<ThreeState>, shown: boolean) {
+  useEffect(() => {
+    if (!live) return
+    const presence = live.client.presence
+    if (!shown) {
+      presence.setLocal({ viewpoint: null })
+      return
+    }
+    const send = () => {
+      const { mode, viewpoint } = three.get()
+      presence.setLocal({ viewpoint: viewpoint ? { ...viewpoint, mode } : null })
+    }
+    send()
+    const stop = three.subscribe(send)
+    return () => {
+      stop()
+      presence.setLocal({ viewpoint: null })
+    }
+  }, [live, three, shown])
+}
+
+export interface Follow {
+  target: FollowTarget | null
+  start(target: FollowTarget): void
+  /** 그만 따라간다. 내가 움직였거나 보기 방법을 바꿨을 때 부른다. 따라가지 않으면 아무것도 하지 않는다. */
+  stop(): void
+}
+
+/** 다른 사람의 시점 따라가기(M5-11, RT-4). 규칙은 state/follow.ts의 FollowController에 있다. */
+export function useFollow(live: LiveControls | undefined, { three, levelId, chooseLevel }: {
+  three: Store<ThreeState>
+  levelId: string
+  chooseLevel(levelId: string): void
+}): Follow {
+  const level = useRef(levelId)
+  const choose = useEffectEvent((id: string) => chooseLevel(id))
+  const lost = useEffectEvent((who: FollowTarget) => {
+    notify(`${who.name ?? '이름 없음'} 님이 3D 화면을 닫았거나 나가서 따라가기를 멈췄습니다.`)
+  })
+  const controller = useMemo(() => live && new FollowController({
+    presence: live.client.presence, three, level: () => level.current, chooseLevel: (id) => choose(id), onLost: (who) => lost(who),
+  }), [live, three])
+  useEffect(() => () => controller?.stop(), [controller])
+  useEffect(() => {
+    level.current = levelId
+    controller?.levelChanged(levelId)
+  }, [controller, levelId])
+  const target = useStore(controller?.target ?? NO_TARGET)
+  return {
+    target,
+    start: (next) => controller?.start(next),
+    stop: () => controller?.stop(),
+  }
+}
+
+const NO_TARGET = new Store<FollowTarget | null>(null)
+
+/** 따라가는 동안 위쪽에 보이는 안내(M5-11). */
+export function FollowNotice({ follow }: { follow: Follow }) {
+  if (!follow.target) return null
+  return (
+    <div className="notice follow" role="status">
+      <p><b>{follow.target.name ?? '이름 없음'} 님의 시점을 따라가는 중입니다.</b> 화면을 움직이면 멈춥니다.</p>
+      <div><button type="button" onClick={follow.stop}>그만 따라가기</button></div>
+    </div>
+  )
+}
+
 const PRESENCE_KINDS = new Set(['levels', 'walls', 'openings', 'dividers', 'rooms', 'fixtures', 'placements'])
 const isPresenceKind = (kind: string): kind is 'walls' => PRESENCE_KINDS.has(kind)
 
@@ -115,8 +207,11 @@ export function LiveStatus({ live }: { live: LiveSnapshot }) {
   return <p className="save live" role="status" data-state={label.tone} title={label.detail} aria-label={`${label.text}. ${label.detail}`}>{label.text}</p>
 }
 
-/** 접속자 목록(RT-2). 같은 사람의 탭 여러 개는 한 사람으로 묶는다. */
-export function PeopleMenu({ users }: { users: readonly PresenceUser[] }) {
+/**
+ * 접속자 목록(RT-2). 같은 사람의 탭 여러 개는 한 사람으로 묶는다.
+ * 3D를 보고 있는 다른 사람에게는 따라가기 단추를 둔다(M5-11). 탭이 여럿이면 3D를 보는 마지막 탭을 따라간다.
+ */
+export function PeopleMenu({ users, sights = [], follow }: { users: readonly PresenceUser[]; sights?: readonly PresenceSight[]; follow?: Follow | undefined }) {
   if (users.length === 0) return null
   return (
     <Menu label={`접속 중 ${users.length}명`} className="people" button={(
@@ -125,16 +220,27 @@ export function PeopleMenu({ users }: { users: readonly PresenceUser[] }) {
         {users.length > 4 && <span className="person-more">+{users.length - 4}</span>}
       </span>
     )}>
-      {() => (
+      {(close) => (
         <>
           <p className="menu-title">접속 중 {users.length}명</p>
           <ul className="people-list" aria-label="접속자 목록">
-            {users.map((u) => (
-              <li key={u.userId}>
-                <span className="person-dot" style={{ background: u.color }} aria-hidden="true" />
-                <span>{u.name ?? '이름 없음'}{u.self ? ' (나)' : ''}{u.tabs.length > 1 ? ` · 탭 ${u.tabs.length}개` : ''}</span>
-              </li>
-            ))}
+            {users.map((u) => {
+              const sight = u.self ? undefined : sights.findLast((s) => s.userId === u.userId)
+              const following = !!follow?.target && u.tabs.some((t) => t.clientId === follow.target!.clientId)
+              return (
+                <li key={u.userId}>
+                  <span className="person-dot" style={{ background: u.color }} aria-hidden="true" />
+                  <span>{u.name ?? '이름 없음'}{u.self ? ' (나)' : ''}{u.tabs.length > 1 ? ` · 탭 ${u.tabs.length}개` : ''}</span>
+                  {follow && following && (
+                    <button type="button" className="follow" aria-pressed="true" onClick={() => { close(); follow.stop() }}>그만 따라가기</button>
+                  )}
+                  {follow && !following && sight && (
+                    <button type="button" className="follow" aria-pressed="false" aria-label={`${u.name ?? '이름 없음'} 님 시점 따라가기`}
+                      onClick={() => { close(); follow.start({ clientId: sight.clientId, name: sight.name }) }}>따라가기</button>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         </>
       )}

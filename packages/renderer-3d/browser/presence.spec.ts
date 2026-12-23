@@ -103,3 +103,67 @@ test('끄는 동안 다른 곳에서 그 가구를 지우면 끄기를 그만두
   expect(await page.evaluate(() => window.demo.scene.placements.sofa as Placement | undefined)).toBeUndefined()
   expect(problems).toEqual([])
 })
+
+test('다른 사람의 3D 시점을 그 사람의 색의 머리와 시선으로 그리고 이름표를 띄운다. 다른 층과 내 눈 바로 앞의 것은 숨긴다 (M5-11)', async ({ page }) => {
+  const problems = await open(page)
+  await look(page, 2000, 1600, { eyeHeight: 8000, pitch: -90 })
+  await settle(page)
+  const { box } = await center(page)
+  const red: [number, number, number] = [225, 29, 72]
+  const before = await countColor(page, red)
+  const viewer = (x: number, y: number, extra: Record<string, unknown> = {}) => ({
+    key: 'tab-a', name: '지원', color: '#e11d48',
+    viewpoint: { levelId: 'level-1', position: { x, y }, eyeHeight: 1500, heading: 90, pitch: 0, ...extra },
+  })
+  await page.evaluate((v) => window.demo.setViewers([v, { ...v, key: 'tab-b', name: '다른 층', viewpoint: { ...v.viewpoint, levelId: 'level-2' } }]),
+    viewer(2000, 1600))
+  await settle(page)
+  const tag = page.getByText('지원')
+  await expect(tag).toBeVisible()
+  await expect(tag).toHaveAttribute('data-viewer', 'tab-a')
+  await expect(page.getByText('다른 층')).toBeHidden()
+  const t = (await tag.boundingBox())!
+  expect(Math.abs(t.x + t.width / 2 - (box.x + box.width / 2))).toBeLessThan(box.width / 6)
+  const drawn = await countColor(page, red, { x: t.x - box.x, y: t.y - box.y, width: t.width, height: t.height })
+  expect(drawn).toBeGreaterThan(before + 100)
+  // 시선이 오른쪽(+x)이므로 원뿔이 머리의 오른쪽에 있다: 화면 가운데보다 오른쪽의 빨간 화소가 왼쪽보다 많다.
+  // countColor는 skip 안을 세지 않으므로 왼쪽 반을 빼면 오른쪽 반만 센다.
+  const rightHalf = await countColor(page, red, { x: 0, y: 0, width: box.width / 2, height: box.height })
+  const leftHalf = await countColor(page, red, { x: box.width / 2, y: 0, width: box.width / 2, height: box.height })
+  expect(rightHalf).toBeGreaterThan(leftHalf)
+  // 눌러도 그림이 고르지 않고 장면은 그대로다.
+  const { x, y } = await center(page)
+  await page.mouse.click(x, y)
+  expect(await page.evaluate(() => window.demo.edits.length)).toBe(0)
+
+  // 내 눈과 같은 자리(따라가는 중)면 머리와 이름표가 시야를 가리지 않게 숨긴다.
+  await page.evaluate((v) => window.demo.setViewers([v]), viewer(2000, 1600, { eyeHeight: 8000, pitch: -90 }))
+  await settle(page)
+  await expect(tag).toBeHidden()
+  expect(await countColor(page, red)).toBeLessThan(before + 20)
+  await page.evaluate(() => window.demo.setViewers([]))
+  await expect(page.getByText('지원')).toHaveCount(0)
+  expect(problems).toEqual([])
+})
+
+test('시점 알림은 사용자가 움직였는지를 함께 알린다 (M5-11 따라가기)', async ({ page }) => {
+  const problems = await open(page)
+  await look(page, 2000, 1600, { eyeHeight: 8000, pitch: -90 })
+  const { x, y } = await center(page)
+  const from = await page.evaluate(() => window.demo.reportedByUser.length)
+  await page.evaluate(() => window.demo.setMode('first-person'))
+  await settle(page)
+  const auto = await page.evaluate((n) => window.demo.reportedByUser.slice(n), from)
+  expect(auto.length).toBeGreaterThan(0)
+  expect(auto.every((u) => !u)).toBe(true)
+  const next = await page.evaluate(() => window.demo.reportedByUser.length)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 80, y, { steps: 4 })
+  await page.mouse.up()
+  await settle(page)
+  const moved = await page.evaluate((n) => window.demo.reportedByUser.slice(n), next)
+  expect(moved.length).toBeGreaterThan(0)
+  expect(moved.every((u) => u)).toBe(true)
+  expect(problems).toEqual([])
+})

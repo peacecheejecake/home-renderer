@@ -42,6 +42,10 @@ export class CameraController {
   private started = false
   private received: Viewpoint | null = null
   private unreported = false
+  /** 알리지 않은 시점이 스스로 옮긴 것(모드·층 전환, 화면 크기에 맞춤)뿐이다. 사용자가 움직이면 false가 된다. */
+  private automatic = false
+  /** 마지막 takeReport의 시점을 사용자가 움직였는지 */
+  reportedByUser = false
   /** 아직 아무도 움직이지 않은 기본 시점. 화면 크기가 바뀌면 다시 맞춘다. */
   private untouched = false
   private kept: { [M in ViewMode]?: Pose } = {}
@@ -57,7 +61,7 @@ export class CameraController {
 
   resize(width: number, height: number) {
     this.lens = { width, height, fov: fieldOfView(this.mode, width, height) }
-    if (this.started && this.untouched && this.mode === 'orbit') this.reset()
+    if (this.started && this.untouched && this.mode === 'orbit') this.adjust(() => this.reset())
     this.requestFrame()
   }
 
@@ -66,7 +70,7 @@ export class CameraController {
     const wasEmpty = !this.model.bounds
     this.model = model
     // 빈 장면에 내용이 처음 들어온 경우에만 새로 맞춘다.
-    if (this.started && this.untouched && wasEmpty && model.bounds) this.reset()
+    if (this.started && this.untouched && wasEmpty && model.bounds) this.adjust(() => this.reset())
     this.requestFrame()
   }
 
@@ -91,9 +95,11 @@ export class CameraController {
       if (!given) {
         this.view = { ...this.view, levelId }
         const kept = this.kept[mode]
-        if (kept) this.setPose(kept)
-        else if (mode === 'first-person' && !first && left === 'orbit') this.setPose(this.entrance(this.pivot(), this.view.heading))
-        else this.reset()
+        this.adjust(() => {
+          if (kept) this.setPose(kept)
+          else if (mode === 'first-person' && !first && left === 'orbit') this.setPose(this.entrance(this.pivot(), this.view.heading))
+          else this.reset()
+        })
       }
       this.requestFrame()
     }
@@ -121,9 +127,17 @@ export class CameraController {
     this.change(view)
   }
 
+  /** 사용자가 아니라 스스로 시점을 옮긴다. 이미 알리지 않은 사용자의 움직임이 있으면 그대로 사용자 것으로 둔다. */
+  private adjust(move: () => void) {
+    const userPending = this.unreported && !this.automatic
+    move()
+    this.automatic = !userPending
+  }
+
   private change(view: Viewpoint) {
     this.view = { ...view, position: { x: view.position.x + 0, y: view.position.y + 0 } }
     this.unreported = true
+    this.automatic = false
     this.untouched = false
     this.requestFrame()
   }
@@ -220,6 +234,8 @@ export class CameraController {
   takeReport(now: number): Viewpoint | null {
     if (!this.unreported) return null
     this.unreported = false
+    this.reportedByUser = !this.automatic
+    this.automatic = false
     this.echo.send(this.view, now)
     return this.view
   }

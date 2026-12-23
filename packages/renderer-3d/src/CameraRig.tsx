@@ -32,7 +32,7 @@ interface Props {
   mode: ViewMode
   viewpoint: Viewpoint | null
   model: LevelModel
-  onViewpointChange: ((view: Viewpoint) => void) | undefined
+  onViewpointChange: ((view: Viewpoint, info: { user: boolean }) => void) | undefined
   probeRef: Ref<Probe>
   onContextChange: (lost: boolean) => void
   /** 조작으로 시점이 바뀐 프레임마다. 끄는 가구를 같은 포인터 자리로 다시 맞추는 데 쓴다. */
@@ -74,7 +74,7 @@ export function CameraRig(
     place()
     const report = controller.takeReport(now)
     if (report) {
-      onViewpointChange?.(report)
+      onViewpointChange?.(report, { user: controller.reportedByUser })
       onMove?.()
     }
     if (moving) invalidate()

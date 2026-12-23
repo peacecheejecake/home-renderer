@@ -1,6 +1,7 @@
 import { Minimap } from '@home-renderer/editor-2d'
 import {
-  DEFAULT_EYE_HEIGHT, SceneView, type BodyGhost, type MovingBody, type PresenceMark, type SceneTool, type SceneViewHandle, type ViewMode,
+  DEFAULT_EYE_HEIGHT, SceneView, type BodyGhost, type MovingBody, type PresenceMark, type PresenceViewer, type SceneTool, type SceneViewHandle,
+  type ViewMode,
 } from '@home-renderer/renderer-3d'
 import type { Change, Emphasis, EmphasisGhost, Scene, Selection, Viewpoint } from '@home-renderer/scene-core'
 import { useRef, useState } from 'react'
@@ -17,7 +18,7 @@ export interface ThreeState {
  */
 export default function ThreePane({
   scene, levelId, selection, onSelect, view, onMode, onEmpty, tool, snap, onChange, onExitTool, readOnly = false, onMoving, ghosts, marks, emphasis,
-  chrome = true,
+  viewers, onOwnMove, chrome = true,
 }: {
   scene: Scene
   /**
@@ -35,6 +36,13 @@ export default function ThreePane({
   emphasis?: readonly Emphasis[] | undefined
   /** 다른 사람의 선택 */
   marks?: readonly PresenceMark[] | undefined
+  /** 다른 사람의 3D 시점(M5-11). 3D와 미니맵에 그린다. */
+  viewers?: readonly PresenceViewer[] | undefined
+  /**
+   * 내가 시점을 움직였다(끌기, 걷기, 확대, 처음 시점, 미니맵으로 옮기기, 보기 방법 단추). 따라가기를 풀 때 쓴다(M5-11).
+   * 모드나 층을 바꿔 3D가 스스로 옮긴 것은 아니다.
+   */
+  onOwnMove?: (() => void) | undefined
   /** 놓기 도구. 평면도와 같은 것을 넘긴다. */
   tool: SceneTool
   /** 맞춤을 켰는지. 평면도와 같은 값이라 같은 자리에 맞는다. */
@@ -58,13 +66,17 @@ export default function ThreePane({
       <SceneView ref={handle} scene={scene} levelId={levelId} mode={mode} viewpoint={viewpoint} selection={selection} onSelect={onSelect}
         tool={tool} snap={{ enabled: snap }} onChange={(changes, { label }) => onChange(changes, label)} onExitTool={onExitTool}
         readOnly={readOnly} {...(onMoving && { onMoving })} {...(ghosts && { ghosts })} {...(marks && { marks })} {...(emphasis && { emphasis })}
+        {...(viewers && { viewers })}
         // 받은 값을 고치지 않고 돌려준다. 달라지면 새 시점으로 보고 다시 움직인다.
-        onViewpointChange={(next) => view.set({ ...view.get(), viewpoint: next })} />
+        onViewpointChange={(next, { user }) => {
+          if (user) onOwnMove?.()
+          view.set({ ...view.get(), viewpoint: next })
+        }} />
       {chrome && <>
       <div className="three-bar" role="group" aria-label="3D 보기 방법">
-        <button type="button" aria-pressed={mode === 'orbit'} onClick={() => onMode('orbit')}>둘러보기</button>
-        <button type="button" aria-pressed={mode === 'first-person'} onClick={() => onMode('first-person')}>걷기</button>
-        <button type="button" onClick={() => handle.current?.resetView()}>처음 시점</button>
+        <button type="button" aria-pressed={mode === 'orbit'} onClick={() => { onOwnMove?.(); onMode('orbit') }}>둘러보기</button>
+        <button type="button" aria-pressed={mode === 'first-person'} onClick={() => { onOwnMove?.(); onMode('first-person') }}>걷기</button>
+        <button type="button" onClick={() => { onOwnMove?.(); handle.current?.resetView() }}>처음 시점</button>
       </div>
       <p className="three-hint">
         {mode === 'orbit'
@@ -73,7 +85,9 @@ export default function ThreePane({
       </p>
       <div className="three-map">
         <Minimap scene={scene} levelId={levelId} selection={selection} viewpoint={viewpoint} fullscreen={fullscreen} onFullscreenChange={setFullscreen}
+          viewers={viewers}
           onNavigate={({ levelId, position }) => {
+            onOwnMove?.()
             const old = view.get()
             // 위에서 보던 높이와 각도로는 방 안을 볼 수 없으므로 눈높이에서 앞을 보게 한다. 방향은 그대로 둔다.
             const pitch = old.mode === 'first-person' ? old.viewpoint?.pitch ?? 0 : 0
