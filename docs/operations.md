@@ -507,6 +507,8 @@ rm -rf /tmp/hr-drill
    HOME_RENDERER_BACKUP_TARGET=/Volumes/<외장 디스크>/home-renderer-backup
    ```
 
+   Google OAuth 클라이언트: Google Cloud 콘솔에서 프로젝트를 만들고 Google Auth Platform에서 브랜딩(앱 이름, 지원 메일, 승인된 도메인), 대상(게시 상태 '테스트', 테스트 사용자에 들어올 사람의 계정), 클라이언트(유형 '웹 애플리케이션', 승인된 리디렉션 URI `https://<도메인>/auth/callback`, JavaScript 출처는 필요 없음)를 차례로 만든다. 범위는 `openid email profile`뿐이라 Google 검토가 필요 없다. '테스트' 상태에서는 테스트 사용자만 로그인하므로 그 목록이 들어올 수 있는 사람의 목록이 된다. 처음 로그인할 때 '확인되지 않은 앱' 경고가 나오는 것은 정상이다. id와 비밀은 사용자가 환경 파일에 직접 넣는다(대화나 저장소를 거치지 않는다). 넣은 뒤 `ops.ts check-env`로 확인하고 `ops.ts deploy`로 다시 띄우면 `/auth/login`이 `accounts.google.com`으로 넘어간다. 가짜 로그인으로 만든 사람은 Google 계정과 다른 사람으로 본다.
+
    Google 로그인 전이라 가짜 로그인으로 시험하려면 `HOME_RENDERER_ENV=development`, `HOME_RENDERER_LOGIN=fake`로 둔다. 개발 설정은 앱 출처 기본값이 `http://localhost:5304`이므로 `HOME_RENDERER_APP_ORIGIN`도 공개 주소로 준다. 가짜 로그인은 아무나 아무 이름으로 들어오므로 터널을 연 동안에는 지인에게 주소를 주지 않는다.
 
 2. 배포(서버를 직접 띄우는 방식):
@@ -553,7 +555,7 @@ rm -rf /tmp/hr-drill
 
 1. 도메인 구입(연 $10~20 추정).
 2. Cloudflare 계정과 Tunnel 만들기, DNS 연결(집 컴퓨터 시험).
-3. Google Cloud에서 OAuth 클라이언트 만들기(로그인 동의 화면, 콜백 `https://<도메인>/auth/callback`).
+3. Google Cloud에서 OAuth 클라이언트 만들기(로그인 동의 화면, 콜백 `https://<도메인>/auth/callback`). 집 PC 시험용으로 2026-12-24 만들었다(9장 1번).
 4. AWS 계정과 결제, Lightsail 서울 1GB 인스턴스(월 $7), 고정 IP, 스냅샷(GB당 월 $0.05).
 5. Cloudflare R2 버킷과 API 토큰, 그리고 S3 호환 대상 구현(`openTarget`의 `s3` 자리). 백업 사본을 외부 사업자로 보내기 시작하는 단계다.
 6. 바깥 알림: Healthchecks.io(무료 등급) 계정과 감시 만들기, 기간·유예 정하기, ping 주소를 환경 파일에 넣기, 그리고 UptimeRobot 같은 무료 감시로 바깥에서 `/api/health` 보기(7장의 '사용자가 할 일'). 코드(`ops.ts heartbeat`)와 주기 실행 예시는 있다(M3-17h). 감시 주소를 넣고 주기 실행을 켜면 그때부터 10분마다 그 서비스로 신호(알림 코드 포함)가 나간다.
