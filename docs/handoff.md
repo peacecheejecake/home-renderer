@@ -42,7 +42,7 @@ subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
 - 부하가 높을 때(load 20 이상) editor-2d '기울어진 벽을 조금씩 끌어도…'와 server `rooms/isolation.test.ts` 성능 시험이 시간 초과로 실패할 수 있다. 따로 돌리면 통과한다.
 - 두 번째 컴퓨터에는 `~/.secrets/home-renderer/local.env`(`HOME_RENDERER_AI_AUTH=sign-in` 한 줄)만 만들었고, `ant` 설치·로그인과 samples 옮기기는 아직이다. 세 번째 컴퓨터에는 `ant`(로그인함), `cloudflared`, Xcode 27.3, Android SDK가 있었다.
 
-- M1~M3 완료. M3-17은 로컬 부분만 완료(집 PC 공개 시험은 도메인 준비 중, Lightsail 배포는 승인 대기).
+- M1~M3 완료. M3-17은 로컬 부분과 집 PC 공개 시험(2026-12-24, 가짜 로그인) 완료. Lightsail 배포는 승인 대기.
 - M4: M4-13 1번을 뺀 모든 task 완료. M4-1 실측 보고서는 [plans/m4-1-report.md](plans/m4-1-report.md), 그 뒤 결정은 [M4 계획](plans/m4.md) 8장 'M4-1 결과와 그 뒤 결정'.
 - M5: M5-1~M5-14 완료(M5-11·M5-14는 2026-12-23, 남긴 한계는 m5.md 각 메모). 남은 것은 M5-15. 앱 껍데기 사용법은 [mobile.md](mobile.md).
 - 다른 컴퓨터에서 server `deploy.test.ts`가 ERR_PNPM_NO_OFFLINE_META로 실패하면 `pnpm install --lockfile-only --force`로 pnpm 캐시를 채운다.
@@ -56,13 +56,11 @@ subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
 3. ~~M5-14 Capacitor 웹뷰 껍데기~~ 완료(2026-12-23, `4e42cb4`). 사용자에게 유료 Apple Developer 계정이 있다. 계정을 쓰는 일마다 승인받는다.
 4. **M5-15 실제 기기 시험.** Apple Developer 계정 사용(서명 팀, iPhone 설치)은 승인 필요(2026-12-23 물었으나 답 없음). 할 일은 m5.md M5-14 메모 'M5-15로 넘긴 것'(Universal Link·App Link, 개발용 스킴을 debug 매니페스트로, 스토어 단추, 운영 빌드의 루프백 평문 허용 제거, blob 캐시 메모리, 실제 기기 fps·메모리).
 5. ~~M5-11(선택)~~ 완료(2026-12-23).
-6. **집 PC 공개 시험(진행 중, 2026-12-23 사용자 결정: Cloudflare로 네임서버 옮기기).** 도메인 `red-10-proto.xyz`(가비아 등록), 공개 주소 `https://homul.red-10-proto.xyz`. 2026-12-23 기준 네임서버는 아직 가비아이고, 공개 DNS에 보이는 것은 루트 A 레코드(다른 서비스) 하나다. 순서:
-   1. (사용자) Cloudflare Free에 도메인 추가. 가비아 DNS 설정 화면의 레코드를 모두 옮기고, 루트 A는 'DNS only(회색)'로 둔다. `homul` 레코드는 만들지 않는다(터널이 만든다).
-   2. (사용자) My가비아 → 도메인 → 관리 → 네임서버 '설정'에서 1·2차를 Cloudflare가 준 두 개로 바꾸고 3·4차는 비운다. Cloudflare에서 Active가 될 때까지 기다린다(`dig +short NS red-10-proto.xyz`로 확인).
-   3. (사용자, 서버를 돌릴 컴퓨터에서) `cloudflared tunnel login` → `red-10-proto.xyz` 승인. `~/.cloudflared/cert.pem`이 생긴다.
-   4. (agent) `cloudflared tunnel create homul`, `cloudflared tunnel route dns homul homul.red-10-proto.xyz`, [운영](operations.md) 9장대로 config.yml·환경 파일(`HOME_RENDERER_PUBLIC_ORIGIN=https://homul.red-10-proto.xyz`, `HOME_RENDERER_TRUST_PROXY=cloudflare`)·배포. Google 로그인 전에는 가짜 로그인이라 터널을 연 동안 주소를 남에게 주지 않는다.
-   5. (사용자) Cloudflare SSL/TLS에서 Always Use HTTPS·HSTS 켜기. 백업·바깥 감시(9장 5·6번)는 사용자가 원할 때.
-   - 확인할 것: 서버를 돌릴 컴퓨터가 어느 Mac인지(세 번째 컴퓨터에서는 정하지 않음). Lightsail·R2는 여전히 승인 필요.
+6. **집 PC 공개 시험(2026-12-24 열림, 가짜 로그인).** 공개 주소 `https://homul.red-10-proto.xyz`. 도메인 `red-10-proto.xyz`(가비아 등록)의 네임서버를 Cloudflare로 옮겼다(2026-12-23 사용자 결정). 다른 서비스의 레코드(루트, `workout`, `quiz`, 메일)는 모두 'DNS only'로 옮겨 Cloudflare를 거치지 않는다.
+   - 한 일: 터널 `homul`을 만들고 `homul` CNAME을 터널로 이었다. `~/.cloudflared/config.yml`은 [운영](operations.md) 9장 그대로에 `protocol: http2`를 더했다. 환경 파일은 `~/home-renderer-run/shared/home-renderer.env`(development, 가짜 로그인, AI 꺼짐). 서버는 `ops.ts deploy --source`로 띄우고 앱은 `vite preview`(5304)로 띄웠다. Cloudflare에서 Always Use HTTPS, HSTS(1개월, 하위 도메인·preload 끔), Web Analytics 자동 삽입 끄기를 했다.
+   - 바깥에서 확인한 것(2026-12-24): http는 https로 301, 모든 응답에 HSTS, `/api`·`/auth`·`/mcp`는 서버로, 나머지는 앱으로 간다. 가짜 로그인, 서버 집 열기, 실시간 연결이 공개 주소에서 된다. 확인하며 시험 계정 '확인용'으로 '공개 확인' 집을 만들었다.
+   - 터널 실행(`cloudflared tunnel run homul`)은 auto mode가 막으므로 사용자가 따로 터미널에서 띄운다. 끄면 공개 주소가 530을 돌려준다.
+   - 가짜 로그인이라 주소를 남에게 주지 않는다. 지인에게 열려면 Google 로그인(`GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`, 운영 설정)으로 바꾼다. 백업·바깥 감시(9장 5·6번)는 사용자가 원할 때. Lightsail·R2는 여전히 승인 필요.
 7. **넘겨받은 작은 일:**
    - (완료, 2026-12-23) M5-8 교체(replace) 경로의 알림 문구: collab에 선택 필드 `cause`를 더해 병합이면 "병합 예고"와 "큰 병합으로 집이 바뀌어"로 보인다. DB 변경 `0150-room-reset-cause` 있음.
    - 옵션 목록에 없는 값의 단위 없는 치수는 묻지 않고 비고에 '(단위 확인 필요)'로 남긴다(답을 넣을 옵션이 없음).

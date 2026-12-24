@@ -489,7 +489,7 @@ rm -rf /tmp/hr-drill
 
 ## 9. 집 컴퓨터 + Cloudflare Tunnel 시험
 
-시험 기간에 집 컴퓨터(macOS)로 운영하는 방법이다. **아직 실행하지 않았다.** Cloudflare 계정, 도메인, 터널 만들기는 사용자 승인 뒤에 한다(`cloudflared`는 이미 설치되어 있다).
+시험 기간에 집 컴퓨터(macOS)로 운영하는 방법이다. 2026-12-24에 가짜 로그인으로 처음 열었다(`https://homul.red-10-proto.xyz`, 터널 `homul`). 처음 한 번은 `cloudflared tunnel login`(사용자), `cloudflared tunnel create <이름>`, `cloudflared tunnel route dns <이름> <도메인>`을 한다. 도메인의 네임서버는 Cloudflare여야 한다.
 
 1. 폴더와 환경 파일. 예: `~/home-renderer-run/shared/home-renderer.env`(0600).
 
@@ -507,7 +507,7 @@ rm -rf /tmp/hr-drill
    HOME_RENDERER_BACKUP_TARGET=/Volumes/<외장 디스크>/home-renderer-backup
    ```
 
-   Google 로그인 전이라 가짜 로그인으로 시험하려면 `HOME_RENDERER_ENV=development`, `HOME_RENDERER_LOGIN=fake`로 둔다. 가짜 로그인은 아무나 아무 이름으로 들어오므로 터널을 연 동안에는 지인에게 주소를 주지 않는다.
+   Google 로그인 전이라 가짜 로그인으로 시험하려면 `HOME_RENDERER_ENV=development`, `HOME_RENDERER_LOGIN=fake`로 둔다. 개발 설정은 앱 출처 기본값이 `http://localhost:5304`이므로 `HOME_RENDERER_APP_ORIGIN`도 공개 주소로 준다. 가짜 로그인은 아무나 아무 이름으로 들어오므로 터널을 연 동안에는 지인에게 주소를 주지 않는다.
 
 2. 배포(서버를 직접 띄우는 방식):
 
@@ -524,6 +524,7 @@ rm -rf /tmp/hr-drill
    ```yaml
    tunnel: <터널 id>
    credentials-file: /Users/<사용자>/.cloudflared/<터널 id>.json
+   protocol: http2
    ingress:
      - hostname: <도메인>
        path: ^/(api|auth)/|^/mcp$
@@ -535,7 +536,11 @@ rm -rf /tmp/hr-drill
      - service: http_status:404
    ```
 
-   Cloudflare 대시보드에서 SSL/TLS의 "Always Use HTTPS"와 HSTS를 켠다. Cloudflare는 요청마다 받은 scheme을 `CF-Visitor`에 적어 넘기고(바깥에서 보낸 같은 이름의 머리글은 덮어쓴다), `cloudflare` 모드의 서버는 그것으로 HTTPS를 판단한다.
+   `protocol: http2`는 바깥 UDP(QUIC, 7844)를 막는 망에서 연결이 `failed to dial to edge with quic`로 되풀이 실패하기 때문에 넣는다. TCP로 붙는다.
+
+   켜기: `cloudflared tunnel run <이름>`(터미널을 열어 둔다). 끄면 공개 주소가 530을 돌려준다.
+
+   Cloudflare 대시보드에서 SSL/TLS의 "Always Use HTTPS"와 HSTS를 켠다. HSTS는 최대 기간 1개월로 시작하고, 같은 도메인을 다른 서비스가 쓰면 하위 도메인 적용과 preload는 끈다. 서버는 http 요청을 넘기지 않고 403(`HTTPS_REQUIRED`)으로 거절하며 앱 정적 서버도 넘기지 않으므로 넘기기 반복은 생기지 않는다. Web Analytics 자동 삽입은 앱의 CSP에 막혀 콘솔 오류만 남기므로 끈다. Cloudflare는 요청마다 받은 scheme을 `CF-Visitor`에 적어 넘기고(바깥에서 보낸 같은 이름의 머리글은 덮어쓴다), `cloudflare` 모드의 서버는 그것으로 HTTPS를 판단한다.
 
 5. 백업: 저장소의 `packages/server/ops-examples/com.home-renderer.backup.plist`에서 `USERNAME`과 node 경로를 바꿔 `~/Library/LaunchAgents/`에 두고 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.backup.plist`로 켠다. 매시 7분에 `ops.ts backup --env-file …`을 돌리고, 잠들어 놓친 차례는 깨어날 때 돌린다. 기록은 `shared/logs/backup.log`다. 끄기: `launchctl bootout gui/$(id -u)/com.home-renderer.backup`.
 6. 바깥 감시 신호(7장): 환경 파일에 `HOME_RENDERER_HEARTBEAT_URL=<감시 주소>`를 넣고, `packages/server/ops-examples/com.home-renderer.heartbeat.plist`에서 `USERNAME`과 node 경로를 바꿔 `~/Library/LaunchAgents/`에 둔 뒤 `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.home-renderer.heartbeat.plist`로 켠다. 10분마다(그리고 켤 때 한 번) 돈다. 기록은 `shared/logs/heartbeat.log`이고 주소는 나오지 않는다. 끄기: `launchctl bootout gui/$(id -u)/com.home-renderer.heartbeat`. 컴퓨터가 잠들거나 꺼지면 신호가 끊겨 감시 서비스가 알린다. 그동안 바깥에서 서버에 닿지 못하므로 맞는 알림이다.
