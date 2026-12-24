@@ -549,6 +549,18 @@ rm -rf /tmp/hr-drill
 7. 주의: 절전을 끈다. Cloudflare가 조용한 연결을 끊어도 서버가 10초마다 보내는 tick과 앱의 다시 연결이 이어 준다.
 8. AI 자격(선택): 집 컴퓨터 서버는 API 키 대신 `ant auth login` 로그인 자격을 쓸 수 있다. 서버를 돌리는 사용자로 직접 `ant auth login`을 한 뒤, 환경 파일에서 `ANTHROPIC_API_KEY`를 빼고 `HOME_RENDERER_AI_AUTH=sign-in`을 넣는다(3장 'AI(M4-3)'). 요금은 그 로그인 계정으로 난다. 월 상한과 허용 사용자(`HOME_RENDERER_AI_USERS`)는 키를 쓸 때와 같다. 로그인이 풀리거나 없으면 서버는 뜨지만 AI 작업이 실패하므로 다시 로그인한다. 이 설정은 Lightsail 같은 바깥 운영 서버에는 옮기지 않는다(macOS가 아니면 시작을 거절한다).
 
+### 다른 Mac으로 옮기기
+
+같은 터널, 도메인, Google 클라이언트를 그대로 쓰고 서버를 돌리는 Mac만 바꾼다. Cloudflare DNS와 Google Cloud 설정은 바꾸지 않는다.
+
+1. **옛 Mac을 먼저 끈다.** 같은 터널을 두 Mac에서 띄우면 Cloudflare가 요청을 둘에 나눠 보내 서로 다른 DB를 번갈아 보게 된다. 옛 Mac에서 터널 터미널을 Ctrl+C로 끄고, 서버를 `kill -TERM "$(cat ~/home-renderer-run/shared/run/server.pid)"`로 끄고, 앱 `vite preview`도 끈다.
+2. **데이터(옮길 때만).** 서버를 끈 뒤 옛 Mac에서 `sqlite3 ~/home-renderer-run/data/db.sqlite ".backup /tmp/homul-db.sqlite"`로 DB 사본을 만들고, 그 사본과 `~/home-renderer-run/data/images/` 폴더를 AirDrop이나 외장 디스크로 새 Mac의 `~/home-renderer-run/data/`(`db.sqlite`, `images/`)에 옮긴다. 개인 데이터이므로 클라우드 드라이브나 메신저로 보내지 않는다. 옮기지 않으면 새 Mac은 빈 DB로 시작하고, 같은 Google 계정으로 로그인하면 같은 사람이지만 집은 없다.
+3. **새 Mac 준비.** Node 24(`.nvmrc`), pnpm, `brew install cloudflared`. 저장소를 받아 `pnpm install`.
+4. **터널 자격.** 새 Mac에서 `cloudflared tunnel login`(도메인 선택) 뒤 `cloudflared tunnel token --cred-file ~/.cloudflared/<터널 id>.json homul`로 자격 파일을 다시 받는다. 터널 id는 `cloudflared tunnel list`로 본다. 위 4번의 `config.yml`을 새 Mac의 사용자 경로로 적는다. 새 Mac의 망이 UDP를 막지 않으면 `protocol: http2`는 빼도 되고, 넣어 두어도 문제없다.
+5. **환경 파일.** `~/home-renderer-run/shared/home-renderer.env`(0600)를 1번 형식으로 새로 만든다. `HOME_RENDERER_DB`, `HOME_RENDERER_IMAGE_DIR`는 새 Mac의 사용자 경로로 바꾼다. `GOOGLE_CLIENT_ID`·`GOOGLE_CLIENT_SECRET`은 옛 파일에서 옮기거나(AirDrop 등, 대화나 저장소를 거치지 않는다) Google Cloud 콘솔의 클라이언트에서 다시 확인한다. `HOME_RENDERER_IMAGE_KEY`는 옛 값을 옮기면 앱의 이미지 주소가 그대로 맞고, 새로 만들어도 이미지 주소만 다시 받는다. `node packages/server/scripts/ops.ts check-env --env-file ~/home-renderer-run/shared/home-renderer.env`로 확인한다.
+6. **띄우기.** 2번 배포(`ops.ts deploy … --service process`, DB 변경은 이때 적용된다), 3번 앱(`pnpm --filter @home-renderer/app build` 뒤 `preview`), 4번 터널(`cloudflared tunnel run homul`) 순서로 띄운다.
+7. **확인.** `curl -s https://<도메인>/api/health`가 `{"ok":true}`이고, `curl -s -o /dev/null -w '%{redirect_url}\n' https://<도메인>/auth/login`이 `accounts.google.com`으로 시작하고, 브라우저에서 Google로 로그인해 데이터를 옮겼다면 집이 보이는지 본다. 끝나면 옛 Mac의 `~/.cloudflared/<터널 id>.json`과 환경 파일은 지워도 된다(다시 쓰려면 4·5번을 다시 한다).
+
 ## 10. 사용자 승인이 필요한 단계
 
 계획 M3-17 기준 6에 따라 아래는 사용자가 승인한 뒤에 한다. 비용은 계획 2.10의 값이다.

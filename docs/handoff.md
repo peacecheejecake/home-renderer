@@ -60,6 +60,7 @@ subagent에게 줄 공통 지시는 아래 부록에 옮겨 두었다.
    - 한 일: 터널 `homul`을 만들고 `homul` CNAME을 터널로 이었다. `~/.cloudflared/config.yml`은 [운영](operations.md) 9장 그대로에 `protocol: http2`를 더했다. 환경 파일은 `~/home-renderer-run/shared/home-renderer.env`(production, Google 로그인, AI 꺼짐). 처음에는 development·가짜 로그인으로 열었다가 같은 날 바꿨다. 서버는 `ops.ts deploy --source`로 띄우고 앱은 `vite preview`(5304)로 띄웠다. Cloudflare에서 Always Use HTTPS, HSTS(1개월, 하위 도메인·preload 끔), Web Analytics 자동 삽입 끄기를 했다.
    - 바깥에서 확인한 것(2026-12-24): http는 https로 301, 모든 응답에 HSTS, `/api`·`/auth`·`/mcp`는 서버로, 나머지는 앱으로 간다. 가짜 로그인, 서버 집 열기, 실시간 연결이 공개 주소에서 된다. 확인하며 시험 계정 '확인용'으로 '공개 확인' 집을 만들었다.
    - 터널 실행(`cloudflared tunnel run homul`)은 auto mode가 막으므로 사용자가 따로 터미널에서 띄운다. 끄면 공개 주소가 530을 돌려준다.
+   - 서버를 다른 Mac으로 옮기는 순서는 [운영](operations.md) 9장 '다른 Mac으로 옮기기'. 옛 Mac의 터널·서버를 먼저 끈다(두 곳에서 띄우면 요청이 나뉜다). 지금 DB에는 Google로 로그인한 사용자 1명과 가짜 로그인 시험 데이터만 있다.
    - Google 로그인(2026-12-24): 사용자가 Google Cloud에 OAuth 클라이언트(웹 애플리케이션, 콜백 `https://homul.red-10-proto.xyz/auth/callback`)를 만들고 id·비밀을 환경 파일에 직접 넣었다. 동의 화면은 '테스트' 상태라 테스트 사용자로 넣은 계정만 들어온다. 지인을 부르려면 먼저 그 사람의 Google 계정을 테스트 사용자에 넣는다. `ops.ts deploy`로 다시 띄운 뒤 `/auth/login`이 Google로 넘어가고 사용자가 실제로 로그인했다.
    - 가짜 로그인 때 만든 사람과 '공개 확인' 집은 Google 계정과 다른 사람의 것이라 Google로 들어가면 보이지 않는다. DB에 남아 있을 뿐 쓰지 않는다.
    - 백업이 없어 서버가 시작할 때 `BACKUP_UNCONFIGURED` 알림을 남긴다. 백업·바깥 감시(9장 5·6번)는 사용자가 원할 때. Lightsail·R2는 여전히 승인 필요.
